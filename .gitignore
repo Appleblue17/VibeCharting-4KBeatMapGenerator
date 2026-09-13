@@ -1,0 +1,6 @@
+external/*
+refs/*
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
