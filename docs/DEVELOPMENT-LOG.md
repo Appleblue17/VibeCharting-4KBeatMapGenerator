@@ -17,9 +17,9 @@ over-engineering Stage 1.
   (`osutoddc.py:112,239,246`), then **discards it**: the encoder in use emits only beat/time/action
   tokens, and `bar_token = 177` is dead code.
 - **Terminology correction (added after review).** "1/48" is ambiguous and the two readings differ by 4×. **1/48 of a beat** = 48 positions/beat (GOCT, ITGPT) and **does** represent 32nds; **1/48 of a whole note** = 12 positions/beat (FIGARO/REMI+) and represents 16ths/triplets/24ths but **not** 32nds (they land at 1.5 positions). An earlier draft conflated the two.
-- Recommended grid: **48 positions per beat** (GOCT-aligned), so 32nds are exact; pending confirmation.
+- **Confirmed:** 48 positions per beat (GOCT-aligned; 32nds exact).
 
-**Decision.** Adopt a bar-relative metric grid at `R` positions per beat (**recommended `R = 48`**, pending confirmation) with a `{BAR_n, POS_p, EOS}` discrete
+**Decision.** Adopt a bar-relative metric grid at **`R = 48` positions per beat** (GOCT-aligned; 32nds exact) with a `{BAR_n, POS_p, EOS}` discrete
 head plus 4 per-key state heads over `{none, tap, hold-head, hold-body, hold-tail}`. `TS` is input
 conditioning. Sparse autoregressive emission for Stage 1, with the placement head kept swappable for
 a one-shot bipartite variant. Full spec: `LITERATURE-REVIEW.md` §7.
@@ -47,3 +47,121 @@ across windows via overlap plus a bounded decoder prefix of previous rows.
 payoff is at much longer contexts (>16–32 bars) and the added complexity is not justified at 8 bars.
 
 **Open.** Ablate 8 vs 16 bars.
+
+## Recon — Stage 0 feasibility and data sources
+
+**Stage 0 (run GOCT inference without retraining) is feasible.**
+
+- Pretrained checkpoints are published (~300 MB zip on Google Drive); the inference scripts
+  (`metrics_cond_centered_AR.py`, `metrics_timing_AR.py`) load a checkpoint and run
+  `model.eval()` — no training required.
+- Eval inputs (`AudioChartTwoBeatSongDataset`) are: a split JSON + an `.h5` mel file + the
+  `.osu.json` files (from `converter.py`) + `.beat.json` (beat-to-sample map). The similarity index
+  is **not** used.
+- The daunting costs ("return tomorrow", ~30 h, ~40 GB) apply only to the **full 5494-chart corpus**.
+  The similarity-matrix code is now stubbed to `np.zeros` (`make_similarity_matrix.py:79-81,102`),
+  so per-song preprocessing is just conversion + beat-to-sample map + mel — minutes for a few songs.
+- Blockers: torch is not installed and the pinned torch 1.13.1 likely has no Python 3.14 wheels;
+  inference hardcodes `'cuda:0'` (needs a CPU patch on this machine); checkpoint lives on Google Drive.
+
+**Data sources assessed.**
+
+- `project-riz/osu-beatmaps` (HF): WebDataset, **213,068 beatmaps / 46,386 audio tracks**;
+  `original` 220 GB, `compressed` **79 GB** (64 kbps mono Opus). Each sample = audio + JSON whose
+  `beatmaps[].content` is the **full`.osu` text**, plus osu! API v1 metadata including `mode`,
+  `difficultyrating`, `favourite_count`, `playcount`, `rating`, `approved`, `diff_*` and packs.
+  Current to 2025-12-31. **Streamable via HTTP range requests** (verified), so no full download needed.
+- MuG Diffusion dataset page: a table of ~800 curated osu!mania charts (osu IDs) with **no bulk download
+  link**. Best used as a benchmark/comparison set.
+- Direct osu API: freshest data and the most complete labels, but needs credentials, rate-limit handling
+  and `.osz` retrieval.
+
+**Proposed.** Stream the HF dataset as the primary corpus (filtered to mania 4K); use the MuG Diffusion
+list plus GOCT's test split for evaluation; defer direct-osu ingestion until we need fresher data.
+
+## Stage 0 — environment and compatibility
+
+**Environment built (GOCT-only).** `scripts/setup_goct_env.sh` creates `.venv-goct`, kept separate
+from the project's future environment. A venv cannot change the interpreter version, but none was
+needed: **Python 3.14 + torch 2.9.1+cpu** — a `cp314` Linux wheel exists. The pin
+`torch==2.9.1+cpu` matters, since with `--extra-index-url` pip would otherwise prefer PyPI's newer
+CUDA build. The audio stack (numpy/scipy/h5py/soundfile/librosa) installs cleanly.
+
+**Samples.** `scripts/fetch_goct_samples.py` range-fetches the front of one HF shard and parses the
+tar in memory, so the dataset itself is never downloaded. 10 mania-4K beatmaps (audio + full `.osu` +
+metadata) are in `data/goct_samples/`.
+
+**Compatibility findings — Stage 0 is not zero-code** (no modeling, but real glue):
+
+1. **Package-name collision.** GOCT's top-level package is named `code`, which shadows the stdlib
+   `code` module. `torch` imports `pdb`, `pdb` imports `code`, and the shadowing raises
+   `AttributeError` during `import torch`. Worked around in `src/vc4k/goct_bridge.py` by
+   pre-importing the stdlib module and loading GOCT's package under the alias `goct_code`.
+2. **Hardcoded CUDA.** Both model definitions
+   (`code/model/gorstconditionininput.py` and `...timing.py`) hardcode `'cuda:0'`.
+   `scripts/patch_goct_cpu.py` (idempotent; re-run after any re-clone) makes them read
+   `VC4K_DEVICE`, default `cpu`.
+3. **Per-song preprocessing** (`src/vc4k/goct_data.py`) and a greedy generation driver
+   (`src/vc4k/goct_infer.py`), bypassing GOCT's full-corpus pipeline and its `text_replacer`
+   `OSUFOLDER` rewriting. A fourth shim was needed here: `np.AxisError` was removed in numpy 2.x,
+   and GOCT catches it.
+
+**Verified.** GOCT's model constructs and runs a forward pass on CPU: **8,890,178 parameters
+(8.89M)**, output shape `(B, T, 178)`. The `TwoTwoEncoder` tokenizer loads too, so CPU inference
+is practical.
+
+## Stage 0 — reproduced on CPU
+
+**Result.** GOCT's released osu!mania model runs end-to-end on CPU (Python 3.14, torch 2.9.1+cpu).
+Onset-F1 over five songs:
+
+| song | fine difficulty | F1 |
+|---|---|---|
+| Ta9-5 - Positive (feat. Looci) | 4.25 | 0.8792 |
+| Ta9-5 - Positive (feat. Looci) | 2.15 | 0.8839 |
+| Ta9-5 - Positive (feat. Looci) | 3.51 | 0.8617 |
+| Ta9-5 - Positive (feat. Looci) | 2.81 | 0.8796 |
+| toby fox - Heartache | 1.52 | 0.8322 |
+
+Mean `~0.87`, in line with the paper's 84.6% osu!mania micro-F1. A full song takes ~30 s on CPU.
+
+**Two bugs found while reproducing (both worth remembering):**
+
+1. **Wrong model class.** `conf/model/mel.yaml` names `GorstFineDiffInDecoderInput`, but the
+   released `mel` checkpoint was actually trained with
+   `conf/model/finediffdecoderprelnbipast.yaml` — the same class plus
+   `bidirectional_past_context: True`. Loading the `...Timing` variant (identical parameter
+   shapes, different forward) gave degenerate output that stopped at the first decoder step.
+2. **Empty early windows are correct.** GOCT's bundled `generated.zip` shows their own model also
+   emits `tensor([])` for intro windows; `F1 = 0` there is `0/0`, not a failure.
+
+**Observation for our own design.** `train_cond_centered.py` applies loss only to the **last 50
+decoder positions** (`model_output[:,:,-50:]`), which is a plausible contributor to GOCT's known
+weakness on sparse charts. Worth keeping in mind when we write our training objective.
+
+**Stage 0 artefacts.** `src/vc4k/goct_bridge.py` (package-name and device bridge),
+`src/vc4k/goct_data.py` (per-song preprocessing), `src/vc4k/goct_infer.py` (greedy generation +
+F1), `src/vc4k/render.py` (token-to-`.osu` renderer), and `scripts/setup_goct_env.sh` /
+`fetch_goct_samples.py` / `patch_goct_cpu.py`.
+
+## Renderer and timing-only charts
+
+**Rendering implemented** (`src/vc4k/render.py`, `--render-dir`). It decodes the generated
+token stream to beats, converts beats to milliseconds with our own `TimingSchedule`, and
+writes a v14 mania `.osu` reusing every non-`[HitObjects]` section from the source file.
+Unlike GOCT's `gen_to_beatmap_all.ipynb` it works from the token structure (not console
+logs) and decodes columns in the **encoder's own** combination order: the notebook's
+`action_token_to_actions` reverses the base-3 digits and therefore does not invert the
+encoder, mirroring the columns. Rendered output validated by re-parsing: 0 invalid objects,
+holds present, columns balanced.
+
+**Timing-only charts supported.** GOCT's `osu_to_ddc` indexes `notes[-1]` and requires a
+`Creator` field, so it cannot parse a metadata-only `.osu`. Since the model never sees the
+notes, `goct_data.preprocess_sample` now detects an empty `[HitObjects]` and builds the
+intermediate JSON itself (reusing GOCT's timing helpers) with a beat-to-sample map derived
+from the audio duration. `--difficulty` overrides the conditioning value, which matters
+because GOCT's lookup falls back to `2.00` for unknown beatmap IDs.
+
+**Still open.** The hold ambiguity is inherent to GOCT's format (hold-end shares a token
+with tap); our own tokenizer removes it with an explicit `hold-tail`. GOCT's own bundled
+reference logs were not used as a numerical baseline beyond the paper's 84.6%.

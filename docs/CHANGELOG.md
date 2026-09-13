@@ -11,8 +11,13 @@
 - `refs/`: 24 paper PDFs covering charting, symbolic music, audio front-end, and backbones.
 - `external/`: cloned repositories — `goct_ismir2023` (closest prior work), `AutoOsu`, `remi`, `compound-word-transformer`, `osu-diffusion`, `MusicTransformer-pytorch`.
 - `docs/ARCHITECTURE.md`: initial technical design draft — goal/scope, task definition, data and timing inputs, representation, audio front-end, model, training, inference, evaluation, and the staged plan.
-- `docs/LITERATURE-REVIEW.md` §7: token & position representation decision — bar-relative 12-positions-per-quarter grid, `{BAR, POS, EOS}` discrete head + 4 per-key state heads, `hold-body` rules, sparse-vs-dense-vs-one-shot analysis, and a prior-art comparison.
+- `docs/LITERATURE-REVIEW.md` §7: token & position representation decision — bar-relative grid at `R = 48` positions per beat, `{BAR, POS, EOS}` discrete head + 4 per-key state heads, `hold-body` rules, sparse-vs-dense-vs-one-shot analysis, and a prior-art comparison.
 - `docs/DEVELOPMENT-LOG.md`: running record of key decisions and problems.
+- Stage 0 reproduction harness (GOCT on CPU): `src/vc4k/goct_bridge.py` (package-name and device bridge), `src/vc4k/goct_data.py` (per-song preprocessing), `src/vc4k/goct_infer.py` (greedy generation + onset F1).
+- `scripts/setup_goct_env.sh` (isolated `.venv-goct`), `scripts/fetch_goct_samples.py` (HF WebDataset sample fetcher), `scripts/patch_goct_cpu.py` (device patch).
+- `docs/GOCT-INFERENCE.md`: how to run GOCT inference for one song (inputs, command, outputs).
+- `src/vc4k/render.py`: decodes GOCT chart tokens and renders a v14 osu!mania `.osu`, with unit and round-trip tests (`tests/test_render.py`).
+- `src/vc4k/goct_data.py`: supports charts with an empty `[HitObjects]` (timing-only path) and a difficulty override.
 
 ### Changed
 

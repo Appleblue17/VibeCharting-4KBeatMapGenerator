@@ -377,8 +377,8 @@ Which note values each grid represents **exactly** (a ✓ means an integer posit
 32nds exactly. (ii) Decompose `POS` into `(beat-in-bar, subposition)` heads, keeping each softmax
 small while retaining 48/beat precision.
 
-> **Status: pending confirmation.** The rest of this section is written in terms of `R` (positions per
-> beat). Set `R = 48` under the recommendation.
+> **Status: confirmed.** `R = 48` positions per beat (the GOCT/ITGPT grid). The rest of this
+> section is written in terms of `R`.
 
 **Data analysis (still worth doing).** GOCT's stratified F1 shows the model predicts 32nd (21.5%) and
 24th (26.3%) poorly *even though the 1/48-beat grid can represent them* — so that is a model-difficulty
@@ -500,7 +500,7 @@ later be swapped for a one-shot head. That is a code-organisation change, not an
 
 **Decided for Stage 1:**
 
-- bar-relative metric grid at `R` positions per beat (recommendation `R = 48`, GOCT-aligned; pending confirmation);
+- bar-relative metric grid at `R = 48` positions per beat (GOCT-aligned; 32nds exact);
 - `BAR`/`POS` discrete head + 4 per-key state heads; `TS` as input conditioning; no `BEAT`;
 - state set `{none, tap, hold-head, hold-body, hold-tail}`; head/tail authoritative, body informational;
 - `hold-body` emitted at each bar boundary inside a hold;
@@ -508,7 +508,7 @@ later be swapped for a one-shot head. That is a code-organisation change, not an
 
 **Open (tracked):**
 
-1. Resolution: confirm `R = 48` per beat (recommended) vs 12; measure the true 32nd-and-finer frequency to validate and to set loss weights.
+1. Measure the true 32nd-and-finer frequency in the raw corpus (validates `R = 48` and sets subdivision loss weights).
 2. Per-key heads vs joint 80/255-way action token — ablation.
 3. `hold-body` every bar vs every N beats vs head-duration-token-only — ablation.
 4. Whether `BAR` should be an absolute index or a delta, and its max range.

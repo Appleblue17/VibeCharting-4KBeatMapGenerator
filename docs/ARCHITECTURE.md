@@ -56,7 +56,7 @@ bar/position correctly (see `LITERATURE-REVIEW.md` §7.1 for verified citations)
 
 Authoritative spec: `LITERATURE-REVIEW.md` §7. Summary:
 
-- bar-relative metric grid at **R positions per beat** (recommendation **R = 48**, matching GOCT; pending confirmation);
+- bar-relative metric grid at **R = 48 positions per beat** (matching GOCT, so 32nd notes are exact);
 - one decoder step = one row: `{BAR_n, POS_p, EOS}` discrete head + **4 per-key state heads** over
   `{none, tap, hold-head, hold-body, hold-tail}`;
 - `TS` (meter) is **input conditioning**, not a generated token;
@@ -159,4 +159,5 @@ swappable for a one-shot bipartite variant (§7.5).
 | `CHANGELOG.md` | important changes |
 | `NOTE.md` | current progress / short-term TODOs |
 | `DEVELOPMENT-LOG.md` | running decisions, problems, temporary TODOs |
+| `GOCT-INFERENCE.md` | how to run GOCT (Stage 0) inference on one song |
 | `AGENT-WORKFLOW.md` | agent workflow and conventions |
