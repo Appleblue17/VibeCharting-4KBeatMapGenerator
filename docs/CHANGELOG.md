@@ -18,6 +18,9 @@
 - `docs/GOCT-INFERENCE.md`: how to run GOCT inference for one song (inputs, command, outputs).
 - `src/vc4k/render.py`: decodes GOCT chart tokens and renders a v14 osu!mania `.osu`, with unit and round-trip tests (`tests/test_render.py`).
 - `src/vc4k/goct_data.py`: supports charts with an empty `[HitObjects]` (timing-only path) and a difficulty override.
+- `src/vc4k/osz.py`: packages a rendered chart and its audio into an importable `.osz`; strips `BeatmapID`/`BeatmapSetID` and transcodes non-MP3 audio (the HF compressed variant is Ogg Opus named `.mp3`, which osu! stable cannot play) (`tests/test_osz.py`).
+- `docs/GOCT-INFERENCE.md` §6: how to import generated charts into osu! on Linux.
+- Support for osu!(lazer) `osu file format v128`: BOM-tolerant parsing, a transparent v14 copy for GOCT's parser, and a `--format-version` option on the renderer (`14` stable / `128` lazer).
 
 ### Changed
 
@@ -27,3 +30,6 @@
 - Decided the long-context strategy: a **sliding window of 8 bars**, sized in bars rather than seconds, with a flat encoder. The ITGPT-style hierarchical encoder is deferred. This supersedes the earlier informal "~20–30 s" target.
 
 ### Fixed
+
+- `--difficulty` was silently ignored whenever a cached `.osu.json` existed, because it was only applied while building the cache. It is now applied on every run and kept out of the cache.
+- Rendered charts could import as silent: the HuggingFace `compressed` audio is Ogg Opus named `.mp3`, which osu! stable cannot decode; packaging now transcodes to a real MP3.

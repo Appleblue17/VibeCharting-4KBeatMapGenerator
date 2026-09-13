@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ import torch
 
 from .goct_bridge import ensure_package, load_model_class
 from .goct_data import preprocess_sample
+from .osz import package_osz
 from .render import render_osu
 
 # Hyperparameters from GOCT's conf/model/finediffdecoderprelnbipast.yaml,
@@ -197,10 +199,14 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=None, help="max songs")
     parser.add_argument("--difficulty", type=float, default=None,
                         help="override the difficulty conditioning value")
+    parser.add_argument("--format-version", type=int, default=None, dest="format_version",
+                        help="force the rendered .osu format version (14 for stable, 128 for lazer); default keeps the source's")
     parser.add_argument("--dump-dir", default=None,
                         help="write generated + reference tokens here, one JSON per song")
     parser.add_argument("--render-dir", default=None,
                         help="write rendered .osu beatmaps here, one per song")
+    parser.add_argument("--osz-dir", default=None,
+                        help="package rendered charts as importable .osz files here")
     args = parser.parse_args()
 
     model = load_model(args.ckpt, args.device)
@@ -242,8 +248,16 @@ def main() -> int:
             out_dir = Path(args.render_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
             out_path = out_dir / f"{path.parent.name}.osu"
-            notes = render_osu(path, result["generated"], out_path)
+            notes = render_osu(path, result["generated"], out_path, args.format_version)
             print(f"  rendered {out_path} ({len(notes)} notes)")
+        if args.osz_dir:
+            out_dir = Path(args.osz_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory() as staging:
+                staged = Path(staging) / path.name
+                notes = render_osu(path, result["generated"], staged, args.format_version)
+                osz_path = package_osz(staged, path.parent, out_dir / f"{path.parent.name}.osz")
+            print(f"  packaged {osz_path} ({len(notes)} notes)")
     return 0
 
 

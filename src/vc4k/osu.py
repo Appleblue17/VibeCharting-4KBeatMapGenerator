@@ -58,7 +58,7 @@ def _split_sections(text: str) -> tuple[int, dict[str, list[str]]]:
     sections: dict[str, list[str]] = {}
     current: str | None = None
     for raw in text.splitlines():
-        line = raw.strip()
+        line = raw.strip().removeprefix(chr(0xFEFF))
         if not line or line.startswith("//"):
             continue
         if line.startswith("osu file format v"):
@@ -125,5 +125,18 @@ def parse(text: str) -> Beatmap:
 
 
 def load(path: str | Path) -> Beatmap:
-    """Read and parse a `.osu` file from disk."""
+    """Read and parse a `.osu` file from disk (BOM tolerated)."""
     return parse(Path(path).read_text(encoding="utf-8-sig"))
+
+def set_format_version(text: str, version: int) -> str:
+    """Return ~~text~~ with its first line rewritten to ~~osu file format v<version>~~.
+
+    osu!(lazer) writes ~~v128~~, osu!(stable) ~~v14~~. The two agree on every field we
+    read or write, so this is a header swap.
+    """
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip().removeprefix(chr(0xFEFF)).startswith("osu file format v"):
+            lines[index] = f"osu file format v{version}"
+            break
+    return "\n".join(lines) + "\n"

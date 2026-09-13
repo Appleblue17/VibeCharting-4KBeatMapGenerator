@@ -51,6 +51,13 @@ The `.osu` must contain `[TimingPoints]` (BPM / offset / meter) and the
 `[General]` `AudioFilename`. **An empty `[HitObjects]` section is the intended way
 to generate a brand-new chart** — the notes you leave out are never used.
 
+**Format version.** osu!(stable) writes `osu file format v14` and osu!(lazer) writes
+`v128`; both are accepted (a UTF-8 BOM is tolerated too). GOCT's own parser understands
+only `v14`, so a `v128` source is transparently copied to a temporary `v14` file for
+preprocessing alone — the notes never reach the model, so this does not affect the result.
+The rendered chart keeps the source's version, so a `v128` source produces a
+lazer-ready chart; pass `--format-version 14` to force a stable-compatible file.
+
 **Why the `.osu` is needed — and why it is not a leak.** The model never sees the
 chart: its input is the log-mel spectrogram plus **one difficulty scalar**. The
 `.osu` is used only to obtain three things:
@@ -96,8 +103,10 @@ Everything runs on CPU by default. Useful flags:
 | `--max-windows N` | all | generate only the first N two-beat windows (fast smoke test) |
 | `--limit N` | all | cap the number of songs when globbing a directory |
 | `--difficulty X` | the chart's own | override the difficulty conditioning value (use this for a notes-less chart) |
+| `--format-version N` | the source's | force the rendered `.osu` version (`14` for stable, `128` for lazer) |
 | `--dump-dir DIR` | none | write generated + reference tokens, one JSON per song |
 | `--render-dir DIR` | none | write a rendered `.osu` per song |
+| `--osz-dir DIR` | none | package rendered charts as importable `.osz` files |
 
 Expected console output (one line per song):
 
@@ -121,6 +130,7 @@ For an input at `data/goct_samples/<setid>_<bid>/<bid>.osu`:
 | Token dump | `--dump-dir/<folder>.json` | metrics plus the **generated** and **reference** token sequence for every window |
 | Console line | stdout | `fine` difficulty, window count, precision/recall/F1 |
 | Rendered chart | `--render-dir/<folder>.osu` | a playable `.osu` built from the generated tokens |
+| Importable archive | `--osz-dir/<folder>.osz` | zip of the rendered chart + its audio, ready to import |
 
 Rendering (`src/vc4k/render.py`) copies every non-`[HitObjects]` section (General,
 Metadata, Difficulty, Events, TimingPoints) from the source `.osu` and writes new hit
@@ -168,6 +178,53 @@ model also emits nothing its `F1` contributes `0/0`, which is reported as 0.
   + `bidirectional_past_context: True`), not the plain `mel.yaml` entry. Loading the
   `...Timing` variant has matching parameter shapes but a different forward, and
   output collapses to immediately emitting `177`.
+- **`--difficulty` is applied on every run.** It is deliberately *not* baked into the
+  cached `.osu.json`, so changing it always changes the output (on one test song: 233 notes
+  at `1.0` versus 1810 at `7.0`). An earlier build only applied it while building the cache,
+  so it looked like the flag did nothing; if your cache was written by that build it may hold
+  a stale override — delete the `.osu.json` to recover the chart's own difficulty.
 - **Re-cloning GOCT needs the device patch re-applied:** `python3 scripts/patch_goct_cpu.py`.
 - **No system packages are installed** by any of these steps; everything lives in
   `.venv-goct` and `data/` (both git-ignored).
+---
+
+## 6. Importing into osu!
+
+osu! does not import a bare `.osu`; it imports **`.osz`**, which is just a zip
+containing the chart plus its audio (and optionally a background and hitsounds).
+`--osz-dir` writes one:
+
+    PYTHONPATH=src .venv-goct/bin/python -m vc4k.goct_infer \
+        --osu data/goct_samples/empty_test/chart.osu --difficulty 3.2 \
+        --osz-dir data/goct_osz
+
+The archive holds the rendered chart and the audio it references. `BeatmapID` and
+`BeatmapSetID` are stripped from the chart, so importing a generated map cannot be
+confused with, or overwrite, the source map it was derived from.
+
+**Audio is checked and transcoded.** The HuggingFace `compressed` variant stores
+**Ogg Opus** while naming every file `.mp3`, and osu! **stable cannot decode Opus** —
+imported as-is the chart is completely silent. Packaging therefore inspects the actual
+container and, when it is not an MP3, transcodes to a real MP3 with `ffmpeg` and
+rewrites the chart's `AudioFilename` to match. The file grows in the process (Opus
+64 kbps → MP3 192 kbps). `ffmpeg` must be on `PATH`; otherwise packaging raises an
+error rather than silently producing a muted chart.
+
+**osu! (stable, under Wine / Lutris / Bottles)**
+
+- Double-click the `.osz`, or drag it onto the game window, or
+- copy it into the `Songs` folder and restart. That folder lives inside the Wine
+  prefix, typically `~/.wine/drive_c/users/<you>/AppData/Local/osu!/Songs`, or wherever
+  your wrapper maps the install.
+
+**osu!lazer (native Linux)**
+
+- Drag the `.osz` onto the window, or use File > Import.
+- Maps are stored under `~/.local/share/osu/Songs` (or your configured data directory).
+
+**Manual folder install** works in both: put a folder containing the `.osu` and its
+audio into `Songs` and restart the game.
+
+One caveat: the chart's `Version` (difficulty name) is copied from the source, so if
+the original map is also installed you will see two maps with the same name. Edit
+`Version` in the `.osu` to tell them apart.

@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from .goct_bridge import GOCT_ROOT
-from .osu import load
+from .osu import load, set_format_version
 
 _PREPROCESS_DIRS = (
     "osu-to-ddc/osutoddc/converter",
@@ -128,6 +128,28 @@ def _timing_only_beat_map(ddc: dict, osu_path: Path) -> list:
     )
 
 
+
+
+def apply_difficulty(ddc: dict, difficulty: float | None) -> dict:
+    """Apply a difficulty override in place, if one was given."""
+    if difficulty is not None:
+        ddc["charts"][0]["difficulty_fine"] = float(difficulty)
+    return ddc
+
+
+def goct_compatible_copy(osu_path: Path, version: int) -> tuple[Path, bool]:
+    """GOCT\u2019s parser accepts only v14; return a v14 copy when needed.
+
+    Returns ~~(path, is_temporary)~~. The caller must delete a temporary copy.
+    """
+    if version == 14:
+        return osu_path, False
+    normalized = set_format_version(osu_path.read_text(encoding="utf-8-sig"), 14)
+    temporary = osu_path.with_name(f".{osu_path.stem}.goct-v14.osu")
+    temporary.write_text(normalized, encoding="utf-8")
+    return temporary, True
+
+
 def preprocess_sample(
     osu_path: str | Path,
     force: bool = False,
@@ -146,17 +168,24 @@ def preprocess_sample(
     beatmap = load(osu_path)
     timing_only = not beatmap.hit_objects
 
-    if force or not json_path.exists():
-        if timing_only:
-            ddc = _timing_only_ddc(osu_path, difficulty)
+    goct_path, is_temporary = goct_compatible_copy(osu_path, beatmap.format_version)
+    try:
+        if force or not json_path.exists():
+            if timing_only:
+                ddc = _timing_only_ddc(goct_path, None)
+            else:
+                osutoddc, _, _, _ = _modules()
+                ddc = osutoddc.osu_to_ddc(str(goct_path))
+            json_path.write_text(json.dumps(ddc), encoding="utf-8")
         else:
-            osutoddc, _, _, _ = _modules()
-            ddc = osutoddc.osu_to_ddc(str(osu_path))
-            if difficulty is not None:
-                ddc["charts"][0]["difficulty_fine"] = float(difficulty)
-        json_path.write_text(json.dumps(ddc), encoding="utf-8")
-    else:
-        ddc = json.loads(json_path.read_text(encoding="utf-8", errors="replace"))
+            ddc = json.loads(json_path.read_text(encoding="utf-8", errors="replace"))
+    finally:
+        if is_temporary:
+            goct_path.unlink(missing_ok=True)
+
+    # A difficulty override is a run-time input, so apply it on every call — including when
+    # the cached JSON was reused — and keep it out of the cache.
+    apply_difficulty(ddc, difficulty)
 
     if force or not beat_path.exists():
         if timing_only:

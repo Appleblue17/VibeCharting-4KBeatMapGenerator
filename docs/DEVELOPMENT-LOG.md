@@ -165,3 +165,22 @@ because GOCT's lookup falls back to `2.00` for unknown beatmap IDs.
 **Still open.** The hold ambiguity is inherent to GOCT's format (hold-end shares a token
 with tap); our own tokenizer removes it with an explicit `hold-tail`. GOCT's own bundled
 reference logs were not used as a numerical baseline beyond the paper's 84.6%.
+
+## osu!(lazer) v128 support
+
+**Issue.** osu!(lazer) writes ~~osu file format v128~~ while osu!(stable) writes ~~v14~~.
+GOCT's own parser hard-rejects anything that is not v14 (~~osuparser.py:154~~), and lazer
+files also carry a UTF-8 BOM.
+
+**Fix.** Our parser tolerates the BOM and reports the true version. For preprocessing we
+transparently write a temporary v14 copy (~~goct_data.goct_compatible_copy~~), hand *that* to
+GOCT, and delete it afterwards — the notes never reach the model, so the swap is
+behaviour-preserving. Rendering copies the source sections verbatim, so the output keeps the
+source's version; ~~--format-version~~ (14 or 128) forces one instead.
+
+**Constraint.** The input must still be **osu!mania** (~~Mode: 3~~) with ~~CircleSize: 4~~.
+GOCT raises ~~NotManiaFileException~~ / ~~Not4KException~~ otherwise, and its parser chokes on
+a standard map's 11-field slider objects before it even reaches that check.
+
+Verified end-to-end: a BOM + v128 notes-less mania file generated 691 notes and packaged an
+~~.osz~~ keeping ~~v128~~ with a real MP3.

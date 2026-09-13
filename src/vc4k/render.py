@@ -16,10 +16,11 @@ Two details matter and are handled explicitly here:
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .osu import load
+from .osu import load, set_format_version
 from .timing import TimingSchedule
 
 BAR_TOKEN = 177
@@ -115,6 +116,16 @@ def notes_to_hitobject_lines(notes: list[Note], schedule: TimingSchedule) -> lis
     return [note_to_hitobject(note, schedule) for note in ordered]
 
 
+_ONLINE_ID_RE = re.compile(r"^\s*Beatmap(Set)?ID\s*:", re.IGNORECASE)
+
+
+def strip_online_ids(text: str) -> str:
+    """Drop `BeatmapID`/`BeatmapSetID` so an import cannot overwrite the source map."""
+    return "\n".join(
+        line for line in text.splitlines() if not _ONLINE_ID_RE.match(line)
+    ) + "\n"
+
+
 def replace_hitobjects(source: str, hitobject_lines: list[str]) -> str:
     """Return `source` with its `[HitObjects]` section replaced."""
     lines = source.splitlines()
@@ -142,11 +153,18 @@ def replace_hitobjects(source: str, hitobject_lines: list[str]) -> str:
     return "\n".join(out) + "\n"
 
 
-def render_osu(source_osu: str | Path, windows, out_path: str | Path) -> list[Note]:
+def render_osu(
+    source_osu: str | Path,
+    windows,
+    out_path: str | Path,
+    format_version: int | None = None,
+) -> list[Note]:
     """Write a playable `.osu` from generated token windows.
 
     All non-`[HitObjects]` sections (General, Metadata, Difficulty, Events,
-    TimingPoints) are copied verbatim from `source_osu`.
+    TimingPoints) are copied verbatim from `source_osu`, so the output keeps the
+    source's format version. Pass `format_version` to force one instead — osu!(stable)
+    expects `14`, osu!(lazer) writes `128`.
     """
     source_path = Path(source_osu)
     schedule = TimingSchedule.from_beatmap(load(source_path))
@@ -155,5 +173,8 @@ def render_osu(source_osu: str | Path, windows, out_path: str | Path) -> list[No
         source_path.read_text(encoding="utf-8-sig"),
         notes_to_hitobject_lines(notes, schedule),
     )
+    text = strip_online_ids(text)
+    if format_version is not None:
+        text = set_format_version(text, format_version)
     Path(out_path).write_text(text, encoding="utf-8")
     return notes

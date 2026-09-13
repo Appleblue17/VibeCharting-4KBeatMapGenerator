@@ -113,6 +113,18 @@ def test_render_osu_roundtrip(tmp_path):
     assert rendered.keycount == 4
 
 
+def test_render_osu_forces_format_version(tmp_path):
+    from vc4k.render import render_osu
+
+    source = tmp_path / "src.osu"
+    source.write_text(OSU, encoding="utf-8")
+    out = tmp_path / "out.osu"
+
+    render_osu(source, [[0, token_for("1000")]], out, format_version=128)
+
+    assert out.read_text(encoding="utf-8").splitlines()[0] == "osu file format v128"
+
+
 def test_replace_hitobjects_appends_when_missing():
     out = replace_hitobjects("[General]\nMode: 3\n", ["64,192,0,1,0,0:0:0:0:"])
     assert "[HitObjects]" in out
