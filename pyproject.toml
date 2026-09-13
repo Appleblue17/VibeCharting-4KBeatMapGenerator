@@ -1,0 +1,9 @@
+[project]
+name = "vc4k"
+version = "0.0.1"
+description = "VibeCharting 4K osu!mania beatmap generator"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
