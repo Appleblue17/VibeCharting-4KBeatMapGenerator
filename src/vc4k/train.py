@@ -90,3 +90,64 @@ def overfit(
         optimizer.step()
         history.append(float(loss.detach()))
     return model, history
+
+
+def build_model(
+    *,
+    d_model: int = 64,
+    nhead: int = 4,
+    enc_layers: int = 2,
+    dec_layers: int = 2,
+    conv_stride: int = 4,
+    dropout: float = 0.1,
+    n_mels: int = 80,
+) -> VC4KModel:
+    return VC4KModel(
+        n_mels=n_mels,
+        d_model=d_model,
+        nhead=nhead,
+        enc_layers=enc_layers,
+        dec_layers=dec_layers,
+        conv_stride=conv_stride,
+        dropout=dropout,
+    )
+
+
+def train_steps(
+    model: VC4KModel,
+    examples,
+    *,
+    steps: int,
+    lr: float = 1e-3,
+    band: int | None = 16,
+    enc_band: int | None = 64,
+    seed: int = 0,
+    device: str = "cpu",
+):
+    """Random-example gradient steps (batch size 1); returns the loss history."""
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    generator = torch.Generator().manual_seed(seed)
+    history = []
+    model.train()
+    for _ in range(steps):
+        index = int(torch.randint(len(examples), (1,), generator=generator))
+        optimizer.zero_grad()
+        loss, _, _ = batch_loss(model, examples[index], device, band=band, enc_band=enc_band)
+        loss.backward()
+        optimizer.step()
+        history.append(float(loss.detach()))
+    return history
+
+
+@torch.no_grad()
+def mean_loss(model: VC4KModel, examples, *, band=None, enc_band=None, device: str = "cpu") -> float:
+    was_training = model.training
+    model.eval()
+    losses = [
+        float(batch_loss(model, example, device, band=band, enc_band=enc_band)[0])
+        for example in examples
+    ]
+    if was_training:
+        model.train()
+    return sum(losses) / len(losses) if losses else 0.0
+

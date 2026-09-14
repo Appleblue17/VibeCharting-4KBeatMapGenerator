@@ -57,11 +57,14 @@ def log_mel(
 
     starts = np.round(np.asarray(times_ms, dtype=np.float64) * sr / 1000.0).astype(np.int64)
     frames = np.zeros((len(starts), fft_size), dtype=np.float32)
-    for i, start in enumerate(starts):
-        lo = max(int(start), 0)
-        hi = min(int(start) + fft_size, len(y))
-        if hi > lo:
-            frames[i, lo - int(start):hi - int(start)] = y[lo:hi]
+    if len(y):
+        offsets = np.arange(fft_size)
+        for begin in range(0, len(starts), 8192):
+            chunk = starts[begin : begin + 8192]
+            indices = chunk[:, None] + offsets[None, :]
+            valid = (indices >= 0) & (indices < len(y))
+            gathered = y[np.clip(indices, 0, len(y) - 1)]
+            frames[begin : begin + len(chunk)] = np.where(valid, gathered, 0.0)
 
     power = np.abs(np.fft.rfft(frames, n=fft_size, axis=1)) ** 2
     mel_basis = librosa.filters.mel(sr=sr, n_fft=fft_size, n_mels=n_mels)

@@ -325,3 +325,19 @@ request to `huggingface.co` resets (`Recv failure: Connection reset by peer`); D
 addresses, forced IPv4 and HTTP/1.1 fail the same way, and `hf-mirror.com` times out. The live
 streaming path therefore could not be exercised. Local training uses the 10 pre-fetched HF charts in
 `data/goct_samples/` (numeric folders) until access is restored.
+
+## Stage 1 — first multi-song training pass (CPU, local HF charts)
+
+**Setup.** `scripts/train_stage1.py` builds 2-bar examples from the 10 HF-derived charts in
+`data/goct_samples/` (numeric folders), caches mel under `data/vc4k/mel/`, trains with the banded
+mask (band 16, encoder band 64) and saves `data/vc4k/out/stage1.pt`. Mel generation is vectorized
+(~0.7 s per song).
+
+**Result (300 steps, 1.18 M params, CPU).** 420 train / 79 validation examples; train loss
+13.10 -> 1.85 and validation loss 13.70 -> 2.94. Greedy decode on one validation example gives
+micro-F1 0.00 (3 predicted events vs 12 reference). The multi-song loop works and learns, but 300 CPU
+steps are nowhere near a usable chart; the Stage 0 overfit gate is what validates the plumbing.
+
+**Versus the Stage 0 baseline.** GOCT's released model scores ~0.87 onset-F1 on five songs on this
+machine. Ours is not yet comparable: it needs a real training run on the server, and `generate` still
+recomputes the prefix each step. The corpus reader is ready but live HF access is blocked here.

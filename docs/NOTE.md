@@ -29,7 +29,7 @@
 
 ## Next (Stage 1)
 
-- **Corpus reader**: HF streaming, mania-4K filter, reject `count_collisions > 0`.
+- **Corpus reader**: done (`src/vc4k/corpus.py`, offline-tested); live HF access blocked here.
 - **Real training**: multi-song training + checkpointing (server).
 - **KV cache**: `generate` currently recomputes the prefix each step.
 - **Data analysis**: subdivision frequency (esp. 32nd and finer) to set loss weights; reproducible via
