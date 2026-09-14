@@ -311,3 +311,17 @@ modalities are local band + global summaries.
 **Still open (beyond the stated Stage 1 objective).** A streaming HF corpus reader and multi-song
 training remain before any server run; the model is validated only by the overfit-one-song gate, and
 `generate` recomputes the prefix each step (no KV cache).
+
+## Corpus reader (and an HF network blocker)
+
+**Reader built.** `src/vc4k/corpus.py` streams the WebDataset tar over HTTP, pairs each JSON with
+its audio by key, and keeps only usable osu!mania 4K charts (parseable, >= 50 notes, zero
+`count_collisions`). `scripts/fetch_corpus.py` fetches into `data/vc4k/samples/`. Verified offline
+against a synthetic tar fixture covering PAX long names, mania / 7K / standard filtering and
+collision rejection. **76 tests pass.**
+
+**Blocker: huggingface.co is unreachable from this machine.** `example.com` returns 200, but every
+request to `huggingface.co` resets (`Recv failure: Connection reset by peer`); DNS returns only IPv6
+addresses, forced IPv4 and HTTP/1.1 fail the same way, and `hf-mirror.com` times out. The live
+streaming path therefore could not be exercised. Local training uses the 10 pre-fetched HF charts in
+`data/goct_samples/` (numeric folders) until access is restored.

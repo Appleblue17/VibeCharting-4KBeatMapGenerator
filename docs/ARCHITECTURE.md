@@ -42,6 +42,13 @@ matches AutoOsu's interface and Mapperatorinator's `in_context=[TIMING]`.
 `.osu`/audio must be obtained separately. Mapperatorinator points at the HF dataset
 `project-riz/osu-beatmaps`.
 
+**Reader.** `src/vc4k/corpus.py` streams the WebDataset tar over HTTP, pairs each JSON with its audio
+by key, keeps only usable osu!mania 4K charts (parseable, >= `MIN_NOTES` notes, zero
+`count_collisions`), and caches them under `data/vc4k/samples/`; `scripts/fetch_corpus.py` is the
+CLI. As of this writing `huggingface.co` is unreachable from the dev machine (see
+`DEVELOPMENT-LOG.md`), so local training uses the pre-fetched numeric folders in
+`data/goct_samples/`.
+
 **Local layout.** `data/` is git-ignored. GOCT's Stage 0 fixtures live in `data/goct_samples/`;
 **our project's data lives under `data/vc4k/`** (`samples/`, `mel/`, `out/`) so the two never mix. Of
 the `data/goct_samples/` fixtures, only the numeric-named folders come from the HF dataset; the rest
