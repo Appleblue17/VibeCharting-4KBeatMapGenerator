@@ -140,7 +140,7 @@ def apply_difficulty(ddc: dict, difficulty: float | None) -> dict:
 def goct_compatible_copy(osu_path: Path, version: int) -> tuple[Path, bool]:
     """GOCT\u2019s parser accepts only v14; return a v14 copy when needed.
 
-    Returns ~~(path, is_temporary)~~. The caller must delete a temporary copy.
+    Returns `(path, is_temporary)`. The caller must delete a temporary copy.
     """
     if version == 14:
         return osu_path, False

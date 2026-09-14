@@ -129,9 +129,9 @@ def load(path: str | Path) -> Beatmap:
     return parse(Path(path).read_text(encoding="utf-8-sig"))
 
 def set_format_version(text: str, version: int) -> str:
-    """Return ~~text~~ with its first line rewritten to ~~osu file format v<version>~~.
+    """Return `text` with its first line rewritten to `osu file format v<version>`.
 
-    osu!(lazer) writes ~~v128~~, osu!(stable) ~~v14~~. The two agree on every field we
+    osu!(lazer) writes `v128`, osu!(stable) `v14`. The two agree on every field we
     read or write, so this is a header swap.
     """
     lines = text.splitlines()
