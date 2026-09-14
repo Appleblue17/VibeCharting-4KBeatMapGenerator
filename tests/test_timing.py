@@ -53,3 +53,18 @@ def test_meter_change_starts_new_bar():
     assert schedule.bar_and_beat(4) == (1, 0)
     assert schedule.bar_and_beat(6) == (1, 2)
     assert schedule.bar_and_beat(7) == (2, 0)
+
+def test_bar_start_beat_is_inverse_of_bar_and_beat():
+    schedule = TimingSchedule.from_beatmap(parse(SAMPLE_4_4))
+    assert schedule.meter_of_bar(0) == 4
+    assert schedule.meter_of_bar(7) == 4
+    for bar in (0, 1, 7):
+        beat = schedule.bar_start_beat(bar)
+        assert schedule.bar_and_beat(beat) == (bar, 0)
+
+
+def test_bar_start_beat_with_meter_change():
+    schedule = TimingSchedule.from_beatmap(parse(SAMPLE_METER_CHANGE))
+    assert schedule.bar_start_beat(1) == 4
+    assert schedule.bar_start_beat(2) == 7
+    assert schedule.meter_of_bar(2) == 3

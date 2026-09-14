@@ -37,6 +37,7 @@ class TimingSchedule:
         self.sections = tuple(sections)
         self._start_times = [s.start_time for s in self.sections]
         self._start_beats = [s.start_beat for s in self.sections]
+        self._start_bars = [s.start_bar for s in self.sections]
 
     @classmethod
     def from_beatmap(cls, beatmap: Beatmap) -> "TimingSchedule":
@@ -80,3 +81,14 @@ class TimingSchedule:
         delta = beat - section.start_beat
         bar_offset = int(delta // section.meter)
         return section.start_bar + bar_offset, delta - bar_offset * section.meter
+
+    def bar_start_beat(self, bar: int) -> float:
+        """Musical beat at the start of `bar` (inverse of `bar_and_beat`)."""
+        index = bisect_right(self._start_bars, bar) - 1
+        section = self.sections[max(0, index)]
+        return section.start_beat + (bar - section.start_bar) * section.meter
+
+    def meter_of_bar(self, bar: int) -> int:
+        """Beats per measure for `bar` (from the governing timing section)."""
+        index = bisect_right(self._start_bars, bar) - 1
+        return self.sections[max(0, index)].meter
