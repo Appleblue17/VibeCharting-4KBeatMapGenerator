@@ -221,6 +221,19 @@ def to_ids(tokens, *, max_pos: int = R * 16):
     return heads, states
 
 
+def from_ids(head_ids, state_ids):
+    """Rebuild Tokens from model ids (inverse of to_ids)."""
+    tokens: list[Token] = []
+    for head, state in zip(head_ids, state_ids):
+        if head == HEAD_BAR:
+            tokens.append(Token(BAR))
+        elif head == HEAD_EOS:
+            tokens.append(Token(EOS))
+        else:
+            tokens.append(Token(POS, pos=head - HEAD_POS_BASE, states=tuple(state)))
+    return tokens
+
+
 def render_tokens_to_osu(
     source_osu: str | Path,
     tokens,

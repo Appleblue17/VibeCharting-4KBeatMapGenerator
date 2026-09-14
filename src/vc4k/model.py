@@ -37,6 +37,33 @@ class ConvStem(nn.Module):
         return x.transpose(1, 2)
 
 
+def banded_encoder_mask(length: int, band: int, device) -> torch.Tensor:
+    """Symmetric local-attention mask for the audio encoder (audio is non-causal)."""
+    idx = torch.arange(length, device=device)
+    allowed = (idx[None, :] - idx[:, None]).abs() <= band
+    mask = torch.zeros((length, length), device=device)
+    mask.masked_fill_(~allowed, float("-inf"))
+    return mask
+
+
+def banded_causal_mask(head_in: torch.Tensor, band: int) -> torch.Tensor:
+    """Local band plus all preceding BAR tokens (the per-bar global summaries).
+
+    Causal by construction. BAR positions are taken from the first batch row, which is exact
+    for a single training example and for same-layout batches; padded variable-length batches
+    will need a per-example mask.
+    """
+    length = head_in.shape[1]
+    idx = torch.arange(length, device=head_in.device)
+    causal = idx[None, :] <= idx[:, None]
+    local = (idx[:, None] - idx[None, :]) < band
+    is_bar = (head_in[0] == HEAD_BAR)[None, :].expand(length, length)
+    allowed = causal & (local | is_bar)
+    mask = torch.zeros((length, length), device=head_in.device)
+    mask.masked_fill_(~allowed, float("-inf"))
+    return mask
+
+
 class VC4KModel(nn.Module):
     def __init__(
         self,
@@ -77,11 +104,15 @@ class VC4KModel(nn.Module):
         self.head_out = nn.Linear(d_model, head_vocab)
         self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
 
-    def encode(self, mel: torch.Tensor, difficulty: torch.Tensor) -> torch.Tensor:
+    def encode(
+        self, mel: torch.Tensor, difficulty: torch.Tensor, enc_band: int | None = None
+    ) -> torch.Tensor:
         x = self.stem(mel)
         frames = x.shape[1]
         x = x + self.enc_pos(torch.arange(frames, device=x.device))
-        return self.enc(x + self.diff(difficulty).unsqueeze(1))
+        x = x + self.diff(difficulty).unsqueeze(1)
+        mask = banded_encoder_mask(frames, enc_band, x.device) if enc_band else None
+        return self.enc(x, mask=mask)
 
     def forward(
         self,
@@ -90,32 +121,48 @@ class VC4KModel(nn.Module):
         state_in: torch.Tensor,
         difficulty: torch.Tensor,
         memory: torch.Tensor | None = None,
+        band: int | None = None,
+        enc_band: int | None = None,
     ):
         if memory is None:
-            memory = self.encode(mel, difficulty)
+            memory = self.encode(mel, difficulty, enc_band)
         batch, length = head_in.shape
         x = self.head_emb(head_in)
         x = x + self.state_emb(state_in).sum(dim=2)
         x = x + self.dec_pos(torch.arange(length, device=x.device))
         x = x + self.diff(difficulty).unsqueeze(1)
-        causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
+        if band is None:
+            causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
+        else:
+            causal = banded_causal_mask(head_in, band)
         x = self.dec(x, memory, tgt_mask=causal)
         head_logits = self.head_out(x)
         state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
         return head_logits, state_logits
 
     @torch.no_grad()
-    def generate(self, mel: torch.Tensor, difficulty: torch.Tensor, *, max_steps: int = 512, meter: int = 4):
+    def generate(
+        self,
+        mel: torch.Tensor,
+        difficulty: torch.Tensor,
+        *,
+        max_steps: int = 512,
+        meter: int = 4,
+        band: int | None = None,
+        enc_band: int | None = None,
+    ):
         """Greedy decode. Returns (head_ids, state_ids); starts with the stream's first BAR."""
         self.eval()
         device = mel.device
-        memory = self.encode(mel, difficulty)
+        memory = self.encode(mel, difficulty, enc_band)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
         for _ in range(max_steps):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
-            head_logits, state_logits = self.forward(mel, head_in, state_in, difficulty, memory=memory)
+            head_logits, state_logits = self.forward(
+                mel, head_in, state_in, difficulty, memory=memory, band=band
+            )
             logits = head_logits[0, -1].clone()
             logits[HEAD_POS_BASE + R * meter :] = float("-inf")
             nxt = int(torch.argmax(logits))

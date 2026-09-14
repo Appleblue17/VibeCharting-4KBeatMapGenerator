@@ -286,3 +286,24 @@ quirks are accounted for:
 
 Both are compatibility notes, not defects in our front-end. If GOCT-parity mel is ever needed for a
 direct comparison, set the filter `sr` to 22050 and shift the origin by GOCT's `offset`.
+
+## Stage 1 — banded attention, evaluation, and the end-to-end gate
+
+**Banded attention + summaries implemented** (`model.py`). The decoder self-attention mask keeps a
+local band of the most recent rows plus **all preceding `BAR` tokens** (the per-bar global
+summaries); the encoder takes an optional symmetric local band. `band=None` reproduces full causal
+attention, so the earlier behaviour is a config rather than a second code path.
+
+**Evaluation implemented** (`evaluate.py`). Events are `(bar, pos, column, kind)` with
+`kind in {tap, hold-head, hold-tail}` (hold-body excluded, matching the render rule) and are grouped
+by the note value implied by `pos` within the beat (quarter / 8th / triplet-8th / 16th / 24th / 32nd
+/ ...). `evaluate_tokens` returns overall micro-F1 plus the per-subdivision breakdown, mirroring
+GOCT's counter.
+
+**Stage 1 gate passes end-to-end** (`tests/test_pipeline.py`): synthetic audio file -> log-Mel ->
+bar crop -> tiny model trained with the banded mask -> greedy decode -> `evaluate_tokens` gives
+**micro-F1 1.0**. **69 tests pass.**
+
+**Still open (Stage 1 scope).** The encoder's *global* bar-summary tokens are not implemented yet —
+the audio side is banded-local only; the decoder's `BAR` summaries are the per-bar global memory.
+A streaming HF corpus reader and multi-song training remain before any server run.

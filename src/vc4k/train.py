@@ -22,11 +22,19 @@ def example_to_tensors(example: Example, device: str = "cpu"):
     return mel, difficulty, heads, states
 
 
-def batch_loss(model: VC4KModel, example: Example, device: str = "cpu"):
+def batch_loss(
+    model: VC4KModel,
+    example: Example,
+    device: str = "cpu",
+    band: int | None = None,
+    enc_band: int | None = None,
+):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states."""
     mel, difficulty, heads, states = example_to_tensors(example, device)
 
-    head_logits, state_logits = model(mel, heads[:-1][None], states[:-1][None], difficulty)
+    head_logits, state_logits = model(
+        mel, heads[:-1][None], states[:-1][None], difficulty, band=band, enc_band=enc_band
+    )
     head_logits = head_logits[0]
     state_logits = state_logits[0]
     head_target = heads[1:]
@@ -53,6 +61,8 @@ def overfit(
     nhead: int = 2,
     seed: int = 0,
     device: str = "cpu",
+    band: int | None = None,
+    enc_band: int | None = None,
 ):
     """Train a tiny model on a single example; return (model, loss history)."""
     torch.manual_seed(seed)
@@ -69,8 +79,8 @@ def overfit(
     history = []
     for _ in range(steps):
         optimizer.zero_grad()
-        loss, _, _ = batch_loss(model, example, device)
+        loss, _, _ = batch_loss(model, example, device, band=band, enc_band=enc_band)
         loss.backward()
         optimizer.step()
-        history.append(float(loss))
+        history.append(float(loss.detach()))
     return model, history

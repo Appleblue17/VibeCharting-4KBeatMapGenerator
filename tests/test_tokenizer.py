@@ -20,6 +20,7 @@ from vc4k.tokenizer import (
     decode_notes,
     encode_tokens,
     first_bar_of,
+    from_ids,
     render_tokens_to_osu,
     to_ids,
     vocab_size,
@@ -238,5 +239,13 @@ def test_count_collisions_flags_shared_cells():
         "64,192,1000,1,0,0:0:0:0:\n"
     )
     assert count_collisions(parse(hold_and_tap)) == 1
+
+
+def test_from_ids_is_inverse_of_to_ids():
+    text = OSU_4_4 + "64,192,0,1,0,0:0:0:0:\n192,192,250,1,0,0:0:0:0:\n"
+    tokens = encode_tokens(parse(text))
+    heads, states = to_ids(tokens)
+    assert from_ids(heads, states) == tokens
+
 
 

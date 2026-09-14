@@ -23,8 +23,9 @@
 
 ## Done (Stage 1)
 
-- 1. Tokenizer · 2. Audio front-end (GOCT-exact) · 3. Dataset cropping · 4. Model · 5. Overfit-one-song
-  gate. Full attention is still used inside a crop.
+- 1. Tokenizer · 2. Audio front-end (GOCT-exact) · 3. Dataset cropping · 4. Model with **banded
+  attention + per-bar `BAR` summaries** · 5. Overfit-one-song gate · 6. Subdivision micro-F1.
+  End-to-end pipeline test passes at micro-F1 1.0 (69 tests).
 
 ## Next (Stage 1)
 

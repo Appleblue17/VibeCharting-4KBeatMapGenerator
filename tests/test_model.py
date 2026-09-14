@@ -2,8 +2,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from vc4k.model import VC4KModel
-from vc4k.tokenizer import HEAD_BAR, HEAD_EOS
+from vc4k.model import VC4KModel, banded_causal_mask
+from vc4k.tokenizer import HEAD_BAR, HEAD_EOS, HEAD_POS_BASE
 
 
 def tiny_model():
@@ -44,3 +44,39 @@ def test_generate_starts_with_bar_and_respects_step_limit():
     assert len(states) == len(heads)
     if HEAD_EOS in heads:
         assert heads[-1] == HEAD_EOS
+
+
+def test_banded_causal_mask_allows_band_and_summaries():
+    head_in = torch.tensor(
+        [[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_POS_BASE + 2, HEAD_BAR, HEAD_POS_BASE + 3, HEAD_POS_BASE + 4]]
+    )
+    mask = banded_causal_mask(head_in, band=2)
+
+    assert torch.isfinite(mask[0]).tolist() == [True, False, False, False, False, False]
+    # last row: local {4,5} plus preceding BARs {0,3}
+    assert torch.isfinite(mask[5]).tolist() == [True, False, False, True, True, True]
+
+
+def test_forward_with_band_and_encoder_band():
+    model = tiny_model()
+    mel = torch.randn(1, 32, 80)
+    head_in = torch.tensor([[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_POS_BASE + 2, HEAD_BAR, HEAD_POS_BASE + 3]])
+    state_in = torch.zeros(1, 5, 4, dtype=torch.long)
+
+    head_logits, state_logits = model(
+        mel, head_in, state_in, torch.zeros(1, 1), band=2, enc_band=2
+    )
+
+    assert head_logits.shape == (1, 5, model.head_vocab)
+    assert state_logits.shape == (1, 5, 4, 5)
+
+
+def test_generate_with_band():
+    model = tiny_model()
+    mel = torch.randn(1, 32, 80)
+    heads, states = model.generate(
+        mel, torch.zeros(1, 1), max_steps=4, meter=4, band=2, enc_band=2
+    )
+    assert heads[0] == HEAD_BAR
+    assert len(states) == len(heads)
+

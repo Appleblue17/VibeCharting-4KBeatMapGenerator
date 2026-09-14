@@ -24,6 +24,7 @@
 - `scripts/analyze_corpus_stats.py`: reproducible per-chart stats (rows, bars, audio frames, encoder token counts after a 4×/8× stem) and the 1/48-grid residual check, so the numbers cited in `DEVELOPMENT-LOG.md` can be regenerated.
 - `src/vc4k/audio.py`: beat-aligned log-Mel front-end (one frame per 1/48-beat slot), verified to reproduce GOCT's mel exactly modulo GOCT's filter-sr and beat-origin quirks (`tests/test_audio.py`).
 - `src/vc4k/dataset.py` (whole-chart bar cropping), `src/vc4k/model.py` (multi-rate conv stem + transformer encoder/causal decoder with a BAR/POS/EOS head and four per-key state heads) and `src/vc4k/train.py` (per-head cross-entropy plus an overfit-one-song smoke gate).
+- `src/vc4k/model.py`: banded local attention in the encoder plus a decoder mask combining a local band with **all preceding `BAR` tokens** (per-bar global summaries). `src/vc4k/evaluate.py`: subdivision-stratified micro-F1 over `(bar, pos, column, kind)` events; `tests/test_pipeline.py` runs audio → mel → model → decode → F1.
 - `src/vc4k/tokenizer.py`: our `R = 48` chart tokenizer — `.osu` + timing → token rows (`BAR`/`POS`/`EOS` + 4 per-key states) and back, with `count_collisions` for representability filtering and a token→`.osu` renderer (`tests/test_tokenizer.py`). `TimingSchedule` gained `bar_start_beat` / `meter_of_bar`.
 
 ### Changed
