@@ -81,6 +81,15 @@ def test_generate_with_band():
     assert len(states) == len(heads)
 
 
+def test_generate_never_emits_an_empty_pos_row():
+    model = tiny_model()
+    mel = torch.randn(1, 32, 80)
+    heads, states = model.generate(mel, torch.zeros(1, 1), max_steps=8, meter=4)
+    for head, row in zip(heads, states):
+        if HEAD_BAR < head < HEAD_EOS or head >= HEAD_POS_BASE:
+            assert any(row), (head, row)
+
+
 def test_encoder_adds_one_summary_token_per_bar():
     model = tiny_model()
     mel = torch.randn(1, 384, 80)  # 2 bars of 4/4; stride 4 -> 96 audio tokens

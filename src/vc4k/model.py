@@ -205,7 +205,14 @@ class VC4KModel(nn.Module):
             if nxt in (HEAD_BAR, HEAD_EOS):
                 states.append([0] * COLUMNS)
             else:
-                states.append([int(v) for v in state_logits[0, -1].argmax(dim=-1)])
+                # A POS row must carry at least one non-none state (LITERATURE-REVIEW.md 7.3).
+                row = state_logits[0, -1].clone()
+                row[:, 0] = float("-inf")
+                best = [int(v) for v in state_logits[0, -1].argmax(dim=-1)]
+                if not any(best):
+                    key = int(row.max(dim=-1).values.argmax())
+                    best[key] = int(row[key].argmax())
+                states.append(best)
             if nxt == HEAD_EOS:
                 break
         return heads, states

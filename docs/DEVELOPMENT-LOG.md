@@ -335,6 +335,12 @@ mask (band 16, encoder band 64) and saves `data/vc4k/out/stage1.pt`. Mel generat
 
 **Result (300 steps, 1.18 M params, CPU).** 420 train / 79 validation examples; train loss
 13.10 -> 1.85 and validation loss 13.70 -> 2.94. Greedy decode on one validation example gives
+micro-F1 0.00 (3 predicted events vs 12 reference). A longer run (2500 steps, 2.22 M params) reached
+train loss 13.79 -> 1.10 and validation 14.64 -> 2.82; its greedy decode produced a well-formed but
+much sparser stream (BAR POS0 POS96 BAR POS0 EOS), so micro-F1 stayed 0.00. The learned structure
+confirms the model and schema are wired correctly; the content needs a real training run. Greedy
+decode now also enforces the "a POS row carries at least one non-none state" rule
+(LITERATURE-REVIEW.md 7.3), which it previously violated.
 micro-F1 0.00 (3 predicted events vs 12 reference). The multi-song loop works and learns, but 300 CPU
 steps are nowhere near a usable chart; the Stage 0 overfit gate is what validates the plumbing.
 
