@@ -1,0 +1,129 @@
+"""Our chart model: audio encoder + causal token decoder.
+
+Stage 1 shape (ARCHITECTURE.md section 6): a multi-rate conv stem over the beat-aligned mel, a
+small transformer encoder, and a causal transformer decoder with two output heads — a discrete
+BAR/POS/EOS head and four per-key state heads.
+
+Full attention is used inside a training crop; the banded local + per-bar-summary mask for
+whole-song inference is a mask swap, not a different model. Greedy decode here recomputes the
+prefix each step (no KV cache) — fine for the smoke test; a cache lands with the training loop.
+"""
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+
+from .tokenizer import COLUMNS, HEAD_BAR, HEAD_EOS, HEAD_POS_BASE, R
+
+STATE_CLASSES = 5
+MAX_METER = 16
+MAX_POS = R * MAX_METER
+
+
+class ConvStem(nn.Module):
+    """Multi-rate stem: mel frames -> a coarser sequence of audio tokens."""
+
+    def __init__(self, n_mels: int, d_model: int, stride: int = 4):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv1d(n_mels, d_model, 5, padding=2),
+            nn.GELU(),
+            nn.Conv1d(d_model, d_model, 5, stride=stride, padding=2),
+            nn.GELU(),
+        )
+
+    def forward(self, mel: torch.Tensor) -> torch.Tensor:
+        x = self.net(mel.transpose(1, 2))
+        return x.transpose(1, 2)
+
+
+class VC4KModel(nn.Module):
+    def __init__(
+        self,
+        *,
+        n_mels: int = 80,
+        d_model: int = 128,
+        nhead: int = 4,
+        enc_layers: int = 2,
+        dec_layers: int = 2,
+        conv_stride: int = 4,
+        dropout: float = 0.1,
+        max_pos: int = MAX_POS,
+        max_audio_tokens: int = 4096,
+        max_tokens: int = 8192,
+    ):
+        super().__init__()
+        self.max_pos = max_pos
+        head_vocab = HEAD_POS_BASE + max_pos
+        self.head_vocab = head_vocab
+        self.stem = ConvStem(n_mels, d_model, conv_stride)
+        self.enc_pos = nn.Embedding(max_audio_tokens, d_model)
+        self.enc = nn.TransformerEncoder(
+            nn.TransformerEncoderLayer(
+                d_model, nhead, d_model * 4, dropout, batch_first=True, norm_first=True
+            ),
+            enc_layers,
+        )
+        self.head_emb = nn.Embedding(head_vocab, d_model)
+        self.state_emb = nn.Embedding(STATE_CLASSES, d_model)
+        self.dec_pos = nn.Embedding(max_tokens, d_model)
+        self.diff = nn.Linear(1, d_model)
+        self.dec = nn.TransformerDecoder(
+            nn.TransformerDecoderLayer(
+                d_model, nhead, d_model * 4, dropout, batch_first=True, norm_first=True
+            ),
+            dec_layers,
+        )
+        self.head_out = nn.Linear(d_model, head_vocab)
+        self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
+
+    def encode(self, mel: torch.Tensor, difficulty: torch.Tensor) -> torch.Tensor:
+        x = self.stem(mel)
+        frames = x.shape[1]
+        x = x + self.enc_pos(torch.arange(frames, device=x.device))
+        return self.enc(x + self.diff(difficulty).unsqueeze(1))
+
+    def forward(
+        self,
+        mel: torch.Tensor,
+        head_in: torch.Tensor,
+        state_in: torch.Tensor,
+        difficulty: torch.Tensor,
+        memory: torch.Tensor | None = None,
+    ):
+        if memory is None:
+            memory = self.encode(mel, difficulty)
+        batch, length = head_in.shape
+        x = self.head_emb(head_in)
+        x = x + self.state_emb(state_in).sum(dim=2)
+        x = x + self.dec_pos(torch.arange(length, device=x.device))
+        x = x + self.diff(difficulty).unsqueeze(1)
+        causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
+        x = self.dec(x, memory, tgt_mask=causal)
+        head_logits = self.head_out(x)
+        state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
+        return head_logits, state_logits
+
+    @torch.no_grad()
+    def generate(self, mel: torch.Tensor, difficulty: torch.Tensor, *, max_steps: int = 512, meter: int = 4):
+        """Greedy decode. Returns (head_ids, state_ids); starts with the stream's first BAR."""
+        self.eval()
+        device = mel.device
+        memory = self.encode(mel, difficulty)
+        heads = [HEAD_BAR]
+        states = [[0] * COLUMNS]
+        for _ in range(max_steps):
+            head_in = torch.tensor([heads], device=device)
+            state_in = torch.tensor([states], device=device)
+            head_logits, state_logits = self.forward(mel, head_in, state_in, difficulty, memory=memory)
+            logits = head_logits[0, -1].clone()
+            logits[HEAD_POS_BASE + R * meter :] = float("-inf")
+            nxt = int(torch.argmax(logits))
+            heads.append(nxt)
+            if nxt in (HEAD_BAR, HEAD_EOS):
+                states.append([0] * COLUMNS)
+            else:
+                states.append([int(v) for v in state_logits[0, -1].argmax(dim=-1)])
+            if nxt == HEAD_EOS:
+                break
+        return heads, states

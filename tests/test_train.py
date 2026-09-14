@@ -1,0 +1,51 @@
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from vc4k.dataset import examples_for_chart
+from vc4k.osu import parse
+from vc4k.timing import TimingSchedule
+from vc4k.train import overfit
+
+OSU = """osu file format v14
+
+[General]
+AudioFilename: audio.mp3
+Mode: 3
+
+[Difficulty]
+CircleSize:4
+
+[TimingPoints]
+0,500,4,2,0,60,1,0
+
+[HitObjects]
+"""
+
+CHART = OSU + (
+    "64,192,0,1,0,0:0:0:0:\n"
+    "192,192,250,1,0,0:0:0:0:\n"
+    "320,192,2000,1,0,0:0:0:0:\n"
+)
+
+
+def test_overfit_one_chart_memorises_tokens():
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(0).randn(48 * 4 * 2, 80).astype(np.float32)
+    example = examples_for_chart(beatmap, schedule, mel, n_bars=2)[0]
+
+    model, history = overfit(example, steps=400, lr=5e-3, d_model=32, seed=0)
+
+    assert history[-1] < 0.05, history[-5:]
+    assert history[-1] < history[0]
+
+    heads, states = model.generate(
+        torch.tensor(example.mel[None], dtype=torch.float32),
+        torch.tensor([[0.0]]),
+        max_steps=20,
+        meter=4,
+    )
+    assert heads == example.head_ids
+    assert [tuple(s) for s in states] == [tuple(s) for s in example.state_ids]

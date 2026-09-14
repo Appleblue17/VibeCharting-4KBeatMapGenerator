@@ -21,13 +21,18 @@
 - **Primary corpus chosen:** `project-riz/osu-beatmaps` on HF (streamable WebDataset; full `.osu`
   content + difficulty and popularity labels). Sample fetch helper: `scripts/fetch_goct_samples.py`.
 
+## Done (Stage 1)
+
+- 1. Tokenizer · 2. Audio front-end (GOCT-exact) · 3. Dataset cropping · 4. Model · 5. Overfit-one-song
+  gate. Full attention is still used inside a crop.
+
 ## Next (Stage 1)
 
-- **2. Audio front-end**: beat-aligned log-Mel at 1/48 beat, multi-rate conv stem.
-- **3. Dataset**: whole-song pairs (audio + conditioning + target rows) and the banded attention mask.
-- **4. Model**: encoder + causal decoder with local band + per-bar summary attention.
-- **5. Training** (overfit-one-song gate) and **6. Evaluation** (subdivision micro-F1).
-- **Corpus reader** (HF streaming, mania-4K filter, reject `count_collisions > 0`) before real training.
+- **Banded attention + per-bar summaries**: replace full attention with the local band + summary mask;
+  add the rolling KV buffer for inference.
+- **Real training**: corpus reader (HF streaming, mania-4K filter, reject `count_collisions > 0`),
+  multi-song training, checkpointing.
+- **Evaluation**: GOCT-style subdivision micro-F1 + column-exact counter.
 - **Data analysis**: subdivision frequency (esp. 32nd and finer) to set loss weights; reproducible via
   `scripts/analyze_corpus_stats.py`.
 
