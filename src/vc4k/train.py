@@ -33,7 +33,13 @@ def batch_loss(
     mel, difficulty, heads, states = example_to_tensors(example, device)
 
     head_logits, state_logits = model(
-        mel, heads[:-1][None], states[:-1][None], difficulty, band=band, enc_band=enc_band
+        mel,
+        heads[:-1][None],
+        states[:-1][None],
+        difficulty,
+        band=band,
+        enc_band=enc_band,
+        meter=example.meter,
     )
     head_logits = head_logits[0]
     state_logits = state_logits[0]

@@ -304,6 +304,10 @@ GOCT's counter.
 bar crop -> tiny model trained with the banded mask -> greedy decode -> `evaluate_tokens` gives
 **micro-F1 1.0**. **69 tests pass.**
 
-**Still open (Stage 1 scope).** The encoder's *global* bar-summary tokens are not implemented yet —
-the audio side is banded-local only; the decoder's `BAR` summaries are the per-bar global memory.
-A streaming HF corpus reader and multi-song training remain before any server run.
+**Encoder global summaries added.** The encoder now also gets one pooled summary token per bar
+(`tokens_per_bar = R * meter / conv_stride`), fully connected to every audio token, so both
+modalities are local band + global summaries.
+
+**Still open (beyond the stated Stage 1 objective).** A streaming HF corpus reader and multi-song
+training remain before any server run; the model is validated only by the overfit-one-song gate, and
+`generate` recomputes the prefix each step (no KV cache).

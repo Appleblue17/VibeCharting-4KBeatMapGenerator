@@ -23,17 +23,15 @@
 
 ## Done (Stage 1)
 
-- 1. Tokenizer · 2. Audio front-end (GOCT-exact) · 3. Dataset cropping · 4. Model with **banded
-  attention + per-bar `BAR` summaries** · 5. Overfit-one-song gate · 6. Subdivision micro-F1.
-  End-to-end pipeline test passes at micro-F1 1.0 (69 tests).
+- 1. Tokenizer · 2. Audio front-end (GOCT-exact) · 3. Dataset cropping · 4. Model: banded attention
+  with **per-bar summaries on both sides** (encoder pooled bar tokens; decoder `BAR` anchors) ·
+  5. Overfit-one-song gate · 6. Subdivision micro-F1. Pipeline test passes at micro-F1 1.0 (71 tests).
 
 ## Next (Stage 1)
 
-- **Banded attention + per-bar summaries**: replace full attention with the local band + summary mask;
-  add the rolling KV buffer for inference.
-- **Real training**: corpus reader (HF streaming, mania-4K filter, reject `count_collisions > 0`),
-  multi-song training, checkpointing.
-- **Evaluation**: GOCT-style subdivision micro-F1 + column-exact counter.
+- **Corpus reader**: HF streaming, mania-4K filter, reject `count_collisions > 0`.
+- **Real training**: multi-song training + checkpointing (server).
+- **KV cache**: `generate` currently recomputes the prefix each step.
 - **Data analysis**: subdivision frequency (esp. 32nd and finer) to set loss weights; reproducible via
   `scripts/analyze_corpus_stats.py`.
 

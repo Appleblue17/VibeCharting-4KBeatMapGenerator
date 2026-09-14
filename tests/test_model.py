@@ -80,3 +80,22 @@ def test_generate_with_band():
     assert heads[0] == HEAD_BAR
     assert len(states) == len(heads)
 
+
+def test_encoder_adds_one_summary_token_per_bar():
+    model = tiny_model()
+    mel = torch.randn(1, 384, 80)  # 2 bars of 4/4; stride 4 -> 96 audio tokens
+    memory = model.encode(mel, torch.zeros(1, 1), enc_band=64, meter=4)
+    assert memory.shape[1] == 96 + 2
+
+
+def test_forward_with_encoder_summaries():
+    model = tiny_model()
+    mel = torch.randn(1, 384, 80)
+    head_in = torch.tensor([[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_BAR, HEAD_POS_BASE + 2]])
+    state_in = torch.zeros(1, 4, 4, dtype=torch.long)
+    head_logits, _ = model(
+        mel, head_in, state_in, torch.zeros(1, 1), band=8, enc_band=64, meter=4
+    )
+    assert head_logits.shape == (1, 4, model.head_vocab)
+
+
