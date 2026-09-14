@@ -263,3 +263,26 @@ precedence (head/tail > tap > body) for any that slip through.
 **Fixed while testing.** Charts whose first note precedes the first uninherited timing point produce
 negative bars; the encoder now starts at `first_bar_of()` and `decode_notes(..., first_bar=...)`
 restores them. Previously those notes were silently dropped (You-Are-My-Hero lost 23).
+
+## Stage 1 — audio front-end
+
+**Built.** `src/vc4k/audio.py`: one log-Mel frame per 1/48-beat slot (`slot_times_ms`), computed by
+taking GOCT's 512-sample window at each slot's sample offset, power spectrum, mel filterbank, log10.
+`log_mel_for_song` covers the whole audio; edges are zero-padded, so slots before the first timing
+point still produce finite frames. **50 tests pass.**
+
+**Verified against GOCT** (local sample `255431_610383`). Our mel reproduces GOCT's
+`make_mel_for_whole_file` **exactly** (correlation 1.0, mean absolute difference 0.0) once two GOCT
+quirks are accounted for:
+
+1. **GOCT's mel filterbank uses `sr=22050`.** `make_mel_for_whole_file` calls
+   `librosa.feature.melspectrogram(S=fftd.T, n_mels=80)` without `sr`, so librosa builds the mel
+   filters for 22050 Hz even when the audio is 48 kHz (its `beat_to_sample_map` uses the true `sr`).
+   The frequency axis is therefore wrong; **we use the true sample rate**.
+2. **GOCT's beat 0 is 4 beats before the first uninherited timing point.** For this chart the ddc
+   `offset` is `-956.43 ms` while the `.osu` first timing point is at `415 ms` — exactly 4 beats
+   apart. Our `TimingSchedule` puts beat 0 at the first timing point (self-consistent, and what the
+   tokenizer's `bar_pos` uses).
+
+Both are compatibility notes, not defects in our front-end. If GOCT-parity mel is ever needed for a
+direct comparison, set the filter `sr` to 22050 and shift the origin by GOCT's `offset`.

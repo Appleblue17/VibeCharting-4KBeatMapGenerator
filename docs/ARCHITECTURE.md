@@ -42,6 +42,12 @@ matches AutoOsu's interface and Mapperatorinator's `in_context=[TIMING]`.
 `.osu`/audio must be obtained separately. Mapperatorinator points at the HF dataset
 `project-riz/osu-beatmaps`.
 
+**Local layout.** `data/` is git-ignored. GOCT's Stage 0 fixtures live in `data/goct_samples/`;
+**our project's data lives under `data/vc4k/`** (`samples/`, `mel/`, `out/`) so the two never mix. Of
+the `data/goct_samples/` fixtures, only the numeric-named folders come from the HF dataset; the rest
+(Longinus, Regret, You-Are-My-Hero, empty_test, gen_v128) are hand-made test cases and are **not**
+representative of the corpus.
+
 **Parsing:** reuse GOCT's `osu-to-ddc` parser — it already reads `meter` and computes
 bar/position correctly (see `LITERATURE-REVIEW.md` §7.1 for verified citations).
 
