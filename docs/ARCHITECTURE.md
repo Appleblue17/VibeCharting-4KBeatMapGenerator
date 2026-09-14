@@ -57,25 +57,35 @@ bar/position correctly (see `LITERATURE-REVIEW.md` §7.1 for verified citations)
 Authoritative spec: `LITERATURE-REVIEW.md` §7. Summary:
 
 - bar-relative metric grid at **R = 48 positions per beat** (matching GOCT, so 32nd notes are exact);
-- one decoder step = one row: `{BAR_n, POS_p, EOS}` discrete head + **4 per-key state heads** over
+- one decoder step = one row: `{BAR, POS_p, EOS}` discrete head + **4 per-key state heads** over
   `{none, tap, hold-head, hold-body, hold-tail}`;
+- one **`BAR` token per bar**, no index; its hidden state doubles as the per-bar global memory
+  anchor (§6). The decoder sequence is **unbounded** — a whole chart is one sequence;
 - `TS` (meter) is **input conditioning**, not a generated token;
 - holds: `head`/`tail` authoritative, `body` informational; `body` emitted at each bar
   boundary inside a hold.
 
 ## 5. Audio front-end
 
-**Baseline:** beat-aligned mono log-Mel (GOCT: 80 bins, FFT/window 512, hop = 1/48 beat).
+**Baseline:** beat-aligned mono log-Mel (GOCT: 80 bins, FFT/window 512, hop = 1/48 beat). One mel
+frame per 1/48-beat slot is computed at that slot's sample offset, so frames are grid-aligned by
+construction.
 
-**Our departure:** add a **multi-rate / hierarchical conv stem** (wav2vec2-style) so the transformer
-runs at a lower rate while retaining local onset detail; this is what makes a longer context
-affordable.
+**The 1/48 grid is an output resolution, not an encoder resolution.** The decoder's `POS` head
+places events on the grid; the encoder only has to locate onsets. The transformer therefore runs at
+a much lower rate than 1/48:
 
-**Ablation:** Mel vs MERT vs Mel+MERT fusion.
+1. **Multi-rate conv stem** (wav2vec2/ConvNeXt-style): strided + dilated convs drop the rate to
+   ~**4–6 tokens/beat** while a dilated receptive field covers ≥1 beat. Cost is linear in frames.
+2. **Banded self-attention** at the fine rate: each token attends to a local band, symmetric in time
+   because audio is non-causal.
+3. **Bar-level summaries**: one pooled summary per bar, attended globally. Quadratic in *bars*, not
+   frames, so it stays cheap even for 10-minute songs.
 
-**Framing:** chunk the song into aligned windows of a fixed number of **bars** (Stage 1: 8 bars;
-see §6) and feed the timing schedule as conditioning. Sizing in bars keeps the musical context per
-sample constant across tempo and meter.
+The **whole song is encoded in one pass** (no windowing); the encoder output is reused by every
+decoder step.
+
+**Ablation:** Mel vs MERT vs Mel+MERT fusion; memory rate ({4, 6, 12} tokens/beat); band width.
 
 ## 6. Model architecture
 
@@ -87,22 +97,39 @@ over the row schema of §4.
 vs FiLM/AdaLN) affects the model signature and must be fixed early even though style conditioning is
 implemented at Stage 4.
 
-**Long context (decided):** a **sliding window of 8 bars** with overlap (GOCT: ~1.5 s / 4 beats).
-Window size is measured in **bars, not seconds**, so the musical context per sample is constant
-across tempo and meter.
+**Long context (decided — supersedes the earlier 8-bar sliding window).** There is **no sliding
+window and no decoder pre-fill**. The whole song is encoded once and the whole chart is generated as
+**one continuous causal sequence**; every bar is generated exactly once. What is bounded is the
+**attention span**, not the sequence length.
 
-- 8 bars of 4/4 = 32 beats = 1536 frames at 1/48 resolution (≈384 tokens after a 4× conv stem) —
-  cheap enough for a flat encoder, so no hierarchy is needed yet.
-- Continuity across windows: overlap plus a bounded decoder prefix of previously generated rows.
-- The **ITGPT-style hierarchical encoder is deferred**: its payoff is at much longer contexts
-  (>16–32 bars) and it adds substantial complexity.
-- Open sub-item: ablate 8 vs 16 bars.
+- **Local band + global summaries.** Each decoder row attends to (a) a local band of the most recent
+  `B` rows and (b) the `BAR` hidden states of *all* preceding bars (the global memory anchor of §4).
+  Encoder tokens use the same local + bar-summary pattern; decoder cross-attention is banded around
+  the current bar.
+- **Receptive field.** With `L` layers and band `B`, the local receptive field is ≈`L·B` rows; the
+  global summaries supply everything older in compressed form.
+- **KV cache.** Because attention is banded, inference needs only a **rolling KV buffer of the last
+  `B` rows** plus **persistent KV for bar summaries** — memory is `O(B + bars)`, not `O(rows)`.
+  Per-row latency is ~constant; total time is linear in rows. Cross-attention reads only the local
+  slice of encoder memory.
+- **Cost.** For a 10-minute 4/4 song at 180 BPM (~7.2 k rows, 450 bars, `B`≈16), flat attention is
+  ~52 M entries/layer versus ~3.4 M for band + summaries.
+- **Why not windows.** Windowed generation with pre-fill introduces hard seams, recomputes
+  overlapping audio, trains on ground-truth prefixes that are model outputs at inference (exposure
+  bias), and has no global state at all. Band + summaries keeps the good part (bounded attention) and
+  drops the rest; measurements and the rejected alternative are in `DEVELOPMENT-LOG.md`.
+- The **ITGPT-style hierarchical encoder is still deferred**: local + global attention already keeps
+  cost near-linear, and a full pyramid only pays off beyond our target lengths.
 
 **Output heads:** discrete `BAR/POS` head + 4 per-key state heads. Keep the placement step
 swappable for a one-shot bipartite variant (§7.5).
 
 ## 7. Training
 
+- **Sequences:** one whole song per training sequence (no windowing); materialise the banded
+  attention mask; iterate with batch 1 + gradient accumulation, or bucket songs by length.
+- **Loss masking:** per-head cross-entropy over **every** target row (padding excepted). Do not copy
+  GOCT's `model_output[:,:,-50:]` restriction, which likely explains its weak sparse-chart results.
 - **Objective:** cross-entropy per head; label smoothing (GOCT used 0.02).
 - **Class imbalance:** subdivision weighting (ITGPT: downbeat/16th ×2, triplet/24th ×1.5, other ×0.5).
 - **Conditioning fidelity:** optional ITGPT-style diagnostic networks (predict difficulty/BPM back
@@ -115,8 +142,10 @@ swappable for a one-shot bipartite variant (§7.5).
 
 ## 8. Inference
 
-- Autoregressive decoding with monotonic `BAR`/`POS` masking.
-- Long-form: windowed generation with overlap; previous rows as decoder prefix.
+- **Single autoregressive pass over the whole song** — no window loop.
+- Monotonic `BAR`/`POS` masking; `POS` masked by the current bar's meter.
+- **KV cache:** rolling buffer of the last `B` rows + persistent bar-summary KV; cross-attention
+  reads the local encoder slice, so memory and per-row latency stay bounded as the song grows.
 - Post-processing: head/tail hold pairing with the repair rules of §7.4; validity and density checks.
 - Output: an `.osu` mania file.
 
@@ -131,7 +160,7 @@ swappable for a one-shot bipartite variant (§7.5).
 ## 10. Staged plan
 
     Stage 0  Reproduce GOCT as the baseline
-    Stage 1  Our audio front-end + 8-bar sliding-window context + our tokenizer (bar-relative grid, per-key heads)
+    Stage 1  Our audio front-end + whole-song banded attention with per-bar summaries + our tokenizer (bar-relative grid, per-key heads)
     Stage 2  Musical position: tempo / meter change + triplets (folded into Stage 1 schema; validate here)
     Stage 3  Difficulty fidelity + sparse-chart handling
     Stage 4  Style control (conditioning first; latent steering if needed)
@@ -139,14 +168,15 @@ swappable for a one-shot bipartite variant (§7.5).
 
 ## 11. Open questions
 
-1. Context length: 8 vs 16 bars (ablation). Revisit a hierarchical encoder only if we exceed ~16–32 bars.
-2. Single-model sparse AR vs bipartite placement + selection (see §7.5).
-3. True 32nd-and-finer frequency → whether to add a PerTok-style sub-grid.
-4. Per-key heads vs joint action token — ablation.
-5. Conditioning interface: prefix tokens vs FiLM, and its style-control extension.
-6. Sparse low-difficulty handling.
-7. Playability evaluation.
-8. Mel vs MERT vs both.
+1. Context mechanics: local band width `B`, number of layers (receptive field ≈ `L·B`), and whether bar summaries need a phrase level for longer songs.
+2. Encoder memory rate (tokens/beat) vs onset fidelity.
+3. Single-model sparse AR vs bipartite placement + selection (see §7.5).
+4. True 32nd-and-finer frequency → whether to add a PerTok-style sub-grid.
+5. Per-key heads vs joint action token — ablation.
+6. Conditioning interface: prefix tokens vs FiLM, and its style-control extension.
+7. Sparse low-difficulty handling.
+8. Playability evaluation.
+9. Mel vs MERT vs both.
 
 ## 12. Document map
 

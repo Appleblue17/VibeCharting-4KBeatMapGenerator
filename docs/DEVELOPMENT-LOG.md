@@ -29,7 +29,9 @@ a one-shot bipartite variant. Full spec: `LITERATURE-REVIEW.md` §7.
 **Next.** Stage 0: reproduce GOCT. In parallel, run the subdivision-frequency analysis on the raw
 corpus (decides the 32nd-note question).
 
-## Design round — context strategy
+## Design round — context strategy (superseded)
+
+> **Superseded** by "Design round — long-form context" below.
 
 **Decision.** A **sliding window of 8 bars** with overlap, sized in **bars rather than seconds**. Flat
 encoder over beat-aligned features + a multi-rate conv stem (no hierarchy at this size). Continuity
@@ -168,19 +170,96 @@ reference logs were not used as a numerical baseline beyond the paper's 84.6%.
 
 ## osu!(lazer) v128 support
 
-**Issue.** osu!(lazer) writes ~~osu file format v128~~ while osu!(stable) writes ~~v14~~.
-GOCT's own parser hard-rejects anything that is not v14 (~~osuparser.py:154~~), and lazer
+**Issue.** osu!(lazer) writes `osu file format v128` while osu!(stable) writes `v14`.
+GOCT's own parser hard-rejects anything that is not v14 (`osuparser.py:154`), and lazer
 files also carry a UTF-8 BOM.
 
 **Fix.** Our parser tolerates the BOM and reports the true version. For preprocessing we
-transparently write a temporary v14 copy (~~goct_data.goct_compatible_copy~~), hand *that* to
+transparently write a temporary v14 copy (`goct_data.goct_compatible_copy`), hand *that* to
 GOCT, and delete it afterwards — the notes never reach the model, so the swap is
 behaviour-preserving. Rendering copies the source sections verbatim, so the output keeps the
-source's version; ~~--format-version~~ (14 or 128) forces one instead.
+source's version; `--format-version` (14 or 128) forces one instead.
 
-**Constraint.** The input must still be **osu!mania** (~~Mode: 3~~) with ~~CircleSize: 4~~.
-GOCT raises ~~NotManiaFileException~~ / ~~Not4KException~~ otherwise, and its parser chokes on
+**Constraint.** The input must still be **osu!mania** (`Mode: 3`) with `CircleSize: 4`.
+GOCT raises `NotManiaFileException` / `Not4KException` otherwise, and its parser chokes on
 a standard map's 11-field slider objects before it even reaches that check.
 
 Verified end-to-end: a BOM + v128 notes-less mania file generated 691 notes and packaged an
-~~.osz~~ keeping ~~v128~~ with a real MP3.
+`.osz` keeping `v128` with a real MP3.
+
+## Design round — long-form context (supersedes the sliding window)
+
+**Trigger.** Reviewing the inherited sliding-window + decoder-prefill design (`LITERATURE-REVIEW.md`
+§5b: Mapperatorinator uses a ~16 s window, 90 % overlap, 50 % decoder pre-fill at ~219 M params). The
+question was whether that shape fits *our* constraints.
+
+**Measurements (13 local 4K charts).**
+
+- **Charts are sparse.** Decoder rows per song range from 346 to 3,098 (Longinus, 247 bars: 3,098);
+  typical ~700. A chord is one row regardless of how many keys it holds.
+- **Audio is dense.** Mel frames at 1/48 beat: 10 k–46 k; after a 4× stem, 2.6 k–11 k tokens. The
+  chart stream is therefore 10–40× shorter than the audio stream.
+- **`R = 48` is lossless for real charts.** Over 22,964 note and hold-end times, the maximum
+  deviation from the nearest 1/48 slot was **1.0 ms** (median 0.53 ms; none above 1 ms, none above a
+  quarter slot) — i.e. only osu's integer-ms storage, not musical off-gridness. So encoding ground
+  truth is `round(beat·48)` and there is **no re-snap step**. Charts genuinely using 1/64 or finer
+  are not representable and must be detected and filtered — a data-health metric, not a rendering
+  step.
+
+**Problem with the inherited design.** Pre-fill and overlap exist to bound a *decoder* sequence that
+for us is already short. They import: error compounding (ground-truth prefix in training, model
+output at inference), hard seams, no global state, and 2–10× recomputation.
+
+**Decision.** **No cutting and no sliding window.** Encode the whole song once and generate the whole
+chart as **one continuous causal sequence**. Bound the **attention span**, not the sequence:
+
+- each decoder row attends to the last `B` rows plus the hidden states of **all preceding `BAR`
+  tokens** (the global memory anchor);
+- the encoder uses the same local + bar-summary pattern; decoder cross-attention is banded by bar;
+- inference keeps a **rolling KV buffer** (`B` rows) + persistent summary KV, so memory is
+  `O(B + bars)` and per-row latency ~constant; total time is linear in rows;
+- because attention is banded, whole-song training is affordable (~3.4 M vs ~52 M attention
+  entries/layer for a 10-minute song).
+
+**Consequences.** The decoder sequence is unbounded, so `BAR` carries **no index**: emit exactly one
+`BAR` per bar and let sequence position plus relative position encoding supply bar identity. This
+makes the bar grid uniform and gives every bar a summary, at ~1 token/bar (~6 % of a dense
+10-minute chart).
+
+**Honest limits.** Banding bounds the *receptive field*; global detail survives only through
+summaries. Summary count grows with bars, so per-row cost is `O(B + bars)` — effectively constant in
+our range, but not asymptotically. A phrase-level summary (bar → phrase) would be the fix if that ever
+matters.
+
+**Rejected.** (a) Sliding window + pre-fill (Mapperatorinator) — reasons above. (b) Full flat
+attention over the whole song — quadratic and unnecessary for typical songs; retained as a Stage 1
+default setting while the banded path is validated.
+
+**Open.** Band width `B` vs depth (local receptive field ≈ `L·B`); encoder memory rate vs onset
+fidelity; summary granularity (bar vs bar+phrase); first/last-bar handling.
+
+## Stage 1 — tokenizer implemented
+
+**Built.** `src/vc4k/tokenizer.py` implements the §7 schema: one `BAR` per bar, `POS(p)` rows with
+four per-key states over `{none, tap, hold-head, hold-body, hold-tail}`, `EOS` at the end.
+`hold-body` is emitted at every bar boundary strictly inside a hold and ignored on decode. Encoding is
+`round(beat * R)` at `R = 48`; `decode_notes` rebuilds the grid from `(bar, pos)` via the new
+`TimingSchedule.bar_start_beat` / `meter_of_bar`, and `render_tokens_to_osu` writes the chart.
+**45 tests pass.**
+
+**Round-trip (structural, 13 local 4K charts).** Comparing grid cells `(bar, pos, column)` rather than
+milliseconds (the latter differ by ≤1 ms because of osu's integer-ms storage):
+
+- **12 of 13 charts round-trip exactly** — taps, holds, chords, bar lines, and POS masking all agree.
+- The exception is **Longinus**: 757 notes are exact duplicates (same column, same timestamp), plus 8
+  same-cell conflicts (overlapping holds; a hold end sharing a slot with a tap).
+
+**Representability limit (matters for the corpus filter).** A key has one state per cell, so two
+objects in the same key+slot cannot both be represented. `count_collisions` reports how many such
+objects a chart contains: **0 for 12/13 local charts**, 765 for Longinus. The corpus reader should
+reject or de-duplicate such charts rather than silently drop notes. `_STATE_RANK` gives the fallback
+precedence (head/tail > tap > body) for any that slip through.
+
+**Fixed while testing.** Charts whose first note precedes the first uninherited timing point produce
+negative bars; the encoder now starts at `first_bar_of()` and `decode_notes(..., first_bar=...)`
+restores them. Previously those notes were silently dropped (You-Are-My-Hero lost 23).

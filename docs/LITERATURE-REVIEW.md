@@ -105,8 +105,10 @@ easy, high-recall "where" from the harder, style-dependent "which columns".
 - Mapperatorinator: overlapping windows + decoder pre-fill + monotonic time constraint.
 - REMI: Transformer-XL segment recurrence. Museformer: fine/coarse attention for long songs.
 - GOCT: beat-aligned sliding window. ITGPT: whole-song one-shot placement + bounded AR selection.
-- **Our plan:** window at **bar/phrase** granularity with overlap; condition on the previous bars;
-  exploit that beat-relative positions remove drift.
+- **Our plan (revised):** **no sliding window and no decoder pre-fill.** Encode the whole song once
+  and run a single continuous causal decoder over the whole chart. Bound the *attention span* (local
+  band), not the *sequence*; long-range state is carried by per-bar summary tokens. See §5b and
+  `ARCHITECTURE.md` §6.
 
 ### 3.6 Evaluation
 
@@ -182,11 +184,15 @@ Measured from the actual sources (`goct_ismir2023/code/model/gorstconditionininp
 
 **Key finding: GOCT is a very *local* model** (~1.5 s of audio, no song-level state). It cannot
 learn phrase or section structure. ITGPT's **hierarchical encoder** is the blueprint for very
-long-range context. Our **decided** approach sits between them: a **sliding window of 8 bars**, sized
-in bars rather than seconds (see `ARCHITECTURE.md` §6). 8 bars ≈ 10–19 s depending on tempo, and it is
-motivated by: (a) 4K charts do not need whole-song attention, (b) ~1.5 s is clearly too myopic for
-coherent patterning, (c) 8 bars is affordable at this model scale. We **defer** the hierarchical
-encoder — its payoff is at much longer contexts and its complexity is not justified at 8 bars.
+long-range context.
+
+**Revised decision (design round).** Rather than Mapperatorinator's overlapping window + decoder
+pre-fill, we **encode the whole song once and generate the whole chart in a single causal pass**. The
+sequence is unbounded; what is bounded is the **attention span** — each row attends to a local band
+of recent rows plus **per-bar summary tokens** (the `BAR` hidden states). This removes generation
+boundaries, overlap recomputation, and pre-fill exposure bias at a cost that is ~linear in song
+length. Rationale, measurements and the rejected alternative: `DEVELOPMENT-LOG.md`; architecture:
+`ARCHITECTURE.md` §5–§6.
 
 **Vocabulary reference (GOCT, 178 tokens):** time tokens `0–95` (2 beats at 1/48), `96` = beat,
 `97–176` = chart tokens (80 combinations: each of 4 keys ∈ {0,1,2} in base 3, excluding all-zero),
@@ -261,8 +267,9 @@ GOCT / AutoOsu / Mapperatorinator.
    condition without hurting onset accuracy.
 6. **Sparse low-difficulty charts** — the shared failure mode; needs a deliberate treatment.
 7. **Playability evaluation** — what to measure and how.
-8. **Context length** — *decided:* an 8-bar sliding window (bar-based sizing). Remaining sub-item:
-   ablate 8 vs 16 bars.
+8. **Context mechanics** — *decided:* whole-song, no sliding window/pre-fill; a bounded attention
+   span (local band + per-bar summaries). Remaining sub-items: band width `B` vs depth, encoder
+   memory rate, and whether bar summaries need a phrase level (see §5b and `ARCHITECTURE.md` §6).
 9. **How far to go on musical structure** — meter/tempo change is attempted (REMI+) but fragile;
    polyrhythm is essentially unaddressed anywhere.
 
@@ -275,8 +282,8 @@ departures:
 
 1. **Our audio front-end** — beat-aligned Mel + a multi-rate / hierarchical conv stem (vs GOCT's
    direct 4-beat Mel encoding), enabling longer context.
-2. **Longer context — an 8-bar sliding window** (~10–19 s depending on tempo; vs GOCT's ~1.5 s /
-   4 beats), to capture phrase-level patterning.
+2. **Longer context — whole-song attention with a bounded span** (local band + per-bar summaries;
+   vs GOCT's ~1.5 s / 4 beats), to capture phrase-level patterning without seams or pre-fill.
 3. **Musical position representation** — borrowed from symbolic music (REMI / REMI+ / CPWord /
    Octuple / PerTok) to locate notes, so that **tempo change, triplets, and polyrhythm** are
    supported. *The representation is decided in §7 (open sub-items listed in §7.6).*
@@ -391,13 +398,19 @@ The decoder emits **one grid row per step**. A step carries:
 
 | Component | Type | Vocabulary |
 |---|---|---|
-| **Discrete head** | one token | `BAR_n` (n = 0..255), `POS_p` (p = 0..R·t−1), `EOS` |
+| **Discrete head** | one token | `BAR`, `POS_p` (p = 0..R·t−1), `EOS` |
 | **Per-key state heads** | 4 parallel distributions | `none`, `tap`, `hold-head`, `hold-body`, `hold-tail` |
 
 Rules:
 
-- `BAR_n` is emitted once per bar; empty bars cost a single token (n jumps), so long empty
-  stretches are cheap.
+- **`BAR` is emitted once per bar, unconditionally**, and marks the start of that bar. It carries no
+  index: bar identity comes from the count of `BAR` tokens (sequence position), and musical distance
+  from relative position encoding. This keeps the vocabulary bounded regardless of song length and
+  makes the bar grid uniform.
+- **The `BAR` hidden state is the global memory anchor** (`ARCHITECTURE.md` §6): every later row
+  attends to all preceding `BAR` states globally, in addition to a local band of recent rows. A
+  `BAR` emitted at the start of bar *k* has already seen bar *k−1*'s rows, so it summarises the most
+  recent completed bar as well as the whole history.
 - At a `POS` step the four state heads give the row's action. Mask the all-`none` combination at
   sampling — a `POS` step must carry at least one non-`none` state (so a `hold-body`-only row is
   legal and meaningful).
@@ -412,10 +425,15 @@ Rules:
 
 Example (3/4, positions shown for `R = 48`: one hold with an occupancy refresh, a chord, then a triplet release):
 
-    BAR_0  POS_0   [L=hold-head, ML=tap,  R=none, MR=none]
-    BAR_1  POS_0   [L=hold-body, ML=none, R=none, MR=none]
-    BAR_2  POS_32  [L=hold-tail, ML=none, R=none, MR=none]   # triplet 8th release at R = 48
+    BAR    POS_0   [L=hold-head, ML=tap,  R=none, MR=none]
+    BAR    POS_0   [L=hold-body, ML=none, R=none, MR=none]
+    BAR    POS_32  [L=hold-tail, ML=none, R=none, MR=none]   # triplet 8th release at R = 48
     EOS
+
+**Cost of one `BAR` per bar.** `BAR` tokens are ~1 per bar, i.e. ~6 % of a dense 10-minute chart
+(~450 vs ~7,200 rows) and still small in absolute terms for sparse charts. The earlier `BAR_n`
+"jump" scheme saved those tokens but produced a non-uniform bar grid with no summary for empty bars;
+with global bar summaries the uniformity is worth more than the tokens.
 
 #### Why per-key heads rather than one joint action token
 
@@ -504,6 +522,8 @@ later be swapped for a one-shot head. That is a code-organisation change, not an
 - `BAR`/`POS` discrete head + 4 per-key state heads; `TS` as input conditioning; no `BEAT`;
 - state set `{none, tap, hold-head, hold-body, hold-tail}`; head/tail authoritative, body informational;
 - `hold-body` emitted at each bar boundary inside a hold;
+- **one `BAR` token per bar**, carrying no index; its hidden state doubles as the per-bar global
+  memory anchor (`ARCHITECTURE.md` §6);
 - sparse autoregressive emission, with a placement head kept swappable for one-shot.
 
 **Open (tracked):**
@@ -511,8 +531,8 @@ later be swapped for a one-shot head. That is a code-organisation change, not an
 1. Measure the true 32nd-and-finer frequency in the raw corpus (validates `R = 48` and sets subdivision loss weights).
 2. Per-key heads vs joint 80/255-way action token — ablation.
 3. `hold-body` every bar vs every N beats vs head-duration-token-only — ablation.
-4. Whether `BAR` should be an absolute index or a delta, and its max range.
-5. Interaction of `POS` masking with meters that change mid-window.
+4. Whether to add an explicit (capped) bar-index or phrase-index embedding on top of relative positions for very long songs.
+5. Interaction of `POS` masking with meters that change mid-song (the meter is looked up per bar).
 
 ---
 

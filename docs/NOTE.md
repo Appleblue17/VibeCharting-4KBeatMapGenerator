@@ -7,23 +7,29 @@
 
 - **Design settled.** Token / position representation (`LITERATURE-REVIEW.md` §7): bar-relative grid
   at **`R = 48` positions per beat**, `{BAR, POS, EOS}` discrete head + 4 per-key state heads over
-  `{none, tap, hold-head, hold-body, hold-tail}`; `TS` as input conditioning; `hold-body` at each
-  bar boundary. Context: an **8-bar sliding window** with a flat encoder (`ARCHITECTURE.md` §6).
-- **Code started.** `src/vc4k/osu.py` (parser) and `src/vc4k/timing.py` (beat/bar conversion);
-  6 tests passing. **No torch and no GPU on this machine** — local work is development only.
-- **Stage 0 reproduced.** GOCT's released osu!mania model runs end-to-end on CPU
-  (`.venv-goct`: Python 3.14 + torch 2.9.1+cpu). Mean onset-F1 `~0.87` over 5 songs, against the
-  paper's 84.6%. See `DEVELOPMENT-LOG.md`.
+  `{none, tap, hold-head, hold-body, hold-tail}`; one `BAR` per bar (no index), whose hidden state is
+  the global memory anchor; `TS` as input conditioning; `hold-body` at each bar boundary.
+- **Long context settled.** **No sliding window and no pre-fill** (`ARCHITECTURE.md` §6): whole-song
+  encode, one continuous causal decoder over the whole chart, bounded **attention span** (local band
+  + per-bar summaries), rolling KV buffer at inference.
+- **Stage 0 complete.** GOCT reproduced on CPU (`.venv-goct`: Python 3.14 + torch 2.9.1+cpu), mean
+  onset-F1 `~0.87` over 5 songs against the paper's 84.6 %, plus a token→`.osu` renderer and
+  timing-only (notes-less) chart support. See `DEVELOPMENT-LOG.md` / `GOCT-INFERENCE.md`.
+- **Stage 1 started: tokenizer done** (`src/vc4k/tokenizer.py`, 45 tests pass). 12/13 local charts
+  round-trip exactly (grid-cell exact); Longinus has 757 duplicate notes + 8 same-cell conflicts,
+  flagged by `count_collisions` for the corpus filter.
 - **Primary corpus chosen:** `project-riz/osu-beatmaps` on HF (streamable WebDataset; full `.osu`
   content + difficulty and popularity labels). Sample fetch helper: `scripts/fetch_goct_samples.py`.
 
-## Next
+## Next (Stage 1)
 
-- **Tokenizer** (`R = 48`): encode `.osu` → rows → tokens, decode back, with round-trip tests.
-- **HF streaming reader**: tar-over-HTTP-range, filtered to osu!mania 4K.
-- **Stage 0**: a single-song GOCT inference harness (needs a torch environment, the checkpoint, and a
-  CPU/GPU device patch).
-- **Stage 1 data analysis**: subdivision frequency (esp. 32nd and finer) to set loss weights.
+- **2. Audio front-end**: beat-aligned log-Mel at 1/48 beat, multi-rate conv stem.
+- **3. Dataset**: whole-song pairs (audio + conditioning + target rows) and the banded attention mask.
+- **4. Model**: encoder + causal decoder with local band + per-bar summary attention.
+- **5. Training** (overfit-one-song gate) and **6. Evaluation** (subdivision micro-F1).
+- **Corpus reader** (HF streaming, mania-4K filter, reject `count_collisions > 0`) before real training.
+- **Data analysis**: subdivision frequency (esp. 32nd and finer) to set loss weights; reproducible via
+  `scripts/analyze_corpus_stats.py`.
 
 ## Cautions
 

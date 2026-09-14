@@ -21,6 +21,8 @@
 - `src/vc4k/osz.py`: packages a rendered chart and its audio into an importable `.osz`; strips `BeatmapID`/`BeatmapSetID` and transcodes non-MP3 audio (the HF compressed variant is Ogg Opus named `.mp3`, which osu! stable cannot play) (`tests/test_osz.py`).
 - `docs/GOCT-INFERENCE.md` §6: how to import generated charts into osu! on Linux.
 - Support for osu!(lazer) `osu file format v128`: BOM-tolerant parsing, a transparent v14 copy for GOCT's parser, and a `--format-version` option on the renderer (`14` stable / `128` lazer).
+- `scripts/analyze_corpus_stats.py`: reproducible per-chart stats (rows, bars, audio frames, encoder token counts after a 4×/8× stem) and the 1/48-grid residual check, so the numbers cited in `DEVELOPMENT-LOG.md` can be regenerated.
+- `src/vc4k/tokenizer.py`: our `R = 48` chart tokenizer — `.osu` + timing → token rows (`BAR`/`POS`/`EOS` + 4 per-key states) and back, with `count_collisions` for representability filtering and a token→`.osu` renderer (`tests/test_tokenizer.py`). `TimingSchedule` gained `bar_start_beat` / `meter_of_bar`.
 
 ### Changed
 
@@ -28,8 +30,11 @@
 - `AGENT-WORKFLOW.md`: commit messages are now written in English, consistent with the project's English documentation.
 - Settled the tokenizer / position design (see `LITERATURE-REVIEW.md` §7): time signature and BPM are taken as input rather than inferred; a bar-relative metric grid is adopted.
 - Decided the long-context strategy: a **sliding window of 8 bars**, sized in bars rather than seconds, with a flat encoder. The ITGPT-style hierarchical encoder is deferred. This supersedes the earlier informal "~20–30 s" target.
+- Revised the long-context design (supersedes the entry above): dropped the 8-bar sliding window and decoder pre-fill in favour of a **whole-song** encode plus a single continuous causal decoder whose **attention span** (not sequence length) is bounded by a local band and per-bar summary tokens. See `ARCHITECTURE.md` §4–§6, §8, §11.
+- Tokenizer schema: one `BAR` token per bar, carrying no index; its hidden state is the per-bar global memory anchor (`LITERATURE-REVIEW.md` §7.3).
 
 ### Fixed
 
 - `--difficulty` was silently ignored whenever a cached `.osu.json` existed, because it was only applied while building the cache. It is now applied on every run and kept out of the cache.
 - Rendered charts could import as silent: the HuggingFace `compressed` audio is Ogg Opus named `.mp3`, which osu! stable cannot decode; packaging now transcodes to a real MP3.
+- Repaired literal `~~` sequences that had been written into `docs/DEVELOPMENT-LOG.md` and the `osu.py` / `goct_data.py` docstrings where backticks were intended.
