@@ -1,7 +1,13 @@
 import numpy as np
 
 from vc4k.audio import R
-from vc4k.dataset import crop_mel, crop_tokens, examples_for_chart, tokens_by_bar
+from vc4k.dataset import (
+    crop_mel,
+    crop_tokens,
+    examples_for_chart,
+    tokens_by_bar,
+    whole_song_example,
+)
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.tokenizer import BAR, EOS, HEAD_BAR, HEAD_EOS, NONE, POS, TAP, encode_tokens, first_bar_of
@@ -93,6 +99,26 @@ def test_examples_for_chart_skips_sub_beat_crops():
     examples = examples_for_chart(beatmap, schedule, mel, n_bars=1, difficulty=0.0)
     assert examples
     assert all(e.mel.shape[0] >= R for e in examples)
+
+
+def test_whole_song_example_covers_every_bar():
+    text = chart(
+        "64,192,0,1,0,0:0:0:0:\n"
+        "192,192,500,1,0,0:0:0:0:\n"
+        "320,192,4000,1,0,0:0:0:0:\n"  # bar 2
+    )
+    schedule = schedule_of(text)
+    mel = np.zeros((48 * 4 * 4, 80), dtype=np.float32)
+
+    example = whole_song_example(text, schedule, mel, difficulty=3.5)
+
+    assert example.start_bar == 0
+    assert example.n_bars == 3
+    assert example.bar_slots == [48 * 4, 48 * 4, 48 * 4]
+    assert example.mel.shape == (48 * 4 * 3, 80)
+    assert example.head_ids[0] == HEAD_BAR
+    assert example.head_ids[-1] == HEAD_EOS
+    assert example.difficulty == 3.5
 
 
 def test_examples_for_chart_shapes_and_roundtrip():

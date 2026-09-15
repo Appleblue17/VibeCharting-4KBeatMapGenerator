@@ -54,12 +54,22 @@ def events(tokens, first_bar: int = 0) -> set[Event]:
     return out
 
 
-def micro_f1(predicted: set, reference: set) -> float:
-    true_positive = len(predicted & reference)
-    false_positive = len(predicted - reference)
-    false_negative = len(reference - predicted)
+def counts(predicted: set, reference: set) -> tuple[int, int, int]:
+    """Return (true positive, false positive, false negative) for two event sets."""
+    return (
+        len(predicted & reference),
+        len(predicted - reference),
+        len(reference - predicted),
+    )
+
+
+def micro_f1_from_counts(true_positive: int, false_positive: int, false_negative: int) -> float:
     denominator = 2 * true_positive + false_positive + false_negative
     return 1.0 if denominator == 0 else 2 * true_positive / denominator
+
+
+def micro_f1(predicted: set, reference: set) -> float:
+    return micro_f1_from_counts(*counts(predicted, reference))
 
 
 @dataclass
@@ -68,23 +78,60 @@ class Report:
     subdivisions: dict[str, tuple[float, int]] = field(default_factory=dict)
     n_predicted: int = 0
     n_reference: int = 0
+    total_counts: tuple[int, int, int] = (0, 0, 0)
+    counts_by_subdivision: dict[str, tuple[int, int, int]] = field(default_factory=dict)
 
 
 def evaluate_tokens(predicted_tokens, reference_tokens, first_bar: int = 0) -> Report:
     """Micro-F1 of predicted vs reference tokens, overall and per subdivision."""
     predicted = events(predicted_tokens, first_bar)
     reference = events(reference_tokens, first_bar)
-    labels = {subdivision_of(pos) for _, pos, _, _ in predicted | reference}
+    labels = sorted({subdivision_of(pos) for _, pos, _, _ in predicted | reference})
     report = Report(
         overall=micro_f1(predicted, reference),
         n_predicted=len(predicted),
         n_reference=len(reference),
+        total_counts=counts(predicted, reference),
     )
-    for label in sorted(labels):
+    for label in labels:
         p = {e for e in predicted if subdivision_of(e[1]) == label}
         r = {e for e in reference if subdivision_of(e[1]) == label}
         report.subdivisions[label] = (micro_f1(p, r), len(r))
+        report.counts_by_subdivision[label] = counts(p, r)
     return report
+
+
+def merge_reports(reports) -> Report:
+    """Aggregate per-example reports into one micro-F1 (sum TP/FP/FN per subdivision).
+
+    Per-example F1 averaged over songs is dominated by short charts; summing the counts first
+    gives the corpus-level micro-F1 the stratified counter is defined on.
+    """
+    total = [0, 0, 0]
+    by_label: dict[str, list[int]] = {}
+    n_predicted = n_reference = 0
+    for report in reports:
+        for index in range(3):
+            total[index] += report.total_counts[index]
+        n_predicted += report.n_predicted
+        n_reference += report.n_reference
+        for label, values in report.counts_by_subdivision.items():
+            accumulator = by_label.setdefault(label, [0, 0, 0])
+            for index in range(3):
+                accumulator[index] += values[index]
+    merged = Report(
+        overall=micro_f1_from_counts(*total),
+        n_predicted=n_predicted,
+        n_reference=n_reference,
+        total_counts=tuple(total),
+    )
+    for label, values in by_label.items():
+        counts_tuple = tuple(values)
+        merged.counts_by_subdivision[label] = counts_tuple
+        merged.subdivisions[label] = (
+            micro_f1_from_counts(*counts_tuple), counts_tuple[0] + counts_tuple[2]
+        )
+    return merged
 
 
 def format_report(report: Report) -> str:

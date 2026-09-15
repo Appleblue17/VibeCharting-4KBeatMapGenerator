@@ -1,4 +1,12 @@
-from vc4k.evaluate import evaluate_tokens, events, format_report, micro_f1, subdivision_of
+from vc4k.evaluate import (
+    counts,
+    evaluate_tokens,
+    events,
+    format_report,
+    merge_reports,
+    micro_f1,
+    subdivision_of,
+)
 from vc4k.tokenizer import (
     BAR,
     EOS,
@@ -63,6 +71,23 @@ def test_evaluate_tokens_stratifies_by_subdivision():
     assert abs(report.overall - 2 / 3) < 1e-9   # 1 TP, 1 FN
     assert report.subdivisions["quarter"] == (1.0, 1)
     assert report.subdivisions["8th"] == (0.0, 1)
+
+
+def test_counts_and_merge_reports_aggregate_per_subdivision():
+    ref1 = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), row(24, (TAP, NONE, NONE, NONE)), Token(EOS)]
+    pred1 = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), Token(EOS)]
+    assert counts(events(pred1), events(ref1)) == (1, 0, 1)
+
+    ref2 = [Token(BAR), row(12, (TAP, NONE, NONE, NONE)), Token(EOS)]
+    merged = merge_reports([evaluate_tokens(pred1, ref1), evaluate_tokens(ref2, ref2)])
+
+    assert merged.total_counts == (2, 0, 1)          # quarter + 16th hit, 8th missed
+    assert abs(merged.overall - 4 / 5) < 1e-9
+    assert merged.n_predicted == 2
+    assert merged.n_reference == 3
+    assert merged.subdivisions["quarter"] == (1.0, 1)
+    assert merged.subdivisions["8th"] == (0.0, 1)
+    assert merged.subdivisions["16th"] == (1.0, 1)
 
 
 def test_format_report_mentions_overall():

@@ -6,6 +6,7 @@
 
 ### Added
 
+- Whole-song training and single-pass inference with a KV cache, stratified (per-subdivision) micro-F1 aggregation, and Stage 2 tempo/meter/triplet validation. See the entries below.
 - `README.md`: concise setup / training / inference guide for the project.
 - `src/vc4k/osu_writer.py`: generic note-to-`.osu` helpers (`Note`, `notes_to_hitobject_lines`, `replace_hitobjects`, `strip_online_ids`), split out of `render.py` so the shared writer no longer lives with GOCT code.
 
@@ -37,7 +38,13 @@
 - `src/vc4k/corpus.py`: honours the standard `HF_ENDPOINT` environment variable (default `https://huggingface.co`), so a reachable mirror (`https://hf-mirror.com`) can stream the WebDataset when HF is blocked; the live path is now exercised (205 charts fetched).
 - `src/vc4k/audio.py`: `load_mono` falls back to a system `ffmpeg` decode when libsndfile reports a valid long Ogg Opus as malformed; `train_stage1.py` skips a chart whose audio still fails.
 - `src/vc4k/timing.py`: `has_sane_timing` rejects charts whose timing implies sub-beat bars; used by the corpus filter, the crop loop, and the training script.
-- `scripts/train_stage1.py`: beatmapset-grouped train/validation split (no audio leakage), mel-per-chart caching, `--eval-examples` / `--eval-only` for greedy-decode F1.
+- `scripts/train_stage1.py`: beatmapset-grouped train/validation split (no audio leakage), mel-per-chart caching, `--eval-examples` / `--eval-only` for greedy-decode F1, and `--whole-song` for one-sequence-per-chart training. `--eval-only` now rebuilds the model from the checkpoint's own config and positional-table shapes.
+- `src/vc4k/model.py`: incremental KV-cache decoding (`_DecoderKVCache`, `generate(use_cache=...)`) that keeps the banded mask's exact key set; positional tables default to 16384; meter-aware bar-summary pooling via `encode(bar_slots=...)`.
+- `src/vc4k/dataset.py`: `whole_song_example` and `Example.bar_slots` for whole-chart sequences and meter changes.
+- `src/vc4k/evaluate.py`: `counts` / `merge_reports` for corpus-level, per-subdivision micro-F1.
+- `scripts/generate.py`: `--whole-song` single-pass generation; positional caps inferred from the checkpoint.
+- `docs/SERVER-READINESS.md`: pre-server checklist.
+- `tests/test_stage2.py`: tempo / meter / triplet validation.
 - `src/vc4k/tokenizer.py`: our `R = 48` chart tokenizer — `.osu` + timing → token rows (`BAR`/`POS`/`EOS` + 4 per-key states) and back, with `count_collisions` for representability filtering and a token→`.osu` renderer (`tests/test_tokenizer.py`). `TimingSchedule` gained `bar_start_beat` / `meter_of_bar`.
 
 ### Changed

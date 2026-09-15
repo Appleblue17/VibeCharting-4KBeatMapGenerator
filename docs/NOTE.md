@@ -28,6 +28,12 @@
   greedy-decode **mean micro-F1 0.2268** — the first non-zero chart F1 from real data, but far from
   the Stage 0 GOCT baseline (~0.87 on its own onset counter, a looser metric). See
   `DEVELOPMENT-LOG.md`.
+- **Whole-song + KV cache landed.** `dataset.whole_song_example` + `--whole-song` train one sequence
+  per song; meter-aware pooling via `Example.bar_slots`; positional caps raised to 16384 (old
+  checkpoints still load). Inference has an incremental KV cache (`_DecoderKVCache`) and a
+  single-pass `generate.py --whole-song`. Evaluation aggregates per-subdivision micro-F1
+  (`merge_reports`). Stage 2 tempo/meter/triplet round-trips pass. `docs/SERVER-READINESS.md`
+  records what remains before the server run.
 
 ## Done (Stage 1)
 
@@ -42,9 +48,8 @@
   (205 usable 4K charts fetched into `data/vc4k/samples/`).
 - **Real training**: first CPU pass done on 205 fetched charts (`data/vc4k/out/stage1_real.pt`); a
   **server run at larger scale** is still needed to reach a usable model.
-- **KV cache**: `generate` currently recomputes the prefix each step.
-- **Evaluation**: add a per-subdivision breakdown of the corpus F1 (currently only the overall mean
-  is reported).
+- **KV cache**: done (`generate(use_cache=True)`, verified equal to the uncached path).
+- **Evaluation**: per-subdivision aggregation done; a difficulty regressor is still missing.
 - **Data analysis**: subdivision frequency (esp. 32nd and finer) to set loss weights; reproducible via
   `scripts/analyze_corpus_stats.py`.
 

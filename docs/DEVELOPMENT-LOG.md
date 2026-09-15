@@ -424,3 +424,31 @@ pass**, and the new module paths were import-checked.
 
 **README.md added.** A short guide covering the environment, fetching the corpus (with the
 `HF_ENDPOINT` mirror), the Stage 0 baseline, training, and inference.
+
+## Stage 1 — whole-song training, KV cache, stratified evaluation, Stage 2 validation
+
+**Whole-song training.** `dataset.whole_song_example` builds one sequence per chart (all bars, full
+mel, all rows with their true prefix); `train_stage1.py --whole-song` uses it instead of 2-bar
+crops. Bar-summary pooling is now meter-aware: `Example.bar_slots` carries each bar's mel slots and
+`VC4KModel.encode(bar_slots=...)` pools per bar, so meter changes no longer break the summaries.
+Positional tables were raised to `max_audio_tokens = max_tokens = 16384`; `generate.py` and
+`--eval-only` read the caps back from the checkpoint, so the earlier 4096/8192 checkpoint still
+loads. A whole-song overfit test memorises the stream exactly.
+
+**KV cache.** `_DecoderKVCache` keeps exactly the rows the banded mask allows (every preceding
+`BAR` plus the most recent `band - 1` rows) and caches the encoder memory once. Per-row decoding is
+now linear instead of recomputing the prefix. Tests assert cached == uncached greedy decode for both
+a finite band and full attention. `generate.py --whole-song` runs one pass over the whole chart.
+
+**Stratified evaluation.** `evaluate.counts` and `merge_reports` sum true/false positives and false
+negatives per subdivision, so the corpus micro-F1 is no longer dominated by short charts; the
+trainer now prints the merged per-subdivision report alongside the mean per-example F1.
+
+**Stage 2 validation.** `tests/test_stage2.py` pins tempo change, meter change (4/4 -> 3/4 and
+mid-bar), and triplet placement: beat/time inversion, bar lengths, 1/3-beat positions, grid-cell
+round-trips, and the `_roundup` "every timing point starts a bar" convention.
+
+**Summary.** 93 tests pass. Windowed and whole-song generation were smoke-tested; `--eval-only`
+loads the old checkpoint after inferring the positional caps from its weights. Remaining pre-server
+work is tracked in `docs/SERVER-READINESS.md` (model scale, batching/padding, a block-sparse banded
+mask, augmentation/loss weighting, difficulty regressor, environment).

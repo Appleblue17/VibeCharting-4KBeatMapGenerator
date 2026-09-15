@@ -12,12 +12,87 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .tokenizer import COLUMNS, HEAD_BAR, HEAD_EOS, HEAD_POS_BASE, R
 
 STATE_CLASSES = 5
 MAX_METER = 16
 MAX_POS = R * MAX_METER
+
+
+def _project(attention: nn.MultiheadAttention, x: torch.Tensor, part: str) -> torch.Tensor:
+    """Read one of MultiheadAttention's packed query/key/value projections."""
+    edge = attention.embed_dim
+    start, end = {"q": (0, edge), "k": (edge, 2 * edge), "v": (2 * edge, 3 * edge)}[part]
+    bias = None if attention.in_proj_bias is None else attention.in_proj_bias[start:end]
+    return F.linear(x, attention.in_proj_weight[start:end], bias)
+
+
+def _with_heads(attention: nn.MultiheadAttention, x: torch.Tensor) -> torch.Tensor:
+    batch, length, embed = x.shape
+    return x.view(batch, length, attention.num_heads, embed // attention.num_heads).transpose(1, 2)
+
+
+def _attend(attention, query, key, value):
+    """Multi-head attention with already-projected, head-split query/key/value tensors."""
+    out = F.scaled_dot_product_attention(query, key, value)
+    merged = out.transpose(1, 2).reshape(out.shape[0], out.shape[2], out.shape[1] * out.shape[3])
+    return F.linear(merged, attention.out_proj.weight, attention.out_proj.bias)
+
+
+class _DecoderKVCache:
+    """Incremental decoder state.
+
+    Self-attention keeps the exact set the banded mask allows: every preceding BAR row plus the
+    most recent band - 1 rows. Cross-attention caches the encoder memory once. Rows are processed
+    one at a time, so decoding is linear in rows instead of the prefix-recompute.
+    """
+
+    def __init__(self, decoder: nn.TransformerDecoder, memory: torch.Tensor):
+        self.self_k = [[] for _ in decoder.layers]
+        self.self_v = [[] for _ in decoder.layers]
+        self.indices = [[] for _ in decoder.layers]
+        self.is_bar = [[] for _ in decoder.layers]
+        self.memory_k = []
+        self.memory_v = []
+        for layer in decoder.layers:
+            if not layer.norm_first:
+                raise NotImplementedError("cached decoding assumes norm_first=True")
+            attention = layer.multihead_attn
+            self.memory_k.append(_with_heads(attention, _project(attention, memory, "k")))
+            self.memory_v.append(_with_heads(attention, _project(attention, memory, "v")))
+
+    def step(self, index: int, layer, x: torch.Tensor, position: int, is_bar: bool, band: int):
+        attention = layer.self_attn
+        normalised = layer.norm1(x)
+        query = _with_heads(attention, _project(attention, normalised, "q"))
+        key = _with_heads(attention, _project(attention, normalised, "k"))
+        value = _with_heads(attention, _project(attention, normalised, "v"))
+
+        keep = [
+            slot
+            for slot, past in enumerate(self.indices[index])
+            if self.is_bar[index][slot] or past > position - band
+        ]
+        self.self_k[index] = [self.self_k[index][slot] for slot in keep] + [key]
+        self.self_v[index] = [self.self_v[index][slot] for slot in keep] + [value]
+        self.indices[index] = [self.indices[index][slot] for slot in keep] + [position]
+        self.is_bar[index] = [self.is_bar[index][slot] for slot in keep] + [is_bar]
+
+        keys = torch.cat(self.self_k[index], dim=2)
+        values = torch.cat(self.self_v[index], dim=2)
+        x = x + layer.dropout1(_attend(attention, query, keys, values))
+
+        cross = layer.multihead_attn
+        query = _with_heads(cross, _project(cross, layer.norm2(x), "q"))
+        x = x + layer.dropout2(_attend(cross, query, self.memory_k[index], self.memory_v[index]))
+
+        activation = getattr(layer, "activation", F.relu)
+        x = x + layer.dropout3(
+            layer.linear2(layer.dropout(activation(layer.linear1(layer.norm3(x)))))
+        )
+        return x
 
 
 class ConvStem(nn.Module):
@@ -90,8 +165,8 @@ class VC4KModel(nn.Module):
         conv_stride: int = 4,
         dropout: float = 0.1,
         max_pos: int = MAX_POS,
-        max_audio_tokens: int = 4096,
-        max_tokens: int = 8192,
+        max_audio_tokens: int = 16384,
+        max_tokens: int = 16384,
     ):
         super().__init__()
         self.max_pos = max_pos
@@ -126,23 +201,34 @@ class VC4KModel(nn.Module):
         difficulty: torch.Tensor,
         enc_band: int | None = None,
         meter: int | None = None,
+        bar_slots: list[int] | None = None,
     ) -> torch.Tensor:
         x = self.stem(mel)
         frames = x.shape[1]
         x = x + self.enc_pos(torch.arange(frames, device=x.device))
         x = x + self.diff(difficulty).unsqueeze(1)
 
-        # Local band + one global summary token per bar (bar length in audio tokens is
-        # (R * meter) / conv_stride, so crops that are whole bars divide evenly).
-        if enc_band is not None and meter:
-            tokens_per_bar = (R * meter) // self.conv_stride
-            n_bars = frames // tokens_per_bar
-            if n_bars >= 1:
-                audio = x[:, : n_bars * tokens_per_bar]
-                summaries = audio.reshape(x.shape[0], n_bars, tokens_per_bar, -1).mean(dim=2)
+        # Local band + one global summary token per bar. bar_slots gives each bar's mel slots
+        # (R * meter), so meter changes work; without it we assume one constant meter.
+        if enc_band is not None and (bar_slots or meter):
+            if bar_slots:
+                counts = [slots // self.conv_stride for slots in bar_slots if slots > 0]
+            else:
+                tokens_per_bar = (R * meter) // self.conv_stride
+                counts = [tokens_per_bar] * (frames // tokens_per_bar)
+            n_bars = len(counts)
+            total = sum(counts)
+            if n_bars >= 1 and total <= frames:
+                audio = x[:, :total]
+                summaries = []
+                offset = 0
+                for count in counts:
+                    summaries.append(audio[:, offset : offset + count].mean(dim=1))
+                    offset += count
+                summaries = torch.stack(summaries, dim=1)
                 summaries = summaries + self.bar_pos(torch.arange(n_bars, device=x.device))
                 x = torch.cat([audio, summaries], dim=1)
-                mask = encoder_mask_with_summaries(audio.shape[1], n_bars, enc_band, x.device)
+                mask = encoder_mask_with_summaries(total, n_bars, enc_band, x.device)
                 return self.enc(x, mask=mask)
 
         mask = banded_encoder_mask(frames, enc_band, x.device) if enc_band else None
@@ -158,9 +244,10 @@ class VC4KModel(nn.Module):
         band: int | None = None,
         enc_band: int | None = None,
         meter: int | None = None,
+        bar_slots: list[int] | None = None,
     ):
         if memory is None:
-            memory = self.encode(mel, difficulty, enc_band, meter)
+            memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         batch, length = head_in.shape
         x = self.head_emb(head_in)
         x = x + self.state_emb(state_in).sum(dim=2)
@@ -175,6 +262,22 @@ class VC4KModel(nn.Module):
         state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
         return head_logits, state_logits
 
+    def _pick_next(self, head_logits, state_logits, meter: int):
+        """Greedy next token and its per-key states from the last row's logits."""
+        logits = head_logits[0, -1].clone()
+        logits[HEAD_POS_BASE + R * meter :] = float("-inf")
+        nxt = int(torch.argmax(logits))
+        if nxt in (HEAD_BAR, HEAD_EOS):
+            return nxt, [0] * COLUMNS
+        # A POS row must carry at least one non-none state (LITERATURE-REVIEW.md 7.3).
+        row = state_logits[0, -1].clone()
+        row[:, 0] = float("-inf")
+        best = [int(v) for v in state_logits[0, -1].argmax(dim=-1)]
+        if not any(best):
+            key = int(row.max(dim=-1).values.argmax())
+            best[key] = int(row[key].argmax())
+        return nxt, best
+
     @torch.no_grad()
     def generate(
         self,
@@ -185,11 +288,25 @@ class VC4KModel(nn.Module):
         meter: int = 4,
         band: int | None = None,
         enc_band: int | None = None,
+        bar_slots: list[int] | None = None,
+        use_cache: bool = True,
     ):
-        """Greedy decode. Returns (head_ids, state_ids); starts with the stream's first BAR."""
+        """Greedy decode. Returns (head_ids, state_ids); starts with the stream's first BAR.
+
+        use_cache runs the incremental KV-cache path. It is equivalent to the uncached
+        prefix-recompute but linear in the number of rows.
+        """
+        decode = self._generate_cached if use_cache else self._generate_uncached
+        return decode(
+            mel, difficulty, max_steps=max_steps, meter=meter, band=band,
+            enc_band=enc_band, bar_slots=bar_slots,
+        )
+
+    @torch.no_grad()
+    def _generate_uncached(self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None):
         self.eval()
         device = mel.device
-        memory = self.encode(mel, difficulty, enc_band, meter)
+        memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
         for _ in range(max_steps):
@@ -198,21 +315,36 @@ class VC4KModel(nn.Module):
             head_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band
             )
-            logits = head_logits[0, -1].clone()
-            logits[HEAD_POS_BASE + R * meter :] = float("-inf")
-            nxt = int(torch.argmax(logits))
+            nxt, best = self._pick_next(head_logits, state_logits, meter)
             heads.append(nxt)
-            if nxt in (HEAD_BAR, HEAD_EOS):
-                states.append([0] * COLUMNS)
-            else:
-                # A POS row must carry at least one non-none state (LITERATURE-REVIEW.md 7.3).
-                row = state_logits[0, -1].clone()
-                row[:, 0] = float("-inf")
-                best = [int(v) for v in state_logits[0, -1].argmax(dim=-1)]
-                if not any(best):
-                    key = int(row.max(dim=-1).values.argmax())
-                    best[key] = int(row[key].argmax())
-                states.append(best)
+            states.append(best)
+            if nxt == HEAD_EOS:
+                break
+        return heads, states
+
+    @torch.no_grad()
+    def _generate_cached(self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None):
+        self.eval()
+        device = mel.device
+        band = 10**9 if band is None else band
+        memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        cache = _DecoderKVCache(self.dec, memory)
+        heads = [HEAD_BAR]
+        states = [[0] * COLUMNS]
+        for position in range(max_steps):
+            previous_head = heads[-1]
+            x = self.head_emb(torch.tensor([[previous_head]], device=device))
+            x = x + self.state_emb(torch.tensor([[states[-1]]], device=device)).sum(dim=2)
+            x = x + self.dec_pos(torch.tensor([position], device=device))
+            x = x + self.diff(difficulty).unsqueeze(1)
+            is_bar = previous_head == HEAD_BAR
+            for index, layer in enumerate(self.dec.layers):
+                x = cache.step(index, layer, x, position, is_bar, band)
+            head_logits = self.head_out(x)
+            state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
+            nxt, best = self._pick_next(head_logits, state_logits, meter)
+            heads.append(nxt)
+            states.append(best)
             if nxt == HEAD_EOS:
                 break
         return heads, states

@@ -40,6 +40,7 @@ def batch_loss(
         band=band,
         enc_band=enc_band,
         meter=example.meter,
+        bar_slots=example.bar_slots,
     )
     head_logits = head_logits[0]
     state_logits = state_logits[0]
@@ -101,6 +102,8 @@ def build_model(
     conv_stride: int = 4,
     dropout: float = 0.1,
     n_mels: int = 80,
+    max_audio_tokens: int = 16384,
+    max_tokens: int = 16384,
 ) -> VC4KModel:
     return VC4KModel(
         n_mels=n_mels,
@@ -110,6 +113,8 @@ def build_model(
         dec_layers=dec_layers,
         conv_stride=conv_stride,
         dropout=dropout,
+        max_audio_tokens=max_audio_tokens,
+        max_tokens=max_tokens,
     )
 
 

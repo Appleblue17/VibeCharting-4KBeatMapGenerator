@@ -25,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from vc4k.audio import log_mel_for_song
-from vc4k.dataset import examples_for_chart
-from vc4k.evaluate import evaluate_tokens
+from vc4k.dataset import examples_for_chart, whole_song_example
+from vc4k.evaluate import evaluate_tokens, format_report, merge_reports
 from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.tokenizer import from_ids
@@ -71,9 +71,9 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
 
 
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
-    """Greedily decode validation examples and report mean micro-F1."""
+    """Greedily decode validation examples and report per-example and corpus micro-F1."""
     count = max(1, min(count or args.eval_examples, len(examples)))
-    scores, n_pred, n_ref = [], 0, 0
+    reports = []
     for index, example in enumerate(examples[:count]):
         heads, states = model.generate(
             torch.tensor(example.mel[None], dtype=torch.float32),
@@ -82,17 +82,17 @@ def evaluate_examples(model, examples, args, count: int | None = None) -> None:
             meter=example.meter,
             band=args.band,
             enc_band=args.enc_band,
+            bar_slots=example.bar_slots,
         )
         report = evaluate_tokens(
             from_ids(heads, states), from_ids(example.head_ids, example.state_ids)
         )
-        scores.append(report.overall)
-        n_pred += report.n_predicted
-        n_ref += report.n_reference
+        reports.append(report)
         print("  eval {:2d}/{}  F1 {:.4f}  (pred {} / ref {})".format(
             index + 1, count, report.overall, report.n_predicted, report.n_reference))
-    print("mean micro-F1 over {} examples {:.4f} | predicted {} / reference {}".format(
-        count, sum(scores) / count, n_pred, n_ref))
+    merged = merge_reports(reports)
+    print("mean per-example F1 {:.4f}".format(sum(r.overall for r in reports) / len(reports)))
+    print(format_report(merged))
 
 
 def main() -> int:
@@ -114,6 +114,8 @@ def main() -> int:
                         help="validation examples to greedily decode after training")
     parser.add_argument("--eval-only", action="store_true",
                         help="load --out and only run validation decoding (no training)")
+    parser.add_argument("--whole-song", action="store_true",
+                        help="train on one whole-chart sequence per song instead of bar crops")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -140,9 +142,14 @@ def main() -> int:
                 continue
             started = time.time()
             mel = mel_for(folder, audio, schedule, Path(args.cache))
-            examples = examples_for_chart(
-                beatmap, schedule, mel, n_bars=args.n_bars, difficulty=difficulty_of(folder)
-            )
+            if args.whole_song:
+                examples = [whole_song_example(
+                    beatmap, schedule, mel, difficulty=difficulty_of(folder)
+                )]
+            else:
+                examples = examples_for_chart(
+                    beatmap, schedule, mel, n_bars=args.n_bars, difficulty=difficulty_of(folder)
+                )
         except Exception as error:
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
             continue
@@ -151,18 +158,30 @@ def main() -> int:
         if is_val:
             val_charts.append((folder, beatmap, schedule, examples))
         print("  {:24s} {:3d} bars -> {:3d} examples  ({:.1f}s)".format(
-            folder.name, len(examples) * args.n_bars, len(examples), time.time() - started))
+            folder.name, sum(item.n_bars for item in examples), len(examples),
+            time.time() - started))
 
     print("train examples {}  val examples {}  ({} held-out songs)".format(
         len(train_examples), len(val_examples), len(val_sets)))
-    model = build_model(d_model=args.d_model, nhead=4, enc_layers=args.layers,
-                        dec_layers=args.layers)
-    print("parameters", sum(p.numel() for p in model.parameters()))
-
     if args.eval_only:
-        model.load_state_dict(torch.load(args.out, map_location="cpu")["state_dict"])
+        checkpoint = torch.load(args.out, map_location="cpu")
+        config = checkpoint.get("config", {})
+        state = checkpoint["state_dict"]
+        model = build_model(
+            d_model=config.get("d_model", args.d_model),
+            nhead=4,
+            enc_layers=config.get("layers", args.layers),
+            dec_layers=config.get("layers", args.layers),
+            max_audio_tokens=state["enc_pos.weight"].shape[0],
+            max_tokens=state["dec_pos.weight"].shape[0],
+        )
+        print("parameters", sum(p.numel() for p in model.parameters()))
+        model.load_state_dict(state)
         print("loaded", args.out)
     else:
+        model = build_model(d_model=args.d_model, nhead=4, enc_layers=args.layers,
+                            dec_layers=args.layers)
+        print("parameters", sum(p.numel() for p in model.parameters()))
         before = mean_loss(model, val_examples, band=args.band, enc_band=args.enc_band)
         history = train_steps(
             model, train_examples, steps=args.steps, lr=args.lr,

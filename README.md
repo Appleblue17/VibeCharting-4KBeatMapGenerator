@@ -9,8 +9,9 @@ technical design is in `docs/ARCHITECTURE.md`.
 - **Stage 0 - GOCT baseline reproduced** (mean onset-F1 ~0.87 on CPU). Code lives in
   `src/vc4k/goct/`.
 - **Stage 1 - our pipeline works end to end**: tokenizer, beat-aligned log-Mel, banded-attention
-  model with per-bar summaries, training + evaluation, and a streaming corpus reader. A first CPU
-  pass reaches val loss 1.78 / micro-F1 0.23; a server run is needed for a usable model.
+  model with per-bar summaries, whole-song training and single-pass inference with a KV cache,
+  stratified evaluation, and a streaming corpus reader. A first CPU pass reaches val loss 1.78 /
+  micro-F1 0.23; a server run is needed for a usable model.
 - **Stages 2-5** (musical position, difficulty fidelity, style control, polyrhythm/playability) are
   not started.
 
@@ -56,6 +57,9 @@ This streams the tar over HTTP and stops once `--count` usable mania-4K charts a
 Mel is cached under `data/vc4k/mel/`; checkpoints and the log go to `data/vc4k/out/`. Validation
 holds out whole beatmapsets, so no song appears in both splits.
 
+Add `--whole-song` to train on one whole-chart sequence per song (the design's regime; slower on
+CPU). Without it, training uses 2-bar crops.
+
 Evaluate a saved checkpoint without retraining:
 
     .venv-goct/bin/python scripts/train_stage1.py --data data/vc4k/samples \
@@ -63,13 +67,14 @@ Evaluate a saved checkpoint without retraining:
 
 ## Inference
 
-Generate a chart for one song from a trained checkpoint (windowed until the rolling KV cache
-lands):
+Generate a chart for one song from a trained checkpoint:
 
     PYTHONPATH=src .venv-goct/bin/python scripts/generate.py \
         --osu data/vc4k/samples/<setid>_<bid>/<bid>.osu \
         --out data/vc4k/out/chart.osu --osz-dir data/vc4k/out
 
+By default it decodes non-overlapping 2-bar windows. Add `--whole-song` for a single
+autoregressive pass over the whole chart (uses the incremental KV cache; slow on CPU).
 `--difficulty X` overrides the conditioning value; `--max-windows N` is a quick smoke test. The
 `.osz` can be imported into osu! (stable or lazer).
 

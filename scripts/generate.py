@@ -60,6 +60,8 @@ def main() -> int:
                         help="override the difficulty conditioning value")
     parser.add_argument("--format-version", type=int, default=None,
                         help="force 14 (stable) or 128 (lazer)")
+    parser.add_argument("--whole-song", action="store_true",
+                        help="single autoregressive pass with the KV cache (slow on CPU)")
     parser.add_argument("--max-windows", type=int, default=None,
                         help="stop after N windows (smoke test)")
     parser.add_argument("--osz-dir", default=None, help="also package an importable .osz here")
@@ -67,13 +69,16 @@ def main() -> int:
 
     checkpoint = torch.load(args.ckpt, map_location="cpu")
     config = checkpoint.get("config", {})
+    state = checkpoint["state_dict"]
     model = build_model(
         d_model=config.get("d_model", 64),
         nhead=4,
         enc_layers=config.get("layers", 2),
         dec_layers=config.get("layers", 2),
+        max_audio_tokens=state["enc_pos.weight"].shape[0],
+        max_tokens=state["dec_pos.weight"].shape[0],
     )
-    model.load_state_dict(checkpoint["state_dict"])
+    model.load_state_dict(state)
     model.eval()
     print("loaded", args.ckpt, "({} params)".format(sum(p.numel() for p in model.parameters())))
 
@@ -96,27 +101,46 @@ def main() -> int:
     last_bar = max(first, schedule.bar_and_beat((len(mel) - 1) / R)[0])
     notes = []
     seen = set()
-    windows = range(first, last_bar + 1, args.n_bars)
-    for window_index, start in enumerate(windows):
-        if args.max_windows is not None and window_index >= args.max_windows:
-            break
-        meter = schedule.meter_of_bar(start)
-        crop = crop_mel(mel, schedule, start, args.n_bars)
+
+    def collect(tokens, start):
+        for note in decode_notes(tokens, schedule, first_bar=start):
+            key = (round(note.beat, 6), note.column)
+            if key not in seen:
+                seen.add(key)
+                notes.append(note)
+
+    if args.whole_song:
+        bar_slots = [R * schedule.meter_of_bar(bar) for bar in range(first, last_bar + 1)]
+        crop = crop_mel(mel, schedule, first, last_bar - first + 1)
         heads, states = model.generate(
             torch.tensor(crop[None], dtype=torch.float32),
             difficulty_tensor,
-            max_steps=args.n_bars * (R * meter + 1) + 8,
-            meter=meter,
+            max_steps=len(bar_slots) + sum(bar_slots) + 8,
+            meter=schedule.meter_of_bar(first),
             band=band,
             enc_band=enc_band,
+            bar_slots=bar_slots,
         )
-        for note in decode_notes(from_ids(heads, states), schedule, first_bar=start):
-            key = (round(note.beat, 6), note.column)
-            if key in seen:
-                continue
-            seen.add(key)
-            notes.append(note)
-        print("  bar {:5d}  notes {}".format(start, len(notes)))
+        collect(from_ids(heads, states), first)
+        print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))
+    else:
+        for window_index, start in enumerate(range(first, last_bar + 1, args.n_bars)):
+            if args.max_windows is not None and window_index >= args.max_windows:
+                break
+            meter = schedule.meter_of_bar(start)
+            bar_slots = [R * schedule.meter_of_bar(bar) for bar in range(start, start + args.n_bars)]
+            crop = crop_mel(mel, schedule, start, args.n_bars)
+            heads, states = model.generate(
+                torch.tensor(crop[None], dtype=torch.float32),
+                difficulty_tensor,
+                max_steps=args.n_bars * (R * meter + 1) + 8,
+                meter=meter,
+                band=band,
+                enc_band=enc_band,
+                bar_slots=bar_slots,
+            )
+            collect(from_ids(heads, states), start)
+            print("  bar {:5d}  notes {}".format(start, len(notes)))
 
     text = replace_hitobjects(
         osu_path.read_text(encoding="utf-8-sig"),

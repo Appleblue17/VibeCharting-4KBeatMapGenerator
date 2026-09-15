@@ -90,11 +90,52 @@ def test_generate_never_emits_an_empty_pos_row():
             assert any(row), (head, row)
 
 
+def test_cached_generate_matches_uncached():
+    torch.manual_seed(0)
+    model = tiny_model()
+    model.eval()
+    mel = torch.randn(1, 64, 80)
+    difficulty = torch.zeros(1, 1)
+
+    cached = model.generate(
+        mel, difficulty, max_steps=12, meter=4, band=4, enc_band=8, use_cache=True
+    )
+    uncached = model.generate(
+        mel, difficulty, max_steps=12, meter=4, band=4, enc_band=8, use_cache=False
+    )
+
+    assert cached[0] == uncached[0]
+    assert cached[1] == uncached[1]
+
+
+def test_cached_generate_matches_uncached_with_full_attention():
+    torch.manual_seed(1)
+    model = tiny_model()
+    model.eval()
+    mel = torch.randn(1, 64, 80)
+    difficulty = torch.zeros(1, 1)
+
+    cached = model.generate(mel, difficulty, max_steps=10, meter=4, enc_band=8, use_cache=True)
+    uncached = model.generate(mel, difficulty, max_steps=10, meter=4, enc_band=8, use_cache=False)
+
+    assert cached == uncached
+
+
 def test_encoder_adds_one_summary_token_per_bar():
     model = tiny_model()
     mel = torch.randn(1, 384, 80)  # 2 bars of 4/4; stride 4 -> 96 audio tokens
     memory = model.encode(mel, torch.zeros(1, 1), enc_band=64, meter=4)
     assert memory.shape[1] == 96 + 2
+
+
+def test_encode_uses_per_bar_slots_for_meter_changes():
+    model = tiny_model()
+    # 4/4 then 3/4: 192 + 144 slots -> 84 audio tokens at stride 4, plus 2 summaries
+    mel = torch.randn(1, 192 + 144, 80)
+    memory = model.encode(
+        mel, torch.zeros(1, 1), enc_band=64, meter=4, bar_slots=[192, 144]
+    )
+    assert memory.shape[1] == 84 + 2
 
 
 def test_forward_with_encoder_summaries():

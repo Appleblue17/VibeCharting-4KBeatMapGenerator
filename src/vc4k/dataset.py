@@ -42,6 +42,7 @@ class Example:
     meter: int
     start_bar: int
     n_bars: int
+    bar_slots: list[int] | None = None  # mel slots (R * meter) per bar, for meter-aware pooling
 
 
 def tokens_by_bar(tokens, first_bar: int) -> dict[int, list[Token]]:
@@ -128,6 +129,35 @@ def examples_for_chart(
                 meter=schedule.meter_of_bar(start),
                 start_bar=start,
                 n_bars=n_bars,
+                bar_slots=[R * schedule.meter_of_bar(bar) for bar in range(start, start + n_bars)],
             )
         )
     return examples
+
+
+def whole_song_example(
+    beatmap: Beatmap,
+    schedule: TimingSchedule,
+    mel: np.ndarray,
+    *,
+    difficulty: float = 0.0,
+) -> Example:
+    """One example covering the whole chart (the design's training sequence).
+
+    Every row then carries its true prefix; this replaces cropping for the real training run.
+    """
+    first = first_bar_of(beatmap, schedule)
+    by_bar = tokens_by_bar(encode_tokens(beatmap, schedule), first)
+    last = max(by_bar) if by_bar else first
+    n_bars = last - first + 1
+    heads, states = to_ids(crop_tokens(by_bar, first, n_bars))
+    return Example(
+        mel=crop_mel(mel, schedule, first, n_bars),
+        head_ids=heads,
+        state_ids=states,
+        difficulty=difficulty,
+        meter=schedule.meter_of_bar(first),
+        start_bar=first,
+        n_bars=n_bars,
+        bar_slots=[R * schedule.meter_of_bar(bar) for bar in range(first, last + 1)],
+    )

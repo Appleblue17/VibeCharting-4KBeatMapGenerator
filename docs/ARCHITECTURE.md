@@ -136,6 +136,10 @@ window and no decoder pre-fill**. The whole song is encoded once and the whole c
 - The **ITGPT-style hierarchical encoder is still deferred**: local + global attention already keeps
   cost near-linear, and a full pyramid only pays off beyond our target lengths.
 
+**Status (implemented).** Whole-song training (`--whole-song`) and the rolling KV cache are in
+`model.py`; per-bar summaries are meter-aware. Still missing for long songs: a block-sparse banded
+mask (the current one is dense `T x T`) and batched/padded examples. See `SERVER-READINESS.md`.
+
 **Output heads:** discrete `BAR/POS` head + 4 per-key state heads. Keep the placement step
 swappable for a one-shot bipartite variant (§7.5).
 
@@ -163,6 +167,10 @@ swappable for a one-shot bipartite variant (§7.5).
   reads the local encoder slice, so memory and per-row latency stay bounded as the song grows.
 - Post-processing: head/tail hold pairing with the repair rules of §7.4; validity and density checks.
 - Output: an `.osu` mania file.
+
+**Status (implemented).** `generate(use_cache=True)` and `scripts/generate.py --whole-song` do a
+single pass over the whole chart with the incremental cache; `generate.py` still defaults to
+windowed decoding because whole-song CPU decoding is slow.
 
 ## 9. Evaluation
 
@@ -205,6 +213,7 @@ swappable for a one-shot bipartite variant (§7.5).
 | `NOTE.md` | current progress / short-term TODOs |
 | `DEVELOPMENT-LOG.md` | running decisions, problems, temporary TODOs |
 | `GOCT-INFERENCE.md` | how to run GOCT (Stage 0) inference on one song |
+| `SERVER-READINESS.md` | what to change/check before the server training run |
 | `AGENT-WORKFLOW.md` | agent workflow and conventions |
 | `../README.md` | concise setup / training / inference guide |
 
