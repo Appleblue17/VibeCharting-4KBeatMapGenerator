@@ -347,3 +347,65 @@ steps are nowhere near a usable chart; the Stage 0 overfit gate is what validate
 **Versus the Stage 0 baseline.** GOCT's released model scores ~0.87 onset-F1 on five songs on this
 machine. Ours is not yet comparable: it needs a real training run on the server, and `generate` still
 recomputes the prefix each step. The corpus reader is ready but live HF access is blocked here.
+
+## Live corpus access via an HF mirror
+
+**Blocker resolved.** `huggingface.co` still resets the TLS handshake from this machine, but the
+standard mirror `hf-mirror.com` is reachable (it redirects to a signed `cas-bridge.xethub.hf.co`
+URL, which streams normally). `corpus.py` now reads the **`HF_ENDPOINT`** environment variable
+(default `https://huggingface.co`), matching the convention used by `huggingface_hub`, so an
+endpoint can be selected without editing code:
+
+    HF_ENDPOINT=https://hf-mirror.com python scripts/fetch_corpus.py --count 200
+
+A `User-Agent` header was added for good measure. `test_corpus.py` covers the override by
+reloading the module under `monkeypatch.setenv`; **78 tests pass.**
+
+**First live fetch.** 200 usable 4K mania charts (205 including the earlier five) in a few minutes,
+255 MB under `data/vc4k/samples/`. This exercises the previously untested live path end to end:
+HTTP streaming, PAX long names, and JSON/audio key pairing all worked. Compressed shards are
+`compressed/data-000000.tar` (1.07 GB each); the reader stops once `--count` charts are saved, so
+only a small prefix of the shard is read.
+
+**Decoding note: 40/205 files need ffmpeg.** The compressed split is Ogg Opus, sometimes named
+`.ogg` and sometimes `.mp3` (the name comes from the chart's `AudioFilename`). libsndfile reads
+165/205 in full but reports the other 40 as "supported file format but file is malformed" part-way
+through the stream (`sf.info` succeeds, so it is a read-path limitation, not corrupt audio;
+`ffprobe` reads them fine). `load_mono` now falls back to the system `ffmpeg` (raw f32le pipe,
+mono, resampled) when soundfile raises, and `train_stage1.py` also skips any chart whose audio
+still fails instead of aborting the run. **79 tests pass** (a new test forces the fallback by
+monkeypatching `soundfile.read` to raise, and skips when `ffmpeg` is absent).
+
+## Stage 1 — first run on the live corpus, and two crashing bugs
+
+**Bug 1: crops past the end of the audio produced empty mel.** The first training attempt on the
+205-chart corpus crashed in the conv stem (`Calculated padded input size (4), kernel size (5)`);
+the real cause was a **zero-length mel crop** (`padded 0 + 2*2 = 4`). `crop_mel` sliced
+`mel[slot0:slot1]`, so bars past the end of the audio returned fewer rows and sometimes none.
+It now pads (or truncates) every crop to exactly `slot1 - slot0` rows, so a crop always has the
+length its token stream implies.
+
+**Bug 2: pathological timing produced sub-beat bars.** 16/205 charts (e.g. `596105_1260592`) have
+hundreds of uninherited timing points packed inside single beats. Because every uninherited point
+starts a new bar (the GOCT convention), `TimingSchedule` gives these charts bars ~0.02 beats long,
+so a "2-bar" crop is 2-4 slots. New `timing.has_sane_timing` requires every timing boundary to
+span at least one beat per bar it introduces; the corpus filter rejects such charts
+(`is_usable`), `examples_for_chart` additionally skips any sub-beat crop, and `train_stage1.py`
+skips the chart when `has_sane_timing` is false. So the README claim that these are parseable is
+kept, but they are not trained on.
+
+**Result (3000 steps, d_model 96, 2 layers, band 16 / enc band 64, CPU).** 8421 train / 2257
+validation two-bar examples from the sane charts, split by beatmapset so 14 held-out songs never
+appear in training. **Train loss 13.67 -> 1.55, validation loss 13.99 -> 1.78.** Greedy decoding 8
+validation examples gives **mean micro-F1 0.2268** (127 predicted events vs 152 reference). This is
+the first non-zero chart F1 from the real corpus (the 10-chart run stayed at 0.00), but it is not
+competitive yet: Stage 0 GOCT scores ~0.87 on its own onset-only counter, while ours is the stricter
+`(bar, pos, column, kind)` micro-F1 over taps and hold heads/tails. The model also under-produces
+events (16 predicted for several examples whose references have 20+).
+
+**82 tests pass** (new tests cover past-end crop padding, the sub-beat crop skip, and the
+`is_usable` timing rejection). Checkpoint and log: `data/vc4k/out/stage1_real.pt` /
+`stage1_real.log` (git-ignored).
+
+**Next.** A server run at larger scale (the corpus and reader are ready), a KV cache for
+`generate` (it still recomputes the prefix each step), and per-subdivision F1 in the eval report.

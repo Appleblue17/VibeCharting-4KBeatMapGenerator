@@ -27,6 +27,10 @@
 - `src/vc4k/dataset.py` (whole-chart bar cropping), `src/vc4k/model.py` (multi-rate conv stem + transformer encoder/causal decoder with a BAR/POS/EOS head and four per-key state heads) and `src/vc4k/train.py` (per-head cross-entropy plus an overfit-one-song smoke gate).
 - `src/vc4k/model.py`: banded local attention plus one pooled summary token per bar in the encoder, and a decoder mask combining a local band with **all preceding `BAR` tokens**. `src/vc4k/evaluate.py`: subdivision-stratified micro-F1 over `(bar, pos, column, kind)` events; `tests/test_pipeline.py` runs audio → mel → model → decode → F1.
 - `src/vc4k/corpus.py` and `scripts/fetch_corpus.py`: streaming HF `project-riz/osu-beatmaps` reader (WebDataset tar over HTTP, mania-4K + no-collision filter, `data/vc4k/samples/` cache) with offline tar/PAX tests.
+- `src/vc4k/corpus.py`: honours the standard `HF_ENDPOINT` environment variable (default `https://huggingface.co`), so a reachable mirror (`https://hf-mirror.com`) can stream the WebDataset when HF is blocked; the live path is now exercised (205 charts fetched).
+- `src/vc4k/audio.py`: `load_mono` falls back to a system `ffmpeg` decode when libsndfile reports a valid long Ogg Opus as malformed; `train_stage1.py` skips a chart whose audio still fails.
+- `src/vc4k/timing.py`: `has_sane_timing` rejects charts whose timing implies sub-beat bars; used by the corpus filter, the crop loop, and the training script.
+- `scripts/train_stage1.py`: beatmapset-grouped train/validation split (no audio leakage), mel-per-chart caching, `--eval-examples` / `--eval-only` for greedy-decode F1.
 - `src/vc4k/tokenizer.py`: our `R = 48` chart tokenizer — `.osu` + timing → token rows (`BAR`/`POS`/`EOS` + 4 per-key states) and back, with `count_collisions` for representability filtering and a token→`.osu` renderer (`tests/test_tokenizer.py`). `TimingSchedule` gained `bar_start_beat` / `meter_of_bar`.
 
 ### Changed
@@ -40,6 +44,8 @@
 
 ### Fixed
 
+- `dataset.crop_mel` returned a short or empty crop for bars past the end of the audio, crashing the conv stem (`padded input size 4, kernel size 5`); crops are now padded/truncated to the exact `slot1 - slot0` length.
+- `examples_for_chart` skipped nothing for degenerate timing, producing sub-beat crops; it now skips any crop spanning less than one beat.
 - `--difficulty` was silently ignored whenever a cached `.osu.json` existed, because it was only applied while building the cache. It is now applied on every run and kept out of the cache.
 - Rendered charts could import as silent: the HuggingFace `compressed` audio is Ogg Opus named `.mp3`, which osu! stable cannot decode; packaging now transcodes to a real MP3.
 - Repaired literal `~~` sequences that had been written into `docs/DEVELOPMENT-LOG.md` and the `osu.py` / `goct_data.py` docstrings where backticks were intended.

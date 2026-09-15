@@ -26,6 +26,10 @@ from .tokenizer import (
     to_ids,
 )
 
+# A crop must span at least one beat of audio; shorter spans come from pathological timing
+# (several uninherited points inside one beat) and cannot be aligned to the grid.
+MIN_CROP_BEATS = 1.0
+
 
 @dataclass
 class Example:
@@ -70,18 +74,28 @@ def crop_tokens(by_bar: dict[int, list[Token]], start_bar: int, n_bars: int) -> 
 
 
 def crop_mel(mel: np.ndarray, schedule: TimingSchedule, start_bar: int, n_bars: int) -> np.ndarray:
-    """Contiguous mel rows for bars [start_bar, start_bar + n_bars).
+    """Contiguous mel rows for bars [start_bar, start_bar + n_bars), length slot1 - slot0.
 
-    Bars before the first timing point have negative slot indices; those rows are zero-padded so
-    the crop always starts at the requested bar.
+    Bars before the first timing point have negative slot indices and bars past the end of the
+    audio run out of mel rows; both are zero-padded, so every crop has the length its token
+    stream implies (the conv stem cannot consume an empty span).
     """
     slot0 = round(schedule.bar_start_beat(start_bar) * R)
     slot1 = round(schedule.bar_start_beat(start_bar + n_bars) * R)
     n_mels = mel.shape[1]
+    length = max(slot1 - slot0, 0)
     if slot0 < 0:
         head = np.zeros((-slot0, n_mels), dtype=mel.dtype)
-        return np.concatenate([head, mel[: max(slot1, 0)]], axis=0)
-    return mel[slot0:slot1]
+        crop = np.concatenate([head, mel[: max(slot1, 0)]], axis=0)
+    else:
+        crop = mel[slot0:slot1]
+    if len(crop) < length:
+        crop = np.concatenate(
+            [crop, np.zeros((length - len(crop), n_mels), dtype=mel.dtype)], axis=0
+        )
+    elif len(crop) > length:
+        crop = crop[:length]
+    return crop
 
 
 def examples_for_chart(
@@ -100,6 +114,9 @@ def examples_for_chart(
     stride = stride or n_bars
     examples: list[Example] = []
     for start in range(first, last + 1, stride):
+        span = schedule.bar_start_beat(start + n_bars) - schedule.bar_start_beat(start)
+        if span < MIN_CROP_BEATS:
+            continue
         tokens = crop_tokens(by_bar, start, n_bars)
         heads, states = to_ids(tokens)
         examples.append(

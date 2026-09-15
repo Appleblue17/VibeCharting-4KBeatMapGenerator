@@ -1,7 +1,10 @@
+import shutil
+
 import numpy as np
+import pytest
 import soundfile as sf
 
-from vc4k.audio import N_MELS, SAMPLE_RATE, log_mel, log_mel_for_song, slot_times_ms
+from vc4k.audio import N_MELS, SAMPLE_RATE, load_mono, log_mel, log_mel_for_song, slot_times_ms
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule
 
@@ -58,6 +61,22 @@ def test_log_mel_zero_pads_out_of_range_times():
     mel = log_mel(y, SAMPLE_RATE, np.array([-1000.0, 0.0, 10000.0]))
     assert mel.shape == (3, N_MELS)
     assert np.isfinite(mel).all()
+
+
+def test_load_mono_falls_back_to_ffmpeg(tmp_path, monkeypatch):
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    path = tmp_path / "tone.wav"
+    sf.write(str(path), tone(440.0, seconds=0.5), SAMPLE_RATE)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated libsndfile failure")
+
+    monkeypatch.setattr(sf, "read", boom)
+    y, sr = load_mono(path)
+    assert sr == SAMPLE_RATE
+    assert len(y) > 0
+    assert np.isfinite(y).all()
 
 
 def test_log_mel_for_song_covers_audio(tmp_path):

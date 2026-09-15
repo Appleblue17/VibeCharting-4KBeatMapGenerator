@@ -44,10 +44,12 @@ matches AutoOsu's interface and Mapperatorinator's `in_context=[TIMING]`.
 
 **Reader.** `src/vc4k/corpus.py` streams the WebDataset tar over HTTP, pairs each JSON with its audio
 by key, keeps only usable osu!mania 4K charts (parseable, >= `MIN_NOTES` notes, zero
-`count_collisions`), and caches them under `data/vc4k/samples/`; `scripts/fetch_corpus.py` is the
-CLI. As of this writing `huggingface.co` is unreachable from the dev machine (see
-`DEVELOPMENT-LOG.md`), so local training uses the pre-fetched numeric folders in
-`data/goct_samples/`.
+`count_collisions`, and `has_sane_timing` so no bar is shorter than one beat), and caches them under
+`data/vc4k/samples/`; `scripts/fetch_corpus.py` is the CLI. The endpoint honours the standard
+`HF_ENDPOINT` environment variable. `huggingface.co` resets from the dev machine, so the mirror is
+used: `HF_ENDPOINT=https://hf-mirror.com` (see `DEVELOPMENT-LOG.md`). Training on the live corpus is
+under `data/vc4k/samples/`; the older numeric folders in `data/goct_samples/` remain usable
+fixtures.
 
 **Local layout.** `data/` is git-ignored. GOCT's Stage 0 fixtures live in `data/goct_samples/`;
 **our project's data lives under `data/vc4k/`** (`samples/`, `mel/`, `out/`) so the two never mix. Of

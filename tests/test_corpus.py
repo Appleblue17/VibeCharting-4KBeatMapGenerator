@@ -1,7 +1,9 @@
+import importlib
 import io
 import json
 import tarfile
 
+import vc4k.corpus as corpus
 from vc4k.corpus import Sample, is_usable, iter_shard, iter_tar, samples_from_json, save_sample
 
 HEADER = """osu file format v14
@@ -52,6 +54,19 @@ def make_tar(entries):
     return buffer
 
 
+def test_shard_url_uses_hf_endpoint_env(monkeypatch):
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.example/")
+    reloaded = importlib.reload(corpus)
+    try:
+        assert reloaded.shard_url(3) == (
+            "https://mirror.example/datasets/project-riz/osu-beatmaps/"
+            "resolve/main/compressed/data-000003.tar"
+        )
+    finally:
+        monkeypatch.delenv("HF_ENDPOINT", raising=False)
+        importlib.reload(corpus)
+
+
 def test_iter_tar_reads_regular_files_and_pax():
     long_name = "data-000000/" + "x" * 150 + ".mp3"
     buffer = make_tar([("data-000000/0001.json", b"{}"), (long_name, b"audio")])
@@ -66,6 +81,13 @@ def test_is_usable_filters_mode_keys_notes_and_collisions():
     assert not is_usable(chart(keys=7), beatmap_meta(keys=7), min_notes=1)
     assert not is_usable(chart(notes=2), beatmap_meta(), min_notes=10)
     assert not is_usable(chart(duplicate=True), beatmap_meta(), min_notes=1)
+
+
+def test_is_usable_rejects_pathological_timing():
+    text = chart(notes=8).replace(
+        "0,500,4,2,0,60,1,0", "0,500,4,2,0,60,1,0\n10,500,4,2,0,60,1,0"
+    )
+    assert not is_usable(text, beatmap_meta(content=text), min_notes=1)
 
 
 def test_samples_from_json_returns_only_usable_beatmaps():

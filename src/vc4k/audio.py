@@ -22,15 +22,42 @@ FFT_SIZE = 512
 LOG_EPS = 1e-10
 
 
+def _load_ffmpeg(path, sr: int) -> np.ndarray:
+    """Decode with ffmpeg to mono float32 at sr (fallback when libsndfile chokes)."""
+    import shutil
+    import subprocess
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("could not decode {} and ffmpeg is not available".format(path))
+    command = [
+        ffmpeg, "-v", "error", "-i", str(path),
+        "-f", "f32le", "-ac", "1", "-ar", str(sr), "pipe:1",
+    ]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        raise RuntimeError("ffmpeg failed on {}: {}".format(
+            path, result.stderr.decode("utf-8", "replace")[-300:]))
+    return np.frombuffer(result.stdout, dtype="<f4").astype(np.float32, copy=True)
+
+
 def load_mono(path, sr: int = SAMPLE_RATE):
-    """Load an audio file as mono float32 at sr."""
+    """Load an audio file as mono float32 at sr.
+
+    libsndfile reports some valid long Ogg Opus files as malformed part-way through; when
+    soundfile fails we fall back to ffmpeg (if installed) so a corpus fetch does not need
+    per-file validation.
+    """
     import librosa
     import soundfile as sf
 
-    y, file_sr = sf.read(str(path), dtype="float32", always_2d=True)
-    y = y.mean(axis=1)
-    if file_sr != sr:
-        y = librosa.resample(y, orig_sr=file_sr, target_sr=sr)
+    try:
+        y, file_sr = sf.read(str(path), dtype="float32", always_2d=True)
+        y = y.mean(axis=1)
+        if file_sr != sr:
+            y = librosa.resample(y, orig_sr=file_sr, target_sr=sr)
+    except Exception:
+        y = _load_ffmpeg(path, sr)
     return np.ascontiguousarray(y, dtype=np.float32), sr
 
 

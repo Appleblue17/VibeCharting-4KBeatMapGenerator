@@ -20,6 +20,11 @@
   flagged by `count_collisions` for the corpus filter.
 - **Primary corpus chosen:** `project-riz/osu-beatmaps` on HF (streamable WebDataset; full `.osu`
   content + difficulty and popularity labels). Sample fetch helper: `scripts/fetch_goct_samples.py`.
+- **Stage 1 real-corpus pass (first).** 205 usable 4K charts fetched live via the HF mirror; 3000 CPU
+  steps on 8421 train / 2257 validation two-bar examples give **val loss 13.99 → 1.78** and
+  greedy-decode **mean micro-F1 0.2268** — the first non-zero chart F1 from real data, but far from
+  the Stage 0 GOCT baseline (~0.87 on its own onset counter, a looser metric). See
+  `DEVELOPMENT-LOG.md`.
 
 ## Done (Stage 1)
 
@@ -29,9 +34,14 @@
 
 ## Next (Stage 1)
 
-- **Corpus reader**: done (`src/vc4k/corpus.py`, offline-tested); live HF access blocked here.
-- **Real training**: multi-song training + checkpointing (server).
+- **Corpus reader**: done and now **live-tested** (`src/vc4k/corpus.py`). `huggingface.co` is still
+  reset from this machine, but the standard mirror works: `HF_ENDPOINT=https://hf-mirror.com`
+  (205 usable 4K charts fetched into `data/vc4k/samples/`).
+- **Real training**: first CPU pass done on 205 fetched charts (`data/vc4k/out/stage1_real.pt`); a
+  **server run at larger scale** is still needed to reach a usable model.
 - **KV cache**: `generate` currently recomputes the prefix each step.
+- **Evaluation**: add a per-subdivision breakdown of the corpus F1 (currently only the overall mean
+  is reported).
 - **Data analysis**: subdivision frequency (esp. 32nd and finer) to set loss weights; reproducible via
   `scripts/analyze_corpus_stats.py`.
 
@@ -41,4 +51,9 @@
 - Docs-first: update the relevant docs before changing code.
 - Do not install system packages/environments automatically; propose a Dockerfile or a designated
   setup script instead.
+- `load_mono` falls back to the system `ffmpeg` for files libsndfile cannot fully read (some long
+  Ogg Opus); `ffmpeg` is already present on this machine but is an optional dependency.
+- Charts with pathological timing (several uninherited points inside one beat) produce sub-beat
+  bars; `timing.has_sane_timing` rejects them in the corpus filter and `examples_for_chart` skips
+  any sub-beat crop. 16/205 of the first fetch are affected.
 - Some architecture items are still open — do not treat `ARCHITECTURE.md` §11 as settled.

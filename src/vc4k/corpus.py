@@ -6,20 +6,30 @@ requested number of usable charts is found.
 
 A sample is usable when it is osu!mania 4K, parses, has enough notes, and has no key+slot
 collisions (tokenizer.count_collisions). Audio in the compressed split is Ogg Opus named .mp3.
+
+The endpoint defaults to https://huggingface.co and honours the standard HF_ENDPOINT environment
+variable, so a reachable mirror can be selected without code changes:
+
+    HF_ENDPOINT=https://hf-mirror.com python scripts/fetch_corpus.py --count 20
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .osu import parse
-from .timing import TimingSchedule
+from .timing import TimingSchedule, has_sane_timing
 from .tokenizer import count_collisions
 
-HF_BASE = "https://huggingface.co/datasets/project-riz/osu-beatmaps/resolve/main"
+# HuggingFace endpoint; override with the standard HF_ENDPOINT (e.g. https://hf-mirror.com
+# when huggingface.co is unreachable).
+HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+HF_BASE = "{}/datasets/project-riz/osu-beatmaps/resolve/main".format(HF_ENDPOINT)
+USER_AGENT = "vc4k-corpus/0.1 (+https://github.com/VibeCharting)"
 AUDIO_EXTENSIONS = {"mp3", "opus", "ogg", "wav", "flac"}
 MANIA_MODE = 3
 MIN_NOTES = 50
@@ -144,7 +154,10 @@ def is_usable(osu_text: str, meta: dict, *, min_notes: int = MIN_NOTES) -> bool:
         return False
     if len(beatmap.hit_objects) < min_notes or not beatmap.uninherited_timing_points:
         return False
-    return count_collisions(beatmap, TimingSchedule.from_beatmap(beatmap)) == 0
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    if not has_sane_timing(schedule):
+        return False
+    return count_collisions(beatmap, schedule) == 0
 
 
 def samples_from_json(json_bytes: bytes, audio: bytes, key: str, *, min_notes: int = MIN_NOTES):
@@ -176,7 +189,7 @@ def iter_shard(
     """Stream one shard and yield usable Samples, pairing JSON with audio by key."""
     yielded = 0
     pending: dict[str, bytes] = {}
-    request = urllib.request.Request(url)
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         for path, data in iter_tar(response):
             stem, ext = _split_key(path)

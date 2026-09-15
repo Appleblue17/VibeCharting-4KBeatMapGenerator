@@ -26,9 +26,9 @@ import torch
 
 from vc4k.audio import log_mel_for_song
 from vc4k.dataset import examples_for_chart
-from vc4k.evaluate import format_report, evaluate_tokens
+from vc4k.evaluate import evaluate_tokens
 from vc4k.osu import load
-from vc4k.timing import TimingSchedule
+from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.tokenizer import from_ids
 from vc4k.train import build_model, mean_loss, train_steps
 
@@ -43,6 +43,11 @@ def find_charts(root: Path):
         if osu and audio:
             charts.append((folder, osu[0], audio[0]))
     return charts
+
+
+def set_key(folder: Path) -> str:
+    """Beatmapset id; charts of one song share audio, so they must not straddle the split."""
+    return folder.name.split("_", 1)[0]
 
 
 def difficulty_of(folder: Path) -> float:
@@ -65,6 +70,31 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
     return mel
 
 
+def evaluate_examples(model, examples, args, count: int | None = None) -> None:
+    """Greedily decode validation examples and report mean micro-F1."""
+    count = max(1, min(count or args.eval_examples, len(examples)))
+    scores, n_pred, n_ref = [], 0, 0
+    for index, example in enumerate(examples[:count]):
+        heads, states = model.generate(
+            torch.tensor(example.mel[None], dtype=torch.float32),
+            torch.tensor([[example.difficulty]]),
+            max_steps=len(example.head_ids) + 8,
+            meter=example.meter,
+            band=args.band,
+            enc_band=args.enc_band,
+        )
+        report = evaluate_tokens(
+            from_ids(heads, states), from_ids(example.head_ids, example.state_ids)
+        )
+        scores.append(report.overall)
+        n_pred += report.n_predicted
+        n_ref += report.n_reference
+        print("  eval {:2d}/{}  F1 {:.4f}  (pred {} / ref {})".format(
+            index + 1, count, report.overall, report.n_predicted, report.n_reference))
+    print("mean micro-F1 over {} examples {:.4f} | predicted {} / reference {}".format(
+        count, sum(scores) / count, n_pred, n_ref))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", default="data/goct_samples")
@@ -80,6 +110,10 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--hf-only", action="store_true",
                         help="keep only numeric-named folders (the HF-derived charts)")
+    parser.add_argument("--eval-examples", type=int, default=1,
+                        help="validation examples to greedily decode after training")
+    parser.add_argument("--eval-only", action="store_true",
+                        help="load --out and only run validation decoding (no training)")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -90,55 +124,61 @@ def main() -> int:
         print("no charts found under", args.data)
         return 1
 
+    # Hold out whole beatmapsets so the same audio never appears in train and validation.
+    sets = sorted({set_key(folder) for folder, _, _ in charts})
+    val_sets = {key for index, key in enumerate(sets) if index % 5 == 4}
+
     train_examples, val_examples, val_charts = [], [], []
     for index, (folder, osu_path, audio) in enumerate(charts):
         beatmap = load(osu_path)
         if not beatmap.is_mania or beatmap.keycount != 4 or not beatmap.hit_objects:
             continue
-        schedule = TimingSchedule.from_beatmap(beatmap)
-        started = time.time()
-        mel = mel_for(folder, audio, schedule, Path(args.cache))
-        examples = examples_for_chart(
-            beatmap, schedule, mel, n_bars=args.n_bars, difficulty=difficulty_of(folder)
-        )
-        is_val = index % 5 == 4
+        try:
+            schedule = TimingSchedule.from_beatmap(beatmap)
+            if not has_sane_timing(schedule):
+                print("  skipping {}: pathological timing".format(folder.name))
+                continue
+            started = time.time()
+            mel = mel_for(folder, audio, schedule, Path(args.cache))
+            examples = examples_for_chart(
+                beatmap, schedule, mel, n_bars=args.n_bars, difficulty=difficulty_of(folder)
+            )
+        except Exception as error:
+            print("  skipping {}: {}".format(folder.name, str(error)[:120]))
+            continue
+        is_val = set_key(folder) in val_sets
         (val_examples if is_val else train_examples).extend(examples)
         if is_val:
             val_charts.append((folder, beatmap, schedule, examples))
         print("  {:24s} {:3d} bars -> {:3d} examples  ({:.1f}s)".format(
             folder.name, len(examples) * args.n_bars, len(examples), time.time() - started))
 
-    print("train examples {}  val examples {}".format(len(train_examples), len(val_examples)))
+    print("train examples {}  val examples {}  ({} held-out songs)".format(
+        len(train_examples), len(val_examples), len(val_sets)))
     model = build_model(d_model=args.d_model, nhead=4, enc_layers=args.layers,
                         dec_layers=args.layers)
     print("parameters", sum(p.numel() for p in model.parameters()))
 
-    before = mean_loss(model, val_examples, band=args.band, enc_band=args.enc_band)
-    history = train_steps(
-        model, train_examples, steps=args.steps, lr=args.lr,
-        band=args.band, enc_band=args.enc_band, seed=args.seed,
-    )
-    after = mean_loss(model, val_examples, band=args.band, enc_band=args.enc_band)
-    print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
-        history[0], history[-1], before, after))
+    if args.eval_only:
+        model.load_state_dict(torch.load(args.out, map_location="cpu")["state_dict"])
+        print("loaded", args.out)
+    else:
+        before = mean_loss(model, val_examples, band=args.band, enc_band=args.enc_band)
+        history = train_steps(
+            model, train_examples, steps=args.steps, lr=args.lr,
+            band=args.band, enc_band=args.enc_band, seed=args.seed,
+        )
+        after = mean_loss(model, val_examples, band=args.band, enc_band=args.enc_band)
+        print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
+            history[0], history[-1], before, after))
+
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"state_dict": model.state_dict(), "config": vars(args)}, out)
+        print("saved", out)
 
     if val_examples:
-        example = val_examples[0]
-        heads, states = model.generate(
-            torch.tensor(example.mel[None], dtype=torch.float32),
-            torch.tensor([[example.difficulty]]),
-            max_steps=len(example.head_ids) + 8,
-            meter=example.meter,
-            band=args.band,
-            enc_band=args.enc_band,
-        )
-        report = evaluate_tokens(from_ids(heads, states), from_ids(example.head_ids, example.state_ids))
-        print(format_report(report))
-
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": model.state_dict(), "config": vars(args)}, out)
-    print("saved", out)
+        evaluate_examples(model, val_examples, args, count=args.eval_examples)
     return 0
 
 

@@ -92,3 +92,18 @@ class TimingSchedule:
         """Beats per measure for `bar` (from the governing timing section)."""
         index = bisect_right(self._start_bars, bar) - 1
         return self.sections[max(0, index)].meter
+
+
+def has_sane_timing(schedule: TimingSchedule, min_beats_per_bar: float = 1.0) -> bool:
+    """False when a timing boundary implies a bar shorter than `min_beats_per_bar` beats.
+
+    Every uninherited timing point starts a new bar, so several points packed into one beat
+    (BPM-gimmick charts) produce near-zero-length bars and meaningless crops. Such charts are
+    rejected by the corpus filter rather than silently trained on.
+    """
+    for prev, nxt in zip(schedule.sections, schedule.sections[1:]):
+        bars = nxt.start_bar - prev.start_bar
+        beats = nxt.start_beat - prev.start_beat
+        if bars <= 0 or beats <= 0 or beats / bars < min_beats_per_bar:
+            return False
+    return True

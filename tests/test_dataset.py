@@ -3,7 +3,7 @@ import numpy as np
 from vc4k.audio import R
 from vc4k.dataset import crop_mel, crop_tokens, examples_for_chart, tokens_by_bar
 from vc4k.osu import parse
-from vc4k.timing import TimingSchedule
+from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.tokenizer import BAR, EOS, HEAD_BAR, HEAD_EOS, NONE, POS, TAP, encode_tokens, first_bar_of
 
 OSU = """osu file format v14
@@ -69,6 +69,30 @@ def test_crop_mel_pads_negative_bars():
     assert crop.shape == (4 * 48 * 2, 1)
     assert crop[0, 0] == 0               # padded head
     assert crop[4 * 48, 0] == 1          # bar 0 begins after the padded bar
+
+
+def test_crop_mel_pads_past_end_of_audio():
+    schedule = schedule_of(chart(""))
+    mel = np.ones((4 * 48 * 2, 1), dtype=np.float32)  # only the first two bars exist
+    crop = crop_mel(mel, schedule, 1, 2)              # bars 1-2 run past the audio
+    assert crop.shape == (4 * 48 * 2, 1)
+    assert crop[0, 0] == 1                            # bar 1 is real audio
+    assert crop[4 * 48, 0] == 0                       # bar 2 is zero-padded
+
+
+def test_examples_for_chart_skips_sub_beat_crops():
+    # A second uninherited point 10 ms after the first makes bar 0 almost zero beats long.
+    text = OSU.replace(
+        "[HitObjects]", "10,500,4,2,0,60,1,0\n[HitObjects]"
+    ) + "64,192,0,1,0,0:0:0:0:\n64,192,2000,1,0,0:0:0:0:\n"
+    beatmap = parse(text)
+    schedule = schedule_of(beatmap)
+    assert not has_sane_timing(schedule)
+
+    mel = np.zeros((4 * 48 * 4, 80), dtype=np.float32)
+    examples = examples_for_chart(beatmap, schedule, mel, n_bars=1, difficulty=0.0)
+    assert examples
+    assert all(e.mel.shape[0] >= R for e in examples)
 
 
 def test_examples_for_chart_shapes_and_roundtrip():
