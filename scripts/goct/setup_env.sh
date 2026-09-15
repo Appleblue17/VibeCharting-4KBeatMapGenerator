@@ -6,11 +6,11 @@
 # own model. Nothing here modifies the system Python.
 #
 # Usage:
-#   bash scripts/setup_goct_env.sh
+#   bash scripts/goct/setup_env.sh
 #   source .venv-goct/bin/activate
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 PYTHON="${PYTHON:-python3}"
 VENV="${VENV:-.venv-goct}"
 

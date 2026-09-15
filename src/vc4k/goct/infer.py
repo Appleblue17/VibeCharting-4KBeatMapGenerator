@@ -15,9 +15,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .goct_bridge import ensure_package, load_model_class
-from .goct_data import preprocess_sample
-from .osz import package_osz
+from ..osz import package_osz
+from .bridge import ensure_package, load_model_class
+from .data import preprocess_sample
 from .render import render_osu
 
 # Hyperparameters from GOCT's conf/model/finediffdecoderprelnbipast.yaml,

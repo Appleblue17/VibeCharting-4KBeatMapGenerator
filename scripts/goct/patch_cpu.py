@@ -8,14 +8,14 @@ variable (default 'cpu'). It is idempotent.
 Re-cloning external/goct_ismir2023 requires re-running this.
 
 Usage:
-    python3 scripts/patch_goct_cpu.py
+    python3 scripts/goct/patch_cpu.py
 """
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MODEL_DIR = ROOT / "external" / "goct_ismir2023" / "code" / "model"
 MODELS = [
     MODEL_DIR / "gorstconditionininput.py",

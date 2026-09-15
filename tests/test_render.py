@@ -1,13 +1,15 @@
-from vc4k.render import (
+from vc4k.goct.render import (
     BAR_TOKEN,
     CHART_TOKEN_BASE,
     COMBINATIONS,
-    Note,
     decode_chart_token,
+    tokens_to_notes,
+)
+from vc4k.osu_writer import (
+    Note,
     note_to_hitobject,
     notes_to_hitobject_lines,
     replace_hitobjects,
-    tokens_to_notes,
 )
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule
@@ -96,7 +98,7 @@ def test_replace_hitobjects_preserves_other_sections():
 
 
 def test_render_osu_roundtrip(tmp_path):
-    from vc4k.render import render_osu
+    from vc4k.goct.render import render_osu
 
     source = tmp_path / "src.osu"
     source.write_text(OSU, encoding="utf-8")
@@ -114,7 +116,7 @@ def test_render_osu_roundtrip(tmp_path):
 
 
 def test_render_osu_forces_format_version(tmp_path):
-    from vc4k.render import render_osu
+    from vc4k.goct.render import render_osu
 
     source = tmp_path / "src.osu"
     source.write_text(OSU, encoding="utf-8")

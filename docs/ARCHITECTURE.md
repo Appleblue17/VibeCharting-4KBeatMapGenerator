@@ -206,3 +206,14 @@ swappable for a one-shot bipartite variant (§7.5).
 | `DEVELOPMENT-LOG.md` | running decisions, problems, temporary TODOs |
 | `GOCT-INFERENCE.md` | how to run GOCT (Stage 0) inference on one song |
 | `AGENT-WORKFLOW.md` | agent workflow and conventions |
+| `../README.md` | concise setup / training / inference guide |
+
+**Code layout.** Stage 0 and our code are kept apart:
+
+| Path | Role |
+|---|---|
+| `src/vc4k/` | our code: parser, timing, tokenizer, audio, dataset, model, train, evaluate, corpus |
+| `src/vc4k/osu_writer.py` | shared note → `.osu` helpers (ours, used by the tokenizer too) |
+| `src/vc4k/goct/` | **Stage 0 only**: `bridge`, `data`, `infer`, `render` (GOCT pretrained-model reproduction) |
+| `scripts/` | our entry points: `fetch_corpus.py`, `train_stage1.py`, `analyze_corpus_stats.py` |
+| `scripts/goct/` | **Stage 0 only**: `setup_env.sh`, `fetch_samples.py`, `patch_cpu.py` |

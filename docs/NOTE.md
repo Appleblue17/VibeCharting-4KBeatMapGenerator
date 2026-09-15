@@ -19,7 +19,10 @@
   round-trip exactly (grid-cell exact); Longinus has 757 duplicate notes + 8 same-cell conflicts,
   flagged by `count_collisions` for the corpus filter.
 - **Primary corpus chosen:** `project-riz/osu-beatmaps` on HF (streamable WebDataset; full `.osu`
-  content + difficulty and popularity labels). Sample fetch helper: `scripts/fetch_goct_samples.py`.
+  content + difficulty and popularity labels). Sample fetch helper: `scripts/goct/fetch_samples.py`.
+- **Layout.** Stage 0 GOCT code lives in `src/vc4k/goct/` (`bridge`, `data`, `infer`, `render`) and its
+  scripts in `scripts/goct/`; our code and the shared `src/vc4k/osu_writer.py` stay at the top level.
+  `README.md` is the concise setup / training / inference guide.
 - **Stage 1 real-corpus pass (first).** 205 usable 4K charts fetched live via the HF mirror; 3000 CPU
   steps on 8421 train / 2257 validation two-bar examples give **val loss 13.99 → 1.78** and
   greedy-decode **mean micro-F1 0.2268** — the first non-zero chart F1 from real data, but far from

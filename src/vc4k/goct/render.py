@@ -16,20 +16,23 @@ Two details matter and are handled explicitly here:
 """
 from __future__ import annotations
 
-import re
-from dataclasses import dataclass
 from pathlib import Path
 
-from .osu import load, set_format_version
-from .timing import TimingSchedule
+from ..osu import load, set_format_version
+from ..osu_writer import (
+    COLUMNS,
+    Note,
+    notes_to_hitobject_lines,
+    replace_hitobjects,
+    strip_online_ids,
+)
+from ..timing import TimingSchedule
 
 BAR_TOKEN = 177
 BEAT_TOKEN = 96
 CHART_TOKEN_BASE = 97          # chart tokens are 97..176
 TWO_BEAT_START_BEAT = 2.0      # the first generated window covers beats 2..4
 SLOTS_PER_BEAT = 48
-COLUMNS = 4
-COLUMN_SPACING = 512 // COLUMNS  # x = 64, 192, 320, 448
 
 
 def _combinations() -> list[str]:
@@ -55,23 +58,11 @@ def decode_chart_token(token: int) -> tuple[int, int, int, int]:
     return tuple(int(ch) for ch in COMBINATIONS[token - CHART_TOKEN_BASE])  # type: ignore[return-value]
 
 
-@dataclass
-class Note:
-    beat: float
-    column: int
-    is_hold: bool = False
-    end_beat: float | None = None
-
-    def __post_init__(self) -> None:
-        if self.end_beat is None:
-            self.end_beat = self.beat
-
-
 def tokens_to_notes(windows, first_target_beat: float = TWO_BEAT_START_BEAT) -> list[Note]:
     """Decode generated windows (iterable of token sequences) into notes.
 
     Each window holds the tokens for its latter two beats, matching what
-    `goct_infer.generate_greedy` produces. Beats are musical beats relative to the
+    `goct.infer.generate_greedy` produces. Beats are musical beats relative to the
     first timing point, exactly as GOCT numbers them.
     """
     notes: list[Note] = []
@@ -100,57 +91,6 @@ def tokens_to_notes(windows, first_target_beat: float = TWO_BEAT_START_BEAT) -> 
                         open_holds[column] = len(notes)
                     notes.append(Note(beat=beat, column=column))
     return notes
-
-
-def note_to_hitobject(note: Note, schedule: TimingSchedule) -> str:
-    x = note.column * COLUMN_SPACING + COLUMN_SPACING // 2
-    time_ms = schedule.time_at(note.beat)
-    if note.is_hold:
-        end_ms = schedule.time_at(note.end_beat)
-        return f"{x},192,{round(time_ms)},128,0,{round(end_ms)}:0:0:0:0:"
-    return f"{x},192,{round(time_ms)},1,0,0:0:0:0:"
-
-
-def notes_to_hitobject_lines(notes: list[Note], schedule: TimingSchedule) -> list[str]:
-    ordered = sorted(notes, key=lambda n: (n.beat, n.column))
-    return [note_to_hitobject(note, schedule) for note in ordered]
-
-
-_ONLINE_ID_RE = re.compile(r"^\s*Beatmap(Set)?ID\s*:", re.IGNORECASE)
-
-
-def strip_online_ids(text: str) -> str:
-    """Drop `BeatmapID`/`BeatmapSetID` so an import cannot overwrite the source map."""
-    return "\n".join(
-        line for line in text.splitlines() if not _ONLINE_ID_RE.match(line)
-    ) + "\n"
-
-
-def replace_hitobjects(source: str, hitobject_lines: list[str]) -> str:
-    """Return `source` with its `[HitObjects]` section replaced."""
-    lines = source.splitlines()
-    out: list[str] = []
-    replaced = False
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        if line.strip() == "[HitObjects]":
-            replaced = True
-            out.append(line)
-            out.extend(hitobject_lines)
-            index += 1
-            while index < len(lines):
-                stripped = lines[index].strip()
-                if stripped.startswith("[") and stripped.endswith("]"):
-                    break
-                index += 1
-            continue
-        out.append(line)
-        index += 1
-
-    if not replaced:
-        out.extend(["", "[HitObjects]", *hitobject_lines])
-    return "\n".join(out) + "\n"
 
 
 def render_osu(

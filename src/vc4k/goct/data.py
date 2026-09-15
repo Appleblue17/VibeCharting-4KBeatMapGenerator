@@ -26,8 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .goct_bridge import GOCT_ROOT
-from .osu import load, set_format_version
+from ..osu import load, set_format_version
+from .bridge import GOCT_ROOT
 
 _PREPROCESS_DIRS = (
     "osu-to-ddc/osutoddc/converter",

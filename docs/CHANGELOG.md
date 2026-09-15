@@ -6,6 +6,13 @@
 
 ### Added
 
+- `README.md`: concise setup / training / inference guide for the project.
+- `src/vc4k/osu_writer.py`: generic note-to-`.osu` helpers (`Note`, `notes_to_hitobject_lines`, `replace_hitobjects`, `strip_online_ids`), split out of `render.py` so the shared writer no longer lives with GOCT code.
+
+### Changed
+
+- Organized the Stage 0 reproduction: GOCT source moved to the `src/vc4k/goct/` package and GOCT scripts to `scripts/goct/`; `src/vc4k/render.py` was split into `src/vc4k/osu_writer.py` (ours) and `src/vc4k/goct/render.py` (GOCT token decoding).
+
 - `docs/LITERATURE-NOTES.md`: quick reading notes on the 4K chart-generation literature (chart generation / symbolic music / audio front-end / backbones).
 - `docs/LITERATURE-REVIEW.md`: literature review draft mapping existing work to this project's design decisions and listing the gaps. Includes §5b (GOCT vs ITGPT context design), §5c (benchmarking and metric definitions), and §6b (our positioning and staged plan).
 - `refs/`: 24 paper PDFs covering charting, symbolic music, audio front-end, and backbones.
@@ -13,11 +20,11 @@
 - `docs/ARCHITECTURE.md`: initial technical design draft — goal/scope, task definition, data and timing inputs, representation, audio front-end, model, training, inference, evaluation, and the staged plan.
 - `docs/LITERATURE-REVIEW.md` §7: token & position representation decision — bar-relative grid at `R = 48` positions per beat, `{BAR, POS, EOS}` discrete head + 4 per-key state heads, `hold-body` rules, sparse-vs-dense-vs-one-shot analysis, and a prior-art comparison.
 - `docs/DEVELOPMENT-LOG.md`: running record of key decisions and problems.
-- Stage 0 reproduction harness (GOCT on CPU): `src/vc4k/goct_bridge.py` (package-name and device bridge), `src/vc4k/goct_data.py` (per-song preprocessing), `src/vc4k/goct_infer.py` (greedy generation + onset F1).
-- `scripts/setup_goct_env.sh` (isolated `.venv-goct`), `scripts/fetch_goct_samples.py` (HF WebDataset sample fetcher), `scripts/patch_goct_cpu.py` (device patch).
+- Stage 0 reproduction harness (GOCT on CPU), now under `src/vc4k/goct/`: `bridge.py` (package-name and device bridge), `data.py` (per-song preprocessing), `infer.py` (greedy generation + onset F1), `render.py` (GOCT token-to-`.osu` renderer).
+- `scripts/goct/`: `setup_env.sh` (isolated `.venv-goct`), `fetch_samples.py` (HF WebDataset sample fetcher), `patch_cpu.py` (device patch).
 - `docs/GOCT-INFERENCE.md`: how to run GOCT inference for one song (inputs, command, outputs).
 - `src/vc4k/render.py`: decodes GOCT chart tokens and renders a v14 osu!mania `.osu`, with unit and round-trip tests (`tests/test_render.py`).
-- `src/vc4k/goct_data.py`: supports charts with an empty `[HitObjects]` (timing-only path) and a difficulty override.
+- `src/vc4k/goct/data.py`: supports charts with an empty `[HitObjects]` (timing-only path) and a difficulty override.
 - `src/vc4k/osz.py`: packages a rendered chart and its audio into an importable `.osz`; strips `BeatmapID`/`BeatmapSetID` and transcodes non-MP3 audio (the HF compressed variant is Ogg Opus named `.mp3`, which osu! stable cannot play) (`tests/test_osz.py`).
 - `docs/GOCT-INFERENCE.md` §6: how to import generated charts into osu! on Linux.
 - Support for osu!(lazer) `osu file format v128`: BOM-tolerant parsing, a transparent v14 copy for GOCT's parser, and a `--format-version` option on the renderer (`14` stable / `128` lazer).
@@ -48,4 +55,4 @@
 - `examples_for_chart` skipped nothing for degenerate timing, producing sub-beat crops; it now skips any crop spanning less than one beat.
 - `--difficulty` was silently ignored whenever a cached `.osu.json` existed, because it was only applied while building the cache. It is now applied on every run and kept out of the cache.
 - Rendered charts could import as silent: the HuggingFace `compressed` audio is Ogg Opus named `.mp3`, which osu! stable cannot decode; packaging now transcodes to a real MP3.
-- Repaired literal `~~` sequences that had been written into `docs/DEVELOPMENT-LOG.md` and the `osu.py` / `goct_data.py` docstrings where backticks were intended.
+- Repaired literal `~~` sequences that had been written into `docs/DEVELOPMENT-LOG.md` and the `osu.py` / `goct/data.py` docstrings where backticks were intended.

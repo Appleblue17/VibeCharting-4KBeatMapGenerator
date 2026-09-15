@@ -6,7 +6,7 @@ from vc4k.osz import (
     package_osz,
     set_audio_filename,
 )
-from vc4k.render import strip_online_ids
+from vc4k.osu_writer import strip_online_ids
 
 
 def test_strip_online_ids():

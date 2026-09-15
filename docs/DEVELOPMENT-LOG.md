@@ -83,13 +83,13 @@ list plus GOCT's test split for evaluation; defer direct-osu ingestion until we 
 
 ## Stage 0 — environment and compatibility
 
-**Environment built (GOCT-only).** `scripts/setup_goct_env.sh` creates `.venv-goct`, kept separate
+**Environment built (GOCT-only).** `scripts/goct/setup_env.sh` creates `.venv-goct`, kept separate
 from the project's future environment. A venv cannot change the interpreter version, but none was
 needed: **Python 3.14 + torch 2.9.1+cpu** — a `cp314` Linux wheel exists. The pin
 `torch==2.9.1+cpu` matters, since with `--extra-index-url` pip would otherwise prefer PyPI's newer
 CUDA build. The audio stack (numpy/scipy/h5py/soundfile/librosa) installs cleanly.
 
-**Samples.** `scripts/fetch_goct_samples.py` range-fetches the front of one HF shard and parses the
+**Samples.** `scripts/goct/fetch_samples.py` range-fetches the front of one HF shard and parses the
 tar in memory, so the dataset itself is never downloaded. 10 mania-4K beatmaps (audio + full `.osu` +
 metadata) are in `data/goct_samples/`.
 
@@ -97,14 +97,14 @@ metadata) are in `data/goct_samples/`.
 
 1. **Package-name collision.** GOCT's top-level package is named `code`, which shadows the stdlib
    `code` module. `torch` imports `pdb`, `pdb` imports `code`, and the shadowing raises
-   `AttributeError` during `import torch`. Worked around in `src/vc4k/goct_bridge.py` by
+   `AttributeError` during `import torch`. Worked around in `src/vc4k/goct/bridge.py` by
    pre-importing the stdlib module and loading GOCT's package under the alias `goct_code`.
 2. **Hardcoded CUDA.** Both model definitions
    (`code/model/gorstconditionininput.py` and `...timing.py`) hardcode `'cuda:0'`.
-   `scripts/patch_goct_cpu.py` (idempotent; re-run after any re-clone) makes them read
+   `scripts/goct/patch_cpu.py` (idempotent; re-run after any re-clone) makes them read
    `VC4K_DEVICE`, default `cpu`.
-3. **Per-song preprocessing** (`src/vc4k/goct_data.py`) and a greedy generation driver
-   (`src/vc4k/goct_infer.py`), bypassing GOCT's full-corpus pipeline and its `text_replacer`
+3. **Per-song preprocessing** (`src/vc4k/goct/data.py`) and a greedy generation driver
+   (`src/vc4k/goct/infer.py`), bypassing GOCT's full-corpus pipeline and its `text_replacer`
    `OSUFOLDER` rewriting. A fourth shim was needed here: `np.AxisError` was removed in numpy 2.x,
    and GOCT catches it.
 
@@ -141,14 +141,14 @@ Mean `~0.87`, in line with the paper's 84.6% osu!mania micro-F1. A full song tak
 decoder positions** (`model_output[:,:,-50:]`), which is a plausible contributor to GOCT's known
 weakness on sparse charts. Worth keeping in mind when we write our training objective.
 
-**Stage 0 artefacts.** `src/vc4k/goct_bridge.py` (package-name and device bridge),
-`src/vc4k/goct_data.py` (per-song preprocessing), `src/vc4k/goct_infer.py` (greedy generation +
-F1), `src/vc4k/render.py` (token-to-`.osu` renderer), and `scripts/setup_goct_env.sh` /
-`fetch_goct_samples.py` / `patch_goct_cpu.py`.
+**Stage 0 artefacts.** `src/vc4k/goct/bridge.py` (package-name and device bridge),
+`src/vc4k/goct/data.py` (per-song preprocessing), `src/vc4k/goct/infer.py` (greedy generation +
+F1), `src/vc4k/goct/render.py` (token-to-`.osu` renderer), and `scripts/goct/setup_env.sh` /
+`fetch_samples.py` / `patch_cpu.py`.
 
 ## Renderer and timing-only charts
 
-**Rendering implemented** (`src/vc4k/render.py`, `--render-dir`). It decodes the generated
+**Rendering implemented** (`src/vc4k/goct/render.py`, `--render-dir`). It decodes the generated
 token stream to beats, converts beats to milliseconds with our own `TimingSchedule`, and
 writes a v14 mania `.osu` reusing every non-`[HitObjects]` section from the source file.
 Unlike GOCT's `gen_to_beatmap_all.ipynb` it works from the token structure (not console
@@ -159,7 +159,7 @@ holds present, columns balanced.
 
 **Timing-only charts supported.** GOCT's `osu_to_ddc` indexes `notes[-1]` and requires a
 `Creator` field, so it cannot parse a metadata-only `.osu`. Since the model never sees the
-notes, `goct_data.preprocess_sample` now detects an empty `[HitObjects]` and builds the
+notes, `goct.data.preprocess_sample` now detects an empty `[HitObjects]` and builds the
 intermediate JSON itself (reusing GOCT's timing helpers) with a beat-to-sample map derived
 from the audio duration. `--difficulty` overrides the conditioning value, which matters
 because GOCT's lookup falls back to `2.00` for unknown beatmap IDs.
@@ -175,7 +175,7 @@ GOCT's own parser hard-rejects anything that is not v14 (`osuparser.py:154`), an
 files also carry a UTF-8 BOM.
 
 **Fix.** Our parser tolerates the BOM and reports the true version. For preprocessing we
-transparently write a temporary v14 copy (`goct_data.goct_compatible_copy`), hand *that* to
+transparently write a temporary v14 copy (`goct.data.goct_compatible_copy`), hand *that* to
 GOCT, and delete it afterwards — the notes never reach the model, so the swap is
 behaviour-preserving. Rendering copies the source sections verbatim, so the output keeps the
 source's version; `--format-version` (14 or 128) forces one instead.
@@ -409,3 +409,18 @@ events (16 predicted for several examples whose references have 20+).
 
 **Next.** A server run at larger scale (the corpus and reader are ready), a KV cache for
 `generate` (it still recomputes the prefix each step), and per-subdivision F1 in the eval report.
+
+## Repository layout: Stage 0 separated, and a README
+
+**Stage 0 moved out of the main tree.** GOCT reproduction code now lives in the
+`src/vc4k/goct/` package (`bridge.py`, `data.py`, `infer.py`, `render.py`) and its scripts in
+`scripts/goct/` (`setup_env.sh`, `fetch_samples.py`, `patch_cpu.py`). Our model never imports
+from `vc4k.goct`. The old `render.py` was doing double duty, so it was split: the generic
+note → `.osu` writer (`Note`, `notes_to_hitobject_lines`, `replace_hitobjects`,
+`strip_online_ids`) is now `src/vc4k/osu_writer.py` and is shared by the tokenizer and the GOCT
+renderer; the GOCT token decoding (`decode_chart_token`, `tokens_to_notes`, `render_osu`) moved to
+`src/vc4k/goct/render.py`. Run the Stage 0 entry point as `python -m vc4k.goct.infer`. **82 tests
+pass**, and the new module paths were import-checked.
+
+**README.md added.** A short guide covering the environment, fetching the corpus (with the
+`HF_ENDPOINT` mirror), the Stage 0 baseline, training, and inference.

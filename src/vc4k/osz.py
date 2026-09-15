@@ -12,7 +12,7 @@ silent chart. We therefore check the actual container and transcode to a real MP
 with `ffmpeg` when needed, rewriting the chart's `AudioFilename` to match.
 
 The chart written here has already had its online IDs removed by
-`render.render_osu`, so importing a generated chart cannot be confused with — or
+`goct.render.render_osu`, so importing a generated chart cannot be confused with — or
 overwrite — the original beatmap it was derived from.
 """
 from __future__ import annotations

@@ -1,4 +1,4 @@
-from vc4k.goct_data import goct_compatible_copy
+from vc4k.goct.data import goct_compatible_copy
 from vc4k.osu import parse, set_format_version
 
 V128 = (

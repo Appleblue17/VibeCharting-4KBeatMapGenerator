@@ -13,7 +13,7 @@ The output mirrors the layout GOCT expects:
         meta.json                       <- difficulty / metadata for conditioning
 
 Usage:
-    python3 scripts/fetch_goct_samples.py --count 10
+    python3 scripts/goct/fetch_samples.py --count 10
 """
 from __future__ import annotations
 

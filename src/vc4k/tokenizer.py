@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .osu import Beatmap, load, set_format_version
-from .render import Note, notes_to_hitobject_lines, replace_hitobjects, strip_online_ids
+from .osu_writer import Note, notes_to_hitobject_lines, replace_hitobjects, strip_online_ids
 from .timing import TimingSchedule
 
 R = 48  # grid positions per beat
