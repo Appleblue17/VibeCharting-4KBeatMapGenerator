@@ -12,9 +12,12 @@
 - `scripts/train_stage1.py`: `--conv-stride`, positional-table flags, `--max-enc-tokens` length guard, `--limit`, per-step JSONL logging (`--log-every`), periodic checkpoints (`--save-every`), validation cadence (`--val-every`, `--val-loss-examples`) and `--resume`.
 - `VC4KModel.generate(..., max_bars=...)`: stop after a song's bar count instead of running past it when EOS is not predicted.
 - `ConvStem`: configurable ConvNeXt-style stack of `Conv -> GroupNorm -> GELU` blocks via `--stem-strides` (e.g. `1,2,2,2`, `4,2,2`); the legacy two-conv stem is retained for old checkpoints.
+- `src/vc4k/attention.py`: genuinely sparse banded self-attention. It scores only the keys the mask allows (encoder: local window + per-bar summaries; decoder: causal window + preceding BARs), so training is `O(T*(band+bars))` instead of the dense `O(T^2)`. `BandedSelfAttention` keeps `nn.MultiheadAttention` parameter names; `BandedEncoderLayer`/`BandedDecoderLayer` and their stacks keep the `enc.layers.N`/`dec.layers.N` state-dict keys; `--attention dense` keeps the old masks as a reference.
+- `scripts/train_stage1.py`: `--attention {banded,dense}` and `--dropout` flags; the bar-position table is now `--max-bars` (default 1024) and is inferred from the checkpoint on `--eval-only` / `generate`.
 
 ### Changed
 
+- Encoder/decoder self-attention now runs through the custom banded layers by default; existing checkpoints load unchanged because the parameter names and state-dict keys are preserved.
 - Organized the Stage 0 reproduction: GOCT code, scripts, tests and its own environment now live in a root-level `goct/` folder, fully separate from `src/vc4k` and `scripts/`; `src/vc4k/render.py` was split into `src/vc4k/osu_writer.py` (ours) and `goct/render.py` (GOCT token decoding).
 - Added the project's own environment: `scripts/setup_env.sh` builds `.venv` (numpy/scipy/soundfile/librosa/pytest + CPU torch). GOCT keeps its separate `.venv-goct` via `goct/setup_env.sh`.
 - Whole-song processing is now the default in `train_stage1.py` and `generate.py`; `--crop` opts into fixed-size bar windows.
@@ -64,6 +67,7 @@
 
 ### Fixed
 
+- The encoder's `bar_pos` table was fixed at 256 bars, so songs longer than 256 bars crashed in `encode` even when the attention mask would have fit; it is now `max_bars` (default 1024; corpus max 473).
 - `dataset.crop_mel` returned a short or empty crop for bars past the end of the audio, crashing the conv stem (`padded input size 4, kernel size 5`); crops are now padded/truncated to the exact `slot1 - slot0` length.
 - `examples_for_chart` skipped nothing for degenerate timing, producing sub-beat crops; it now skips any crop spanning less than one beat.
 - `--difficulty` was silently ignored whenever a cached `.osu.json` existed, because it was only applied while building the cache. It is now applied on every run and kept out of the cache.

@@ -506,3 +506,43 @@ banded-attention work needed to make training genuinely `O(T*B)`.
 **Server note.** No training server is registered in `~/.ssh` yet. Still open for the server run:
 GPU/CUDA torch, a larger corpus, server-side mel cache, augmentation/loss weighting, and batching.
 
+## Banded attention: real sparse compute (O(T^2) -> O(T*(band+bars)))
+
+**Problem.** The mask functions returned a dense `T x T` tensor and handed it to
+`nn.TransformerEncoder` / `nn.TransformerDecoder`. PyTorch still scored every pair and applied
+the mask afterwards, so whole-song training stayed `O(T^2)` in both compute and mask memory (the
+encoder mask reached ~0.52 GB at the stride-8 corpus max). Only the inference KV cache exploited the
+band.
+
+**Design.** `src/vc4k/attention.py` scores only the keys the mask allows: encoder audio queries
+attend to a symmetric window plus every summary; summary queries attend to everything; decoder
+queries attend to their causal window plus all preceding `BAR` rows (a BAR inside the window is
+counted once). `BandedSelfAttention` subclasses `nn.MultiheadAttention`, so parameter names are
+unchanged, and it delegates to the standard implementation when handed a tensor mask, which keeps a
+`--attention dense` reference path. `BandedEncoderLayer` / `BandedDecoderLayer` and
+`EncoderStack` / `DecoderStack` reproduce torch's pre-norm layer math and the `enc.layers.N` /
+`dec.layers.N` state-dict keys, so `val_pass.pt` loads strictly and both paths share weights.
+
+**Memory detail.** The first version materialised `(batch, heads, length, window, dim)` window
+tensors via `einsum`, which autograd saved, pushing the encoder to 5.6 GB for 8,000 tokens. Local
+windows are now accumulated offset by offset through cheap strided views; adds are not retained for
+backward, so the encoder dropped to 1.82 GB. `flex_attention` was rejected: it needs
+`torch.compile`/dynamo and, without a fused kernel, materialises full scores on this CPU-only stack.
+
+**Consistency check.** Dense and banded outputs agree to ~1e-6 (`tests/test_attention.py`). The
+stored `val_pass.pt`, trained under the dense masks, evaluates byte-identically under both paths:
+micro-F1 0.1750 (1500 / 3107). A 150-step dense-vs-banded rerun at the same seed and dropout 0
+matches step for step (<=5e-4 max, 3e-5 mean absolute loss), and the first steps agree to six
+decimals. 102 tests pass.
+
+**Benchmark (CPU, d=160, 4 heads, 3+3 layers).** Encoder, 8,000 audio tokens + 333 summaries:
+banded 2.8 s / 1.82 GB vs dense 2.3 s / 1.57 GB. Decoder, 4,335 rows, band 16: banded 0.2 s /
+0.61 GB vs dense 0.7 s / 0.64 GB. Dense already uses a fused SDPA kernel on CPU, so the encoder time
+win is modest at this length; the structural win is that compute and memory are now
+`O(T*(band+bars))` and the dense mask is gone.
+
+**Long-song cap found.** `bar_pos` was an `nn.Embedding(256, d_model)`, so a song over 256 bars
+crashed in `encode` (the corpus max is 473). It is now `max_bars` (default 1024) and is read
+from the checkpoint on `--eval-only` / `generate`, so old checkpoints still load.
+`--max-enc-tokens` can now be relaxed.
+

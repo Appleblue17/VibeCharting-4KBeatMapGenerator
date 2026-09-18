@@ -73,6 +73,8 @@ def main() -> int:
     parser.add_argument("--max-windows", type=int, default=None,
                         help="stop after N windows (only with --crop; smoke test)")
     parser.add_argument("--osz-dir", default=None, help="also package an importable .osz here")
+    parser.add_argument("--attention", default=None, choices=("banded", "dense"),
+                        help="override the checkpoint's attention mode")
     args = parser.parse_args()
 
     checkpoint = torch.load(args.ckpt, map_location="cpu")
@@ -85,6 +87,9 @@ def main() -> int:
         dec_layers=config.get("layers", 2),
         conv_stride=config.get("conv_stride", 4),
         stem_strides=parse_stem_strides(config.get("stem_strides")),
+        dropout=0.0,
+        attention=args.attention or config.get("attention", "banded"),
+        max_bars=state["bar_pos.weight"].shape[0],
         max_audio_tokens=state["enc_pos.weight"].shape[0],
         max_tokens=state["dec_pos.weight"].shape[0],
     )

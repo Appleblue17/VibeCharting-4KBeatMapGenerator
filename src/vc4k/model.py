@@ -4,9 +4,10 @@ Stage 1 shape (ARCHITECTURE.md section 6): a multi-rate conv stem over the beat-
 small transformer encoder, and a causal transformer decoder with two output heads — a discrete
 BAR/POS/EOS head and four per-key state heads.
 
-Full attention is used inside a training crop; the banded local + per-bar-summary mask for
-whole-song inference is a mask swap, not a different model. Greedy decode here recomputes the
-prefix each step (no KV cache) — fine for the smoke test; a cache lands with the training loop.
+Self-attention is **banded and sparse** by default (see attention.py): only the keys the mask
+allows are scored, so whole-song training costs O(T * (band + bars)) instead of O(T^2). The same
+module falls back to the dense tensor masks when --attention dense is selected, which keeps a
+reference path for equivalence tests. Greedy decode uses the incremental KV cache.
 """
 from __future__ import annotations
 
@@ -14,31 +15,21 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .attention import (
+    BandSpec,
+    BandedDecoderLayer,
+    BandedEncoderLayer,
+    DecoderStack,
+    EncoderStack,
+    _attend,
+    _project,
+    _with_heads,
+)
 from .tokenizer import COLUMNS, HEAD_BAR, HEAD_EOS, HEAD_POS_BASE, R
 
 STATE_CLASSES = 5
 MAX_METER = 16
 MAX_POS = R * MAX_METER
-
-
-def _project(attention: nn.MultiheadAttention, x: torch.Tensor, part: str) -> torch.Tensor:
-    """Read one of MultiheadAttention's packed query/key/value projections."""
-    edge = attention.embed_dim
-    start, end = {"q": (0, edge), "k": (edge, 2 * edge), "v": (2 * edge, 3 * edge)}[part]
-    bias = None if attention.in_proj_bias is None else attention.in_proj_bias[start:end]
-    return F.linear(x, attention.in_proj_weight[start:end], bias)
-
-
-def _with_heads(attention: nn.MultiheadAttention, x: torch.Tensor) -> torch.Tensor:
-    batch, length, embed = x.shape
-    return x.view(batch, length, attention.num_heads, embed // attention.num_heads).transpose(1, 2)
-
-
-def _attend(attention, query, key, value):
-    """Multi-head attention with already-projected, head-split query/key/value tensors."""
-    out = F.scaled_dot_product_attention(query, key, value)
-    merged = out.transpose(1, 2).reshape(out.shape[0], out.shape[2], out.shape[1] * out.shape[3])
-    return F.linear(merged, attention.out_proj.weight, attention.out_proj.bias)
 
 
 class _DecoderKVCache:
@@ -200,33 +191,32 @@ class VC4KModel(nn.Module):
         conv_stride: int = 4,
         stem_strides: tuple[int, ...] | None = None,
         dropout: float = 0.1,
+        attention: str = "banded",
         max_pos: int = MAX_POS,
+        max_bars: int = 1024,
         max_audio_tokens: int = 16384,
         max_tokens: int = 16384,
     ):
         super().__init__()
+        if attention not in ("banded", "dense"):
+            raise ValueError("attention must be 'banded' or 'dense'")
+        self.attention = attention
         self.max_pos = max_pos
         head_vocab = HEAD_POS_BASE + max_pos
         self.head_vocab = head_vocab
         self.stem = ConvStem(n_mels, d_model, conv_stride, strides=stem_strides)
         self.conv_stride = self.stem.total_stride
         self.enc_pos = nn.Embedding(max_audio_tokens, d_model)
-        self.bar_pos = nn.Embedding(256, d_model)
-        self.enc = nn.TransformerEncoder(
-            nn.TransformerEncoderLayer(
-                d_model, nhead, d_model * 4, dropout, batch_first=True, norm_first=True
-            ),
-            enc_layers,
+        self.bar_pos = nn.Embedding(max_bars, d_model)
+        self.enc = EncoderStack(
+            [BandedEncoderLayer(d_model, nhead, d_model * 4, dropout) for _ in range(enc_layers)]
         )
         self.head_emb = nn.Embedding(head_vocab, d_model)
         self.state_emb = nn.Embedding(STATE_CLASSES, d_model)
         self.dec_pos = nn.Embedding(max_tokens, d_model)
         self.diff = nn.Linear(1, d_model)
-        self.dec = nn.TransformerDecoder(
-            nn.TransformerDecoderLayer(
-                d_model, nhead, d_model * 4, dropout, batch_first=True, norm_first=True
-            ),
-            dec_layers,
+        self.dec = DecoderStack(
+            [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout) for _ in range(dec_layers)]
         )
         self.head_out = nn.Linear(d_model, head_vocab)
         self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
@@ -264,10 +254,19 @@ class VC4KModel(nn.Module):
                 summaries = torch.stack(summaries, dim=1)
                 summaries = summaries + self.bar_pos(torch.arange(n_bars, device=x.device))
                 x = torch.cat([audio, summaries], dim=1)
-                mask = encoder_mask_with_summaries(total, n_bars, enc_band, x.device)
+                if self.attention == "banded":
+                    mask = BandSpec(kind="encoder", band=enc_band, audio_len=total, n_bars=n_bars)
+                else:
+                    mask = encoder_mask_with_summaries(total, n_bars, enc_band, x.device)
                 return self.enc(x, mask=mask)
 
-        mask = banded_encoder_mask(frames, enc_band, x.device) if enc_band else None
+        if enc_band:
+            if self.attention == "banded":
+                mask = BandSpec(kind="encoder", band=enc_band, audio_len=frames, n_bars=0)
+            else:
+                mask = banded_encoder_mask(frames, enc_band, x.device)
+        else:
+            mask = None
         return self.enc(x, mask=mask)
 
     def forward(
@@ -291,6 +290,8 @@ class VC4KModel(nn.Module):
         x = x + self.diff(difficulty).unsqueeze(1)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
+        elif self.attention == "banded":
+            causal = BandSpec(kind="decoder", band=band, is_bar=head_in == HEAD_BAR)
         else:
             causal = banded_causal_mask(head_in, band)
         x = self.dec(x, memory, tgt_mask=causal)

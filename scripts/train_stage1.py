@@ -135,8 +135,14 @@ def main() -> int:
     parser.add_argument("--stem-strides", default="1,2,2,2",
                         help="comma-separated ConvNeXt-style stem strides (e.g. 1,2,2,2 or 4,2,2); "
                              "empty string keeps the legacy single-stride stem")
+    parser.add_argument("--attention", default="banded", choices=("banded", "dense"),
+                        help="banded scores only the allowed keys (default); dense uses the full "
+                             "T x T mask as a reference path")
+    parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--max-audio-tokens", type=int, default=16384)
     parser.add_argument("--max-tokens", type=int, default=16384)
+    parser.add_argument("--max-bars", type=int, default=1024,
+                        help="bar-position table size (longest chart in the corpus is 473 bars)")
     parser.add_argument("--max-enc-tokens", type=int, default=4096,
                         help="skip whole songs whose encoder length exceeds this (memory guard)")
     parser.add_argument("--limit", type=int, default=None, help="use only the first N charts")
@@ -220,6 +226,9 @@ def main() -> int:
             dec_layers=config.get("layers", args.layers),
             conv_stride=config.get("conv_stride", args.conv_stride),
             stem_strides=parse_stem_strides(config.get("stem_strides")),
+            dropout=args.dropout,
+            attention=args.attention,
+            max_bars=state["bar_pos.weight"].shape[0],
             max_audio_tokens=state["enc_pos.weight"].shape[0],
             max_tokens=state["dec_pos.weight"].shape[0],
         )
@@ -232,6 +241,7 @@ def main() -> int:
         model = build_model(
             d_model=args.d_model, nhead=4, enc_layers=args.layers, dec_layers=args.layers,
             conv_stride=args.conv_stride, stem_strides=stem_strides,
+            dropout=args.dropout, attention=args.attention, max_bars=args.max_bars,
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
         )
         print("parameters", sum(p.numel() for p in model.parameters()))

@@ -102,7 +102,9 @@ def build_model(
     conv_stride: int = 4,
     stem_strides: tuple[int, ...] | None = None,
     dropout: float = 0.1,
+    attention: str = "banded",
     n_mels: int = 80,
+    max_bars: int = 1024,
     max_audio_tokens: int = 16384,
     max_tokens: int = 16384,
 ) -> VC4KModel:
@@ -115,6 +117,8 @@ def build_model(
         conv_stride=conv_stride,
         stem_strides=stem_strides,
         dropout=dropout,
+        attention=attention,
+        max_bars=max_bars,
         max_audio_tokens=max_audio_tokens,
         max_tokens=max_tokens,
     )

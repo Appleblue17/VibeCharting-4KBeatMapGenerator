@@ -139,17 +139,21 @@ window and no decoder pre-fill**. The whole song is encoded once and the whole c
 - The **ITGPT-style hierarchical encoder is still deferred**: local + global attention already keeps
   cost near-linear, and a full pyramid only pays off beyond our target lengths.
 
-**Status (implemented).** Whole-song training (the default; `--crop` for windows) and the rolling KV cache are in
-`model.py`; per-bar summaries are meter-aware. Still missing for long songs: a block-sparse banded
-mask (the current one is dense `T x T`) and batched/padded examples. See `SERVER-READINESS.md`.
+**Status (implemented).** Whole-song training (the default; `--crop` for windows), the rolling KV
+cache and genuinely sparse banded self-attention live in `model.py`/`attention.py`; per-bar
+summaries are meter-aware. `attention.py` scores only the allowed keys (audio window + summaries;
+decoder window + preceding BARs), so training is `O(T*(band+bars))` instead of `O(T^2)`;
+`--attention dense` keeps the old `T x T` reference masks. Still missing: batched/padded examples.
+See `SERVER-READINESS.md` section J.
 
 **Output heads:** discrete `BAR/POS` head + 4 per-key state heads. Keep the placement step
 swappable for a one-shot bipartite variant (§7.5).
 
 ## 7. Training
 
-- **Sequences:** one whole song per training sequence (no windowing); materialise the banded
-  attention mask; iterate with batch 1 + gradient accumulation, or bucket songs by length.
+- **Sequences:** one whole song per training sequence (no windowing); banded attention scores only
+  the allowed keys (`attention.py`); iterate with batch 1 + gradient accumulation, or bucket songs
+  by length.
 - **Loss masking:** per-head cross-entropy over **every** target row (padding excepted). Do not copy
   GOCT's `model_output[:,:,-50:]` restriction, which likely explains its weak sparse-chart results.
 - **Objective:** cross-entropy per head; label smoothing (GOCT used 0.02).

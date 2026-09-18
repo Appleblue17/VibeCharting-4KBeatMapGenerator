@@ -77,23 +77,45 @@
 
 - [x] Overfit-one-song (crop and whole-song variants).
 - [x] Tokenizer round-trip on tempo / meter / triplet charts.
-- [x] Banded mask equals full attention (`test_banded_attention_matches_full_attention_output`,
-      max abs diff ~1e-6).
+- [x] Banded attention equals the dense mask / full attention (`tests/test_attention.py`,
+      `test_banded_attention_matches_full_attention_output`; max abs diff ~1e-6).
+- [x] A checkpoint trained with the dense masks evaluates **byte-identically** under banded
+      attention (micro-F1 0.1750, 1500 predicted / 3107 reference).
 - [x] KV-cache greedy decode equals uncached greedy decode (banded and full attention).
-- [x] Full test suite green (98 tests).
+- [x] Full test suite green (102 tests).
 
-## J. Banded attention implementation (open)
+## J. Banded attention (implemented)
 
-The band is currently a **dense `T x T` mask**, so training compute and memory still scale `O(T^2)`;
-only the inference KV cache exploits the sparsity. Estimated work to fix it:
+Self-attention is now genuinely sparse. `src/vc4k/attention.py` scores only the keys the mask
+allows instead of building the full `T x T` matrix and masking it:
 
-- `torch.nn.attention.flex_attention` + `BlockMask`: encoder mask_mod `abs(q-k)<=B or q is a
-  summary or k is a summary`, decoder mask_mod `k<=q and (q-k<B or is_bar[k])`. Needs a custom
-  attention/decoder layer (we already project Q/K/V by hand for the cache), a dense fallback for
-  CPU/old torch, and a flex-aware KV path. ~150-250 lines + tests, ~1-2 focused days; main risks are
-  CPU support and keeping the KV cache equivalent.
-- Manual local attention (gather the band's K/V windows, `scaled_dot_product_attention`): similar
-  effort, more code, no prototype dependency.
+- encoder audio query -> a symmetric window of audio keys plus every per-bar summary;
+- encoder summary query -> every key;
+- decoder query -> its causal window plus every preceding `BAR` row (a BAR inside the window is
+  scored once, in the window).
 
-Payoff: the encoder mask drops from ~2 GB to a few KB `BlockMask` and compute from `O(T^2)` to
-`O(T*B)`, so `--max-enc-tokens` can be relaxed or removed.
+`BandedSelfAttention` subclasses `nn.MultiheadAttention` (same parameter names) and delegates
+to the standard path for a tensor mask, so `--attention dense` is a reference.
+`BandedEncoderLayer` / `BandedDecoderLayer` and their stacks keep the `enc.layers.N` /
+`dec.layers.N` state-dict keys, so `val_pass.pt` still loads. Local windows are accumulated
+offset by offset, so no `(batch, heads, length, window, dim)` activation is saved for backward.
+
+**Why not `flex_attention`.** `torch.nn.attention.flex_attention` needs `torch.compile`/dynamo
+and, without a fused kernel, materialises the full score matrix; it fails on this CPU-only dev
+stack, and the decoder's data-dependent `BAR` mask is awkward for a `BlockMask`. The manual
+path works on CPU and GPU with no prototype dependency.
+
+**Measured (CPU, d=160, 4 heads, 3+3 layers).** Encoder at 8,000 audio tokens + 333 summaries:
+banded 2.8 s / 1.82 GB vs dense 2.3 s / 1.57 GB. Decoder at 4,335 rows, band 16: banded 0.2 s /
+0.61 GB vs dense 0.7 s / 0.64 GB. The encoder is not yet faster here because the dense path already
+uses a fused SDPA kernel on CPU and the offset loop has Python overhead; the win is asymptotic -
+compute and memory are `O(T*(band+bars))` rather than `O(T^2)`, and the ~0.52 GB dense mask at
+the corpus max is never materialised. On GPU the ~10x fewer attention FLOPs should show up more.
+
+**Consistency.** Re-evaluating `val_pass.pt` under dense and banded gives byte-identical output
+(micro-F1 0.1750). A 150-step dense-vs-banded rerun (same seed, dropout 0) matches step for step to
+<=5e-4 max / 3e-5 mean absolute loss.
+
+**New cap found and fixed.** The encoder's `bar_pos` table was fixed at 256 bars, so a song with
+more than 256 bars crashed before the dense mask did. It is now `max_bars` (default 1024; corpus
+max is 473) and inferred from the checkpoint on `--eval-only` / `generate`.
