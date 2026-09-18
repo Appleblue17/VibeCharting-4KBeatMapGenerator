@@ -136,7 +136,7 @@ window and no decoder pre-fill**. The whole song is encoded once and the whole c
 - The **ITGPT-style hierarchical encoder is still deferred**: local + global attention already keeps
   cost near-linear, and a full pyramid only pays off beyond our target lengths.
 
-**Status (implemented).** Whole-song training (`--whole-song`) and the rolling KV cache are in
+**Status (implemented).** Whole-song training (the default; `--crop` for windows) and the rolling KV cache are in
 `model.py`; per-bar summaries are meter-aware. Still missing for long songs: a block-sparse banded
 mask (the current one is dense `T x T`) and batched/padded examples. See `SERVER-READINESS.md`.
 
@@ -168,7 +168,7 @@ swappable for a one-shot bipartite variant (§7.5).
 - Post-processing: head/tail hold pairing with the repair rules of §7.4; validity and density checks.
 - Output: an `.osu` mania file.
 
-**Status (implemented).** `generate(use_cache=True)` and `scripts/generate.py --whole-song` do a
+**Status (implemented).** `generate(use_cache=True)` (the default) and `scripts/generate.py` do a
 single pass over the whole chart with the incremental cache; `generate.py` still defaults to
 windowed decoding because whole-song CPU decoding is slow.
 
@@ -223,6 +223,5 @@ windowed decoding because whole-song CPU decoding is slow.
 |---|---|
 | `src/vc4k/` | our code: parser, timing, tokenizer, audio, dataset, model, train, evaluate, corpus |
 | `src/vc4k/osu_writer.py` | shared note → `.osu` helpers (ours, used by the tokenizer too) |
-| `src/vc4k/goct/` | **Stage 0 only**: `bridge`, `data`, `infer`, `render` (GOCT pretrained-model reproduction) |
-| `scripts/` | our entry points: `fetch_corpus.py`, `train_stage1.py`, `analyze_corpus_stats.py` |
-| `scripts/goct/` | **Stage 0 only**: `setup_env.sh`, `fetch_samples.py`, `patch_cpu.py` |
+| `scripts/` | our entry points: `setup_env.sh`, `fetch_corpus.py`, `train_stage1.py`, `generate.py`, `analyze_corpus_stats.py` |
+| `goct/` | **Stage 0 only, root-level**: `bridge`, `data`, `infer`, `render`, `setup_env.sh`, `fetch_samples.py`, `patch_cpu.py`, `tests/` |

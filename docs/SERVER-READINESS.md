@@ -15,7 +15,7 @@
 
 - [x] Raise the positional tables: `max_audio_tokens` and `max_tokens` now default to 16384 (were
       4096 / 8192). Old checkpoints still load because the caps are read back from the weights.
-- [x] Whole-song example builder (`dataset.whole_song_example`); `--whole-song` on the trainer.
+- [x] Whole-song example builder (`dataset.whole_song_example`); whole-song is the default, `--crop` for windows.
 - [x] Meter-aware bar-summary pooling (`Example.bar_slots`, `VC4KModel.encode(bar_slots=...)`).
 - [ ] Batching: batch 1 + gradient accumulation or length bucketing; variable-length padding with
       a per-example mask. Training is still batch 1 with no padding.
@@ -44,7 +44,7 @@
 - [x] KV cache (rolling band + persistent bar summaries) for a single pass.
 - [x] Mask `POS` by the current bar meter at every step.
 - [x] Hold head/tail repair rules.
-- [x] Whole-song generation (no window loop); `scripts/generate.py --whole-song`.
+- [x] Whole-song generation (no window loop) by default; `--crop` for windows.
 - [x] `.osz` packaging with audio transcode.
 
 ## F. Evaluation

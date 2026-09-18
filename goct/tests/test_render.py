@@ -1,4 +1,4 @@
-from vc4k.goct.render import (
+from goct.render import (
     BAR_TOKEN,
     CHART_TOKEN_BASE,
     COMBINATIONS,
@@ -98,7 +98,7 @@ def test_replace_hitobjects_preserves_other_sections():
 
 
 def test_render_osu_roundtrip(tmp_path):
-    from vc4k.goct.render import render_osu
+    from goct.render import render_osu
 
     source = tmp_path / "src.osu"
     source.write_text(OSU, encoding="utf-8")
@@ -116,7 +116,7 @@ def test_render_osu_roundtrip(tmp_path):
 
 
 def test_render_osu_forces_format_version(tmp_path):
-    from vc4k.goct.render import render_osu
+    from goct.render import render_osu
 
     source = tmp_path / "src.osu"
     source.write_text(OSU, encoding="utf-8")

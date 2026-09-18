@@ -4,7 +4,9 @@
 > song. Stage 0 is a reproduction of the closest prior work, not our own model —
 > see `DEVELOPMENT-LOG.md` for the results and the compatibility notes.
 
-The entry point is `src/vc4k/goct/infer.py`, run as a module from the project root.
+The entry point is `goct/infer.py`, run as a module from the project root with `PYTHONPATH=src`
+(so `goct` is on the path and it can import the shared `vc4k` parser). Stage 0 is fully separate
+from our code and from our environment (`scripts/setup_env.sh` -> `.venv`).
 
 ---
 
@@ -12,10 +14,9 @@ The entry point is `src/vc4k/goct/infer.py`, run as a module from the project ro
 
 ### 1.1 Environment
 
-GOCT runs in its own virtualenv so its pins do not constrain our project's later
-environment:
+GOCT runs in its own virtualenv (independent of the project environment, `.venv`):
 
-    bash scripts/goct/setup_env.sh
+    bash goct/setup_env.sh
     source .venv-goct/bin/activate
 
 This creates `.venv-goct` with Python, CPU-only PyTorch, and the audio stack. It
@@ -77,7 +78,7 @@ explicitly.
 
 To grab a few ready-made samples from the HuggingFace dataset instead:
 
-    python3 scripts/goct/fetch_samples.py --count 10
+    python3 goct/fetch_samples.py --count 10
 
 which writes `data/goct_samples/<setid>_<beatmapid>/` with the `.osu`, the audio,
 and a `meta.json`.
@@ -88,7 +89,7 @@ and a `meta.json`.
 
 Always run from the repository root, with `PYTHONPATH=src`:
 
-    PYTHONPATH=src .venv-goct/bin/python -m vc4k.goct.infer \
+    PYTHONPATH=src .venv-goct/bin/python -m goct.infer \
         --osu "data/goct_samples/255431_610383/610383.osu" \
         --dump-dir data/goct_out
 
@@ -132,7 +133,7 @@ For an input at `data/goct_samples/<setid>_<bid>/<bid>.osu`:
 | Rendered chart | `--render-dir/<folder>.osu` | a playable `.osu` built from the generated tokens |
 | Importable archive | `--osz-dir/<folder>.osz` | zip of the rendered chart + its audio, ready to import |
 
-Rendering (`src/vc4k/goct/render.py`) copies every non-`[HitObjects]` section (General,
+Rendering (`goct/render.py`) copies every non-`[HitObjects]` section (General,
 Metadata, Difficulty, Events, TimingPoints) from the source `.osu` and writes new hit
 objects from the generated tokens. Unlike GOCT's `gen_to_beatmap_all.ipynb`, it works
 from the token structure directly rather than parsing console logs, and it decodes
@@ -183,7 +184,7 @@ model also emits nothing its `F1` contributes `0/0`, which is reported as 0.
   at `1.0` versus 1810 at `7.0`). An earlier build only applied it while building the cache,
   so it looked like the flag did nothing; if your cache was written by that build it may hold
   a stale override — delete the `.osu.json` to recover the chart's own difficulty.
-- **Re-cloning GOCT needs the device patch re-applied:** `python3 scripts/goct/patch_cpu.py`.
+- **Re-cloning GOCT needs the device patch re-applied:** `python3 goct/patch_cpu.py`.
 - **No system packages are installed** by any of these steps; everything lives in
   `.venv-goct` and `data/` (both git-ignored).
 ---
@@ -194,7 +195,7 @@ osu! does not import a bare `.osu`; it imports **`.osz`**, which is just a zip
 containing the chart plus its audio (and optionally a background and hitsounds).
 `--osz-dir` writes one:
 
-    PYTHONPATH=src .venv-goct/bin/python -m vc4k.goct.infer \
+    PYTHONPATH=src .venv-goct/bin/python -m goct.infer \
         --osu data/goct_samples/empty_test/chart.osu --difficulty 3.2 \
         --osz-dir data/goct_osz
 

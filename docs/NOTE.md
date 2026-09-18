@@ -19,19 +19,20 @@
   round-trip exactly (grid-cell exact); Longinus has 757 duplicate notes + 8 same-cell conflicts,
   flagged by `count_collisions` for the corpus filter.
 - **Primary corpus chosen:** `project-riz/osu-beatmaps` on HF (streamable WebDataset; full `.osu`
-  content + difficulty and popularity labels). Sample fetch helper: `scripts/goct/fetch_samples.py`.
-- **Layout.** Stage 0 GOCT code lives in `src/vc4k/goct/` (`bridge`, `data`, `infer`, `render`) and its
-  scripts in `scripts/goct/`; our code and the shared `src/vc4k/osu_writer.py` stay at the top level.
+  content + difficulty and popularity labels). Sample fetch helper: `goct/fetch_samples.py`.
+- **Layout.** Stage 0 lives entirely in the root-level `goct/` folder (code, scripts, env, tests);
+  our code is `src/vc4k/` and `scripts/`, with the shared `src/vc4k/osu_writer.py`. Our environment
+  is `.venv` (`scripts/setup_env.sh`), separate from GOCT's `.venv-goct` (`goct/setup_env.sh`).
   `README.md` is the concise setup / training / inference guide.
 - **Stage 1 real-corpus pass (first).** 205 usable 4K charts fetched live via the HF mirror; 3000 CPU
   steps on 8421 train / 2257 validation two-bar examples give **val loss 13.99 → 1.78** and
   greedy-decode **mean micro-F1 0.2268** — the first non-zero chart F1 from real data, but far from
   the Stage 0 GOCT baseline (~0.87 on its own onset counter, a looser metric). See
   `DEVELOPMENT-LOG.md`.
-- **Whole-song + KV cache landed.** `dataset.whole_song_example` + `--whole-song` train one sequence
-  per song; meter-aware pooling via `Example.bar_slots`; positional caps raised to 16384 (old
-  checkpoints still load). Inference has an incremental KV cache (`_DecoderKVCache`) and a
-  single-pass `generate.py --whole-song`. Evaluation aggregates per-subdivision micro-F1
+- **Whole-song + KV cache landed.** Whole-song is now the **default** (`--crop` opts into bar
+  windows) via `dataset.whole_song_example`; meter-aware pooling via `Example.bar_slots`; positional
+  caps raised to 16384 (old checkpoints still load). Inference has an incremental KV cache and a
+  single-pass path. Evaluation aggregates per-subdivision micro-F1
   (`merge_reports`). Stage 2 tempo/meter/triplet round-trips pass. `docs/SERVER-READINESS.md`
   records what remains before the server run.
 

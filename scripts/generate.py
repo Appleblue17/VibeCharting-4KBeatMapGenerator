@@ -8,7 +8,7 @@ playable .osu (optionally an importable .osz). Replace the windowing with a roll
 that lands.
 
 Usage:
-    PYTHONPATH=src .venv-goct/bin/python scripts/generate.py --osu SONG.osu --out out.osu
+    PYTHONPATH=src .venv/bin/python scripts/generate.py --osu SONG.osu --out out.osu
 """
 from __future__ import annotations
 
@@ -55,15 +55,16 @@ def main() -> int:
     parser.add_argument("--osu", required=True, help="source chart (timing is taken from it)")
     parser.add_argument("--out", required=True, help="rendered .osu to write")
     parser.add_argument("--ckpt", default="data/vc4k/out/stage1_real.pt")
-    parser.add_argument("--n-bars", type=int, default=2, help="window size in bars")
+    parser.add_argument("--n-bars", type=int, default=2,
+                        help="window size in bars when --crop is used")
     parser.add_argument("--difficulty", type=float, default=None,
                         help="override the difficulty conditioning value")
     parser.add_argument("--format-version", type=int, default=None,
                         help="force 14 (stable) or 128 (lazer)")
-    parser.add_argument("--whole-song", action="store_true",
-                        help="single autoregressive pass with the KV cache (slow on CPU)")
+    parser.add_argument("--crop", action="store_true",
+                        help="decode non-overlapping --n-bars windows (default: one whole-song pass)")
     parser.add_argument("--max-windows", type=int, default=None,
-                        help="stop after N windows (smoke test)")
+                        help="stop after N windows (only with --crop; smoke test)")
     parser.add_argument("--osz-dir", default=None, help="also package an importable .osz here")
     args = parser.parse_args()
 
@@ -109,7 +110,7 @@ def main() -> int:
                 seen.add(key)
                 notes.append(note)
 
-    if args.whole_song:
+    if not args.crop:
         bar_slots = [R * schedule.meter_of_bar(bar) for bar in range(first, last_bar + 1)]
         crop = crop_mel(mel, schedule, first, last_bar - first + 1)
         heads, states = model.generate(

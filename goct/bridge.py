@@ -9,7 +9,7 @@ Two workarounds live here, both forced by running GOCT under a modern Python:
    `goct_code` instead.
 
 2. **Hardcoded CUDA.** The model hardcodes `'cuda:0'`. Run
-   `scripts/goct/patch_cpu.py` once (after any re-clone) to make the device
+   `goct/patch_cpu.py` once (after any re-clone) to make the device
    read from `VC4K_DEVICE` (default `cpu`).
 
 Set `VC4K_GOCT_ROOT` to override the location of the GOCT checkout.
@@ -21,7 +21,7 @@ import os
 import sys
 from pathlib import Path
 
-_DEFAULT_ROOT = Path(__file__).resolve().parents[3] / "external" / "goct_ismir2023"
+_DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "external" / "goct_ismir2023"
 GOCT_ROOT = Path(os.environ.get("VC4K_GOCT_ROOT", _DEFAULT_ROOT))
 
 

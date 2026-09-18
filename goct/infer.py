@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ..osz import package_osz
+from vc4k.osz import package_osz
 from .bridge import ensure_package, load_model_class
 from .data import preprocess_sample
 from .render import render_osu

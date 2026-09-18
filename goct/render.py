@@ -18,15 +18,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..osu import load, set_format_version
-from ..osu_writer import (
+from vc4k.osu import load, set_format_version
+from vc4k.osu_writer import (
     COLUMNS,
     Note,
     notes_to_hitobject_lines,
     replace_hitobjects,
     strip_online_ids,
 )
-from ..timing import TimingSchedule
+from vc4k.timing import TimingSchedule
 
 BAR_TOKEN = 177
 BEAT_TOKEN = 96

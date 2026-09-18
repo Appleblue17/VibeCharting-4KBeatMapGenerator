@@ -1,4 +1,4 @@
-from vc4k.goct.data import apply_difficulty
+from goct.data import apply_difficulty
 
 
 def test_apply_difficulty_overrides():

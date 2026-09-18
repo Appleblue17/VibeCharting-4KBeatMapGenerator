@@ -12,7 +12,9 @@
 
 ### Changed
 
-- Organized the Stage 0 reproduction: GOCT source moved to the `src/vc4k/goct/` package and GOCT scripts to `scripts/goct/`; `src/vc4k/render.py` was split into `src/vc4k/osu_writer.py` (ours) and `src/vc4k/goct/render.py` (GOCT token decoding).
+- Organized the Stage 0 reproduction: GOCT code, scripts, tests and its own environment now live in a root-level `goct/` folder, fully separate from `src/vc4k` and `scripts/`; `src/vc4k/render.py` was split into `src/vc4k/osu_writer.py` (ours) and `goct/render.py` (GOCT token decoding).
+- Added the project's own environment: `scripts/setup_env.sh` builds `.venv` (numpy/scipy/soundfile/librosa/pytest + CPU torch). GOCT keeps its separate `.venv-goct` via `goct/setup_env.sh`.
+- Whole-song processing is now the default in `train_stage1.py` and `generate.py`; `--crop` opts into fixed-size bar windows.
 
 - `docs/LITERATURE-NOTES.md`: quick reading notes on the 4K chart-generation literature (chart generation / symbolic music / audio front-end / backbones).
 - `docs/LITERATURE-REVIEW.md`: literature review draft mapping existing work to this project's design decisions and listing the gaps. Includes §5b (GOCT vs ITGPT context design), §5c (benchmarking and metric definitions), and §6b (our positioning and staged plan).
@@ -21,11 +23,11 @@
 - `docs/ARCHITECTURE.md`: initial technical design draft — goal/scope, task definition, data and timing inputs, representation, audio front-end, model, training, inference, evaluation, and the staged plan.
 - `docs/LITERATURE-REVIEW.md` §7: token & position representation decision — bar-relative grid at `R = 48` positions per beat, `{BAR, POS, EOS}` discrete head + 4 per-key state heads, `hold-body` rules, sparse-vs-dense-vs-one-shot analysis, and a prior-art comparison.
 - `docs/DEVELOPMENT-LOG.md`: running record of key decisions and problems.
-- Stage 0 reproduction harness (GOCT on CPU), now under `src/vc4k/goct/`: `bridge.py` (package-name and device bridge), `data.py` (per-song preprocessing), `infer.py` (greedy generation + onset F1), `render.py` (GOCT token-to-`.osu` renderer).
-- `scripts/goct/`: `setup_env.sh` (isolated `.venv-goct`), `fetch_samples.py` (HF WebDataset sample fetcher), `patch_cpu.py` (device patch).
+- Stage 0 reproduction harness (GOCT on CPU), now under the root-level `goct/`: `bridge.py` (package-name and device bridge), `data.py` (per-song preprocessing), `infer.py` (greedy generation + onset F1), `render.py` (GOCT token-to-`.osu` renderer).
+- `goct/`: `setup_env.sh` (isolated `.venv-goct`), `fetch_samples.py` (HF WebDataset sample fetcher), `patch_cpu.py` (device patch), and its own `tests/`.
 - `docs/GOCT-INFERENCE.md`: how to run GOCT inference for one song (inputs, command, outputs).
-- `src/vc4k/render.py`: decodes GOCT chart tokens and renders a v14 osu!mania `.osu`, with unit and round-trip tests (`tests/test_render.py`).
-- `src/vc4k/goct/data.py`: supports charts with an empty `[HitObjects]` (timing-only path) and a difficulty override.
+- `src/vc4k/render.py` (later `goct/render.py`): decodes GOCT chart tokens and renders a v14 osu!mania `.osu`, with unit and round-trip tests (`goct/tests/test_render.py`).
+- `goct/data.py`: supports charts with an empty `[HitObjects]` (timing-only path) and a difficulty override.
 - `src/vc4k/osz.py`: packages a rendered chart and its audio into an importable `.osz`; strips `BeatmapID`/`BeatmapSetID` and transcodes non-MP3 audio (the HF compressed variant is Ogg Opus named `.mp3`, which osu! stable cannot play) (`tests/test_osz.py`).
 - `docs/GOCT-INFERENCE.md` §6: how to import generated charts into osu! on Linux.
 - Support for osu!(lazer) `osu file format v128`: BOM-tolerant parsing, a transparent v14 copy for GOCT's parser, and a `--format-version` option on the renderer (`14` stable / `128` lazer).
@@ -38,11 +40,11 @@
 - `src/vc4k/corpus.py`: honours the standard `HF_ENDPOINT` environment variable (default `https://huggingface.co`), so a reachable mirror (`https://hf-mirror.com`) can stream the WebDataset when HF is blocked; the live path is now exercised (205 charts fetched).
 - `src/vc4k/audio.py`: `load_mono` falls back to a system `ffmpeg` decode when libsndfile reports a valid long Ogg Opus as malformed; `train_stage1.py` skips a chart whose audio still fails.
 - `src/vc4k/timing.py`: `has_sane_timing` rejects charts whose timing implies sub-beat bars; used by the corpus filter, the crop loop, and the training script.
-- `scripts/train_stage1.py`: beatmapset-grouped train/validation split (no audio leakage), mel-per-chart caching, `--eval-examples` / `--eval-only` for greedy-decode F1, and `--whole-song` for one-sequence-per-chart training. `--eval-only` now rebuilds the model from the checkpoint's own config and positional-table shapes.
+- `scripts/train_stage1.py`: beatmapset-grouped train/validation split (no audio leakage), mel-per-chart caching, `--eval-examples` / `--eval-only` for greedy-decode F1, with whole-song the default and `--crop` for fixed-size windows. `--eval-only` now rebuilds the model from the checkpoint's own config and positional-table shapes.
 - `src/vc4k/model.py`: incremental KV-cache decoding (`_DecoderKVCache`, `generate(use_cache=...)`) that keeps the banded mask's exact key set; positional tables default to 16384; meter-aware bar-summary pooling via `encode(bar_slots=...)`.
 - `src/vc4k/dataset.py`: `whole_song_example` and `Example.bar_slots` for whole-chart sequences and meter changes.
 - `src/vc4k/evaluate.py`: `counts` / `merge_reports` for corpus-level, per-subdivision micro-F1.
-- `scripts/generate.py`: `--whole-song` single-pass generation; positional caps inferred from the checkpoint.
+- `scripts/generate.py`: whole-song single-pass generation by default (`--crop` for windows); positional caps inferred from the checkpoint.
 - `docs/SERVER-READINESS.md`: pre-server checklist.
 - `tests/test_stage2.py`: tempo / meter / triplet validation.
 - `src/vc4k/tokenizer.py`: our `R = 48` chart tokenizer — `.osu` + timing → token rows (`BAR`/`POS`/`EOS` + 4 per-key states) and back, with `count_collisions` for representability filtering and a token→`.osu` renderer (`tests/test_tokenizer.py`). `TimingSchedule` gained `bar_start_beat` / `meter_of_bar`.

@@ -114,8 +114,8 @@ def main() -> int:
                         help="validation examples to greedily decode after training")
     parser.add_argument("--eval-only", action="store_true",
                         help="load --out and only run validation decoding (no training)")
-    parser.add_argument("--whole-song", action="store_true",
-                        help="train on one whole-chart sequence per song instead of bar crops")
+    parser.add_argument("--crop", action="store_true",
+                        help="train on fixed --n-bars crops (default: one whole-chart sequence)")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -142,14 +142,14 @@ def main() -> int:
                 continue
             started = time.time()
             mel = mel_for(folder, audio, schedule, Path(args.cache))
-            if args.whole_song:
-                examples = [whole_song_example(
-                    beatmap, schedule, mel, difficulty=difficulty_of(folder)
-                )]
-            else:
+            if args.crop:
                 examples = examples_for_chart(
                     beatmap, schedule, mel, n_bars=args.n_bars, difficulty=difficulty_of(folder)
                 )
+            else:
+                examples = [whole_song_example(
+                    beatmap, schedule, mel, difficulty=difficulty_of(folder)
+                )]
         except Exception as error:
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
             continue
