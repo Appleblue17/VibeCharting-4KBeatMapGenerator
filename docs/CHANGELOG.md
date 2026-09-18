@@ -9,12 +9,15 @@
 - Whole-song training and single-pass inference with a KV cache, stratified (per-subdivision) micro-F1 aggregation, and Stage 2 tempo/meter/triplet validation. See the entries below.
 - `README.md`: concise setup / training / inference guide for the project.
 - `src/vc4k/osu_writer.py`: generic note-to-`.osu` helpers (`Note`, `notes_to_hitobject_lines`, `replace_hitobjects`, `strip_online_ids`), split out of `render.py` so the shared writer no longer lives with GOCT code.
+- `scripts/train_stage1.py`: `--conv-stride`, positional-table flags, `--max-enc-tokens` length guard, `--limit`, per-step JSONL logging (`--log-every`), periodic checkpoints (`--save-every`), validation cadence (`--val-every`, `--val-loss-examples`) and `--resume`.
+- `VC4KModel.generate(..., max_bars=...)`: stop after a song's bar count instead of running past it when EOS is not predicted.
 
 ### Changed
 
 - Organized the Stage 0 reproduction: GOCT code, scripts, tests and its own environment now live in a root-level `goct/` folder, fully separate from `src/vc4k` and `scripts/`; `src/vc4k/render.py` was split into `src/vc4k/osu_writer.py` (ours) and `goct/render.py` (GOCT token decoding).
 - Added the project's own environment: `scripts/setup_env.sh` builds `.venv` (numpy/scipy/soundfile/librosa/pytest + CPU torch). GOCT keeps its separate `.venv-goct` via `goct/setup_env.sh`.
 - Whole-song processing is now the default in `train_stage1.py` and `generate.py`; `--crop` opts into fixed-size bar windows.
+- `scripts/generate.py` restores `conv_stride` from the checkpoint (it previously assumed 4, misaligning bar summaries for stride-8 checkpoints).
 
 - `docs/LITERATURE-NOTES.md`: quick reading notes on the 4K chart-generation literature (chart generation / symbolic music / audio front-end / backbones).
 - `docs/LITERATURE-REVIEW.md`: literature review draft mapping existing work to this project's design decisions and listing the gaps. Includes §5b (GOCT vs ITGPT context design), §5c (benchmarking and metric definitions), and §6b (our positioning and staged plan).

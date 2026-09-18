@@ -128,19 +128,32 @@ def train_steps(
     enc_band: int | None = 64,
     seed: int = 0,
     device: str = "cpu",
+    optimizer: torch.optim.Optimizer | None = None,
+    start_step: int = 0,
+    on_step=None,
 ):
-    """Random-example gradient steps (batch size 1); returns the loss history."""
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    generator = torch.Generator().manual_seed(seed)
+    """Random-example gradient steps (batch size 1); returns the loss history.
+
+    Pass an existing optimizer + start_step to resume, and on_step(step, loss, head, state,
+    optimizer) to log or checkpoint while training.
+    """
+    if optimizer is None:
+        optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    generator = torch.Generator().manual_seed(seed + start_step)
     history = []
     model.train()
-    for _ in range(steps):
+    for step in range(start_step, steps):
         index = int(torch.randint(len(examples), (1,), generator=generator))
         optimizer.zero_grad()
-        loss, _, _ = batch_loss(model, examples[index], device, band=band, enc_band=enc_band)
-        loss.backward()
+        total, head, state = batch_loss(
+            model, examples[index], device, band=band, enc_band=enc_band
+        )
+        total.backward()
         optimizer.step()
-        history.append(float(loss.detach()))
+        value = float(total.detach())
+        history.append(value)
+        if on_step is not None:
+            on_step(step + 1, value, head, state, optimizer)
     return history
 
 

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Train the Stage 1 model on a folder of charts (multi-song smoke / first pass).
+"""Train the Stage 1 model on a folder of charts.
 
-Builds bar-crop examples from every chart under --data, trains with the banded attention mask,
-reports train/val loss, greedily decodes a few validation examples, and saves a checkpoint.
+Whole-song by default: one sequence per chart, every row with its true prefix. Pass --crop to
+train on fixed --n-bars windows instead (faster, but each row loses earlier context).
 
-Mel frames are cached under --cache so re-runs are fast.
+Mel frames are cached under --cache. Loss is logged as JSONL next to --out, checkpoints are written
+every --save-every steps, and --resume continues from an existing checkpoint.
 
 Usage:
-    python scripts/train_stage1.py --data data/goct_samples --steps 300
+    .venv/bin/python scripts/train_stage1.py --data data/vc4k/samples --steps 300
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -70,6 +70,21 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
     return mel
 
 
+def save_checkpoint(path: Path, model, optimizer, step: int, config: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "step": step,
+            "config": config,
+        },
+        temporary,
+    )
+    temporary.replace(path)
+
+
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
     """Greedily decode validation examples and report per-example and corpus micro-F1."""
     count = max(1, min(count or args.eval_examples, len(examples)))
@@ -83,6 +98,7 @@ def evaluate_examples(model, examples, args, count: int | None = None) -> None:
             band=args.band,
             enc_band=args.enc_band,
             bar_slots=example.bar_slots,
+            max_bars=example.n_bars,
         )
         report = evaluate_tokens(
             from_ids(heads, states), from_ids(example.head_ids, example.state_ids)
@@ -107,21 +123,33 @@ def main() -> int:
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--band", type=int, default=16)
     parser.add_argument("--enc-band", type=int, default=64)
+    parser.add_argument("--conv-stride", type=int, default=8,
+                        help="audio tokens per mel frame divisor (8 -> 6 tokens/beat at R=48)")
+    parser.add_argument("--max-audio-tokens", type=int, default=16384)
+    parser.add_argument("--max-tokens", type=int, default=16384)
+    parser.add_argument("--max-enc-tokens", type=int, default=4096,
+                        help="skip whole songs whose encoder length exceeds this (memory guard)")
+    parser.add_argument("--limit", type=int, default=None, help="use only the first N charts")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--hf-only", action="store_true",
-                        help="keep only numeric-named folders (the HF-derived charts)")
+    parser.add_argument("--log-every", type=int, default=20)
+    parser.add_argument("--save-every", type=int, default=200)
+    parser.add_argument("--val-every", type=int, default=0,
+                        help="validation loss cadence (0 = only before/after)")
+    parser.add_argument("--val-loss-examples", type=int, default=8)
     parser.add_argument("--eval-examples", type=int, default=1,
                         help="validation examples to greedily decode after training")
     parser.add_argument("--eval-only", action="store_true",
                         help="load --out and only run validation decoding (no training)")
+    parser.add_argument("--resume", action="store_true",
+                        help="continue from --out (model, optimizer and step)")
     parser.add_argument("--crop", action="store_true",
                         help="train on fixed --n-bars crops (default: one whole-chart sequence)")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
-    if args.hf_only:
-        charts = [c for c in charts if c[0].name[:1].isdigit()]
+    if args.limit is not None:
+        charts = charts[: args.limit]
     if not charts:
         print("no charts found under", args.data)
         return 1
@@ -130,8 +158,9 @@ def main() -> int:
     sets = sorted({set_key(folder) for folder, _, _ in charts})
     val_sets = {key for index, key in enumerate(sets) if index % 5 == 4}
 
-    train_examples, val_examples, val_charts = [], [], []
-    for index, (folder, osu_path, audio) in enumerate(charts):
+    train_examples, val_examples = [], []
+    skipped_long = 0
+    for folder, osu_path, audio in charts:
         beatmap = load(osu_path)
         if not beatmap.is_mania or beatmap.keycount != 4 or not beatmap.hit_objects:
             continue
@@ -142,6 +171,9 @@ def main() -> int:
                 continue
             started = time.time()
             mel = mel_for(folder, audio, schedule, Path(args.cache))
+            if not args.crop and len(mel) // args.conv_stride > args.max_enc_tokens:
+                skipped_long += 1
+                continue
             if args.crop:
                 examples = examples_for_chart(
                     beatmap, schedule, mel, n_bars=args.n_bars, difficulty=difficulty_of(folder)
@@ -155,14 +187,13 @@ def main() -> int:
             continue
         is_val = set_key(folder) in val_sets
         (val_examples if is_val else train_examples).extend(examples)
-        if is_val:
-            val_charts.append((folder, beatmap, schedule, examples))
         print("  {:24s} {:3d} bars -> {:3d} examples  ({:.1f}s)".format(
             folder.name, sum(item.n_bars for item in examples), len(examples),
             time.time() - started))
 
-    print("train examples {}  val examples {}  ({} held-out songs)".format(
-        len(train_examples), len(val_examples), len(val_sets)))
+    print("train examples {}  val examples {}  ({} held-out songs, {} songs over length limit)".format(
+        len(train_examples), len(val_examples), len(val_sets), skipped_long))
+
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
         config = checkpoint.get("config", {})
@@ -172,28 +203,68 @@ def main() -> int:
             nhead=4,
             enc_layers=config.get("layers", args.layers),
             dec_layers=config.get("layers", args.layers),
+            conv_stride=config.get("conv_stride", args.conv_stride),
             max_audio_tokens=state["enc_pos.weight"].shape[0],
             max_tokens=state["dec_pos.weight"].shape[0],
         )
+        args.band = config.get("band", args.band)
+        args.enc_band = config.get("enc_band", args.enc_band)
         print("parameters", sum(p.numel() for p in model.parameters()))
         model.load_state_dict(state)
         print("loaded", args.out)
     else:
-        model = build_model(d_model=args.d_model, nhead=4, enc_layers=args.layers,
-                            dec_layers=args.layers)
-        print("parameters", sum(p.numel() for p in model.parameters()))
-        before = mean_loss(model, val_examples, band=args.band, enc_band=args.enc_band)
-        history = train_steps(
-            model, train_examples, steps=args.steps, lr=args.lr,
-            band=args.band, enc_band=args.enc_band, seed=args.seed,
+        model = build_model(
+            d_model=args.d_model, nhead=4, enc_layers=args.layers, dec_layers=args.layers,
+            conv_stride=args.conv_stride,
+            max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
         )
-        after = mean_loss(model, val_examples, band=args.band, enc_band=args.enc_band)
-        print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
-            history[0], history[-1], before, after))
+        print("parameters", sum(p.numel() for p in model.parameters()))
 
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        torch.save({"state_dict": model.state_dict(), "config": vars(args)}, out)
+        log_path = out.with_suffix(".log.jsonl")
+        config = vars(args)
+        optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+        start_step = 0
+        if args.resume and out.exists():
+            checkpoint = torch.load(out, map_location="cpu")
+            model.load_state_dict(checkpoint["state_dict"])
+            if "optimizer" in checkpoint:
+                optimizer.load_state_dict(checkpoint["optimizer"])
+            start_step = checkpoint.get("step", 0)
+            print("resumed from", out, "at step", start_step)
+        else:
+            log_path.write_text("", encoding="utf-8")
+
+        validation = val_examples[: args.val_loss_examples]
+        began = time.time()
+
+        def on_step(step, total, head, state, opt):
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(
+                    {"step": step, "loss": total, "head": head, "state": state}
+                ) + "\n")
+            if step == start_step + 1 or step % args.log_every == 0:
+                print("  step {:6d}  loss {:.4f}  head {:.4f}  state {:.4f}  ({:.0f}s)".format(
+                    step, total, head, state, time.time() - began), flush=True)
+            if args.save_every and step % args.save_every == 0:
+                save_checkpoint(out, model, opt, step, config)
+            if args.val_every and step % args.val_every == 0:
+                value = mean_loss(
+                    model, validation, band=args.band, enc_band=args.enc_band
+                )
+                print("  step {:6d}  val loss {:.4f}".format(step, value), flush=True)
+
+        before = mean_loss(model, validation, band=args.band, enc_band=args.enc_band)
+        history = train_steps(
+            model, train_examples, steps=args.steps, lr=args.lr,
+            band=args.band, enc_band=args.enc_band, seed=args.seed,
+            optimizer=optimizer, start_step=start_step, on_step=on_step,
+        )
+        after = mean_loss(model, validation, band=args.band, enc_band=args.enc_band)
+        print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
+            history[0], history[-1], before, after))
+        save_checkpoint(out, model, optimizer, args.steps, config)
         print("saved", out)
 
     if val_examples:

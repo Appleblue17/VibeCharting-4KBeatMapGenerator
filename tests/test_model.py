@@ -90,6 +90,33 @@ def test_generate_never_emits_an_empty_pos_row():
             assert any(row), (head, row)
 
 
+def test_generate_respects_max_bars():
+    model = tiny_model()
+    mel = torch.randn(1, 200, 80)
+    heads, _ = model.generate(
+        mel, torch.zeros(1, 1), max_steps=2000, meter=4, band=4, enc_band=8, max_bars=3
+    )
+    assert heads.count(HEAD_BAR) <= 3
+
+
+def test_banded_attention_matches_full_attention_output():
+    torch.manual_seed(0)
+    model = tiny_model()
+    model.eval()
+    mel = torch.randn(1, 128, 80)
+    head = torch.tensor(
+        [[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_POS_BASE + 2, HEAD_BAR, HEAD_POS_BASE + 3]]
+    )
+    state = torch.zeros(1, 5, 4, dtype=torch.long)
+    difficulty = torch.zeros(1, 1)
+
+    with torch.no_grad():
+        full, _ = model(mel, head, state, difficulty, band=None, enc_band=None)
+        banded, _ = model(mel, head, state, difficulty, band=1000, enc_band=1000)
+
+    assert torch.allclose(full, banded, atol=1e-5)
+
+
 def test_cached_generate_matches_uncached():
     torch.manual_seed(0)
     model = tiny_model()

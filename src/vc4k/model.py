@@ -289,26 +289,30 @@ class VC4KModel(nn.Module):
         band: int | None = None,
         enc_band: int | None = None,
         bar_slots: list[int] | None = None,
+        max_bars: int | None = None,
         use_cache: bool = True,
     ):
         """Greedy decode. Returns (head_ids, state_ids); starts with the stream's first BAR.
 
-        use_cache runs the incremental KV-cache path. It is equivalent to the uncached
-        prefix-recompute but linear in the number of rows.
+        use_cache runs the incremental KV-cache path. max_bars stops after that many bars, which
+        keeps a model that has not learned EOS from running past the song length.
         """
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, max_steps=max_steps, meter=meter, band=band,
-            enc_band=enc_band, bar_slots=bar_slots,
+            enc_band=enc_band, bar_slots=bar_slots, max_bars=max_bars,
         )
 
     @torch.no_grad()
-    def _generate_uncached(self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None):
+    def _generate_uncached(
+        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None
+    ):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
+        bars = 1
         for _ in range(max_steps):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
@@ -316,14 +320,20 @@ class VC4KModel(nn.Module):
                 mel, head_in, state_in, difficulty, memory=memory, band=band
             )
             nxt, best = self._pick_next(head_logits, state_logits, meter)
+            if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
+                break
             heads.append(nxt)
             states.append(best)
+            if nxt == HEAD_BAR:
+                bars += 1
             if nxt == HEAD_EOS:
                 break
         return heads, states
 
     @torch.no_grad()
-    def _generate_cached(self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None):
+    def _generate_cached(
+        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None
+    ):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
@@ -331,6 +341,7 @@ class VC4KModel(nn.Module):
         cache = _DecoderKVCache(self.dec, memory)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
+        bars = 1
         for position in range(max_steps):
             previous_head = heads[-1]
             x = self.head_emb(torch.tensor([[previous_head]], device=device))
@@ -343,8 +354,12 @@ class VC4KModel(nn.Module):
             head_logits = self.head_out(x)
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
             nxt, best = self._pick_next(head_logits, state_logits, meter)
+            if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
+                break
             heads.append(nxt)
             states.append(best)
+            if nxt == HEAD_BAR:
+                bars += 1
             if nxt == HEAD_EOS:
                 break
         return heads, states

@@ -76,6 +76,7 @@ def main() -> int:
         nhead=4,
         enc_layers=config.get("layers", 2),
         dec_layers=config.get("layers", 2),
+        conv_stride=config.get("conv_stride", 4),
         max_audio_tokens=state["enc_pos.weight"].shape[0],
         max_tokens=state["dec_pos.weight"].shape[0],
     )
@@ -121,6 +122,7 @@ def main() -> int:
             band=band,
             enc_band=enc_band,
             bar_slots=bar_slots,
+            max_bars=len(bar_slots),
         )
         collect(from_ids(heads, states), first)
         print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))
@@ -139,6 +141,7 @@ def main() -> int:
                 band=band,
                 enc_band=enc_band,
                 bar_slots=bar_slots,
+                max_bars=len(bar_slots),
             )
             collect(from_ids(heads, states), start)
             print("  bar {:5d}  notes {}".format(start, len(notes)))

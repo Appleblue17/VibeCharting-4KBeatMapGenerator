@@ -466,3 +466,35 @@ longer share pins.
 
 **Whole-song is the default.** `train_stage1.py` and `generate.py` now process the whole song unless
 `--crop` is passed; the flag is now `--crop` (+`--n-bars`) instead of `--whole-song`.
+
+## Audit and first CPU validation pass
+
+**Audit (SERVER-READINESS).** This dev machine has no NVIDIA GPU (`.venv` torch is CPU), but
+`huggingface.co` is reachable directly again (200, no mirror needed). Correctness gates: 95 tests;
+added the missing banded-vs-full attention equivalence test (max abs diff ~1e-6); KV cache equals
+uncached; Stage 2 round-trips pass. Corpus-length audit over 189 sane charts: the longest song is
+22,762 encoder tokens at `conv_stride=4` (above the 16,384 positional cap) with a dense encoder
+mask of 2.07 GB; the decoder mask peaks at 0.08 GB (4,335 rows). At `conv_stride=8` (the design's
+~6 tokens/beat) the encoder max is 11,381 tokens and the mask ~0.52 GB, so the first run uses
+stride 8 and `--max-enc-tokens` skips songs that are still too long.
+
+**Trainer upgrades.** New flags: `--conv-stride`, `--max-audio-tokens`, `--max-tokens`,
+`--max-enc-tokens`, `--limit`, `--log-every`, `--save-every`, `--val-every`,
+`--val-loss-examples`, `--resume`. Per-step total/head/state loss goes to `<out>.log.jsonl`;
+checkpoints store model + optimizer + step and `--resume` continues. `generate.py` now restores
+`conv_stride` from the checkpoint, and `generate(max_bars=...)` stops at the song's bar count - a
+model that has not learned EOS previously ran far past the song and produced minute-long sparse
+charts.
+
+**First CPU validation run.** 150-chart subset (87 train / 38 val whole-song examples, 12 skipped
+for length), `d_model=160`, 3+3 layers (7.89 M params), `conv_stride=8`, band 16 / enc band 64,
+400 steps, lr 5e-4, ~12.5 min on 16 CPU threads. Train loss 13.92 -> 1.26, val loss 14.03 -> 1.84.
+Greedy decode on 4 held-out songs: **micro-F1 0.1750** (1500 predicted / 3107 reference; quarter
+0.220, 8th 0.064, 16th 0.012). A 33-bar song rendered to 130 notes over 87 s and parsed as valid
+4K mania; the `.osz` packaged with transcoded audio. So the whole pipeline trains, decodes within
+the song length, and writes playable files - the model is under-trained and still under-predicts,
+as expected for 400 CPU steps on 87 songs.
+
+**Server note.** No training server is registered in `~/.ssh` yet. Still open for the server run:
+GPU/CUDA torch, a larger corpus, server-side mel cache, augmentation/loss weighting, and batching.
+

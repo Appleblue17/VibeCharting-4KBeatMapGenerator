@@ -1,13 +1,15 @@
 # Pre-server readiness checklist
 
 > Stage 1 is a working CPU pipeline. This is the gap between it and a long training run on the
-> server that we can trust. `[x]` items landed in the whole-song/KV-cache pass.
+> server that we can trust. `[x]` items are implemented; the audit + first CPU validation pass
+> filled in the logging/resume, length-guard and attention-equivalence gaps.
 
 ## A. Model scale
 
-- [ ] Choose `d_model` / `nhead` / `enc_layers` / `dec_layers` / dropout. GOCT used 3+3, hidden
-      256, 8 heads (8.89 M); the current CPU config is `d_model=96`, 2+2 (1.96 M).
-- [ ] Re-run the overfit-one-song gate at the chosen scale before the full run.
+- [x] First-run config chosen (CPU validation): `d_model=160`, `nhead=4`, 3+3 layers, dropout 0.1,
+      `conv_stride=8`, band 16 / enc band 64 (7.89 M params). GOCT used 3+3, hidden 256, 8 heads
+      (8.89 M); scale up (hidden 256-384, 6+6) for the server run.
+- [x] Overfit-one-song gate passed (whole-song and crop variants).
 - [ ] Decide decoder band `B` and encoder band; local receptive field is about `L*B` rows
       (`ARCHITECTURE.md` section 11.1).
 
@@ -19,9 +21,12 @@
 - [x] Meter-aware bar-summary pooling (`Example.bar_slots`, `VC4KModel.encode(bar_slots=...)`).
 - [ ] Batching: batch 1 + gradient accumulation or length bucketing; variable-length padding with
       a per-example mask. Training is still batch 1 with no padding.
-- [ ] Mask memory: `banded_causal_mask` materialises a `T x T` mask per forward. At 10 k rows that
-      is ~100 M entries per layer; a block/flex-attention banded mask is needed for long songs.
-- [ ] Verify a full whole-song training step on a real-length chart fits in server memory.
+- [x] Length guard: `--max-enc-tokens` skips whole songs whose encoder length would blow up the
+      dense mask; corpus max is 22,762 encoder tokens at stride 4 (11,381 at stride 8).
+- [ ] Mask memory: `banded_causal_mask` / `encoder_mask_with_summaries` materialise `T x T` masks.
+      At stride 8 the encoder mask peaks ~0.52 GB and the decoder mask ~0.08 GB on this corpus,
+      which fits a GPU; a block/flex-attention mask is still the fix for longer songs.
+- [x] Whole-song training step verified on real-length charts (first CPU validation pass).
 
 ## C. Data
 
@@ -35,9 +40,9 @@
 ## D. Training config and ops
 
 - [ ] lr / optimizer / epochs / warmup; start from GOCT (lr 2e-4, bs 32, 10 epochs) and tune.
-- [ ] Checkpoint cadence and resume.
-- [ ] Validation cadence on a fixed split; deterministic seed.
-- [ ] Logging: loss per head, LR, grad norm, throughput; TensorBoard or W&B.
+- [x] Checkpoint cadence and resume (`--save-every`, `--resume`; optimizer state saved).
+- [x] Validation cadence on a fixed split, deterministic seed (`--val-every`, `--val-loss-examples`).
+- [x] Logging: per-step total/head/state loss to JSONL (`--log-every`); TensorBoard/W&B later.
 
 ## E. Inference
 
@@ -61,8 +66,9 @@
 
 ## H. Environment
 
-- [ ] GPU + CUDA torch; pin versions in a Dockerfile or requirements file.
-- [ ] HF access from the server (endpoint/mirror, token if gated).
+- [ ] GPU + CUDA torch on the training server (this dev machine has no NVIDIA GPU; `.venv` is CPU).
+- [x] HF access confirmed from the dev machine (`huggingface.co` returns 200 directly again).
+- [ ] Confirm HF access from the training server (add its host to `~/.ssh`).
 - [ ] Data licensing (osu-terms) and storage estimate.
 - [ ] Regenerate the mel cache on the server (do not ship `.npy` files).
 
@@ -70,7 +76,7 @@
 
 - [x] Overfit-one-song (crop and whole-song variants).
 - [x] Tokenizer round-trip on tempo / meter / triplet charts.
-- [ ] Banded mask equals full attention on a tiny input (mask allowed-set is unit-tested; an
-      output-equivalence test is still missing).
+- [x] Banded mask equals full attention (`test_banded_attention_matches_full_attention_output`,
+      max abs diff ~1e-6).
 - [x] KV-cache greedy decode equals uncached greedy decode (banded and full attention).
 - [x] Full test suite green (93 tests).
