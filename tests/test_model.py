@@ -99,6 +99,38 @@ def test_generate_respects_max_bars():
     assert heads.count(HEAD_BAR) <= 3
 
 
+def test_convnext_stem_total_stride_and_shape():
+    from vc4k.model import ConvStem
+
+    stem = ConvStem(80, 16, strides=(1, 2, 2, 2))
+    assert stem.total_stride == 8
+    assert stem(torch.randn(1, 48 * 4, 80)).shape == (1, 48 * 4 // 8, 16)
+
+    stem = ConvStem(80, 16, strides=(4, 2, 2))
+    assert stem.total_stride == 16
+    assert stem(torch.randn(1, 48 * 4, 80)).shape == (1, 48 * 4 // 16, 16)
+
+
+def test_model_with_convnext_stem_adds_bar_summaries():
+    model = VC4KModel(
+        n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+        conv_stride=8, stem_strides=(1, 2, 2, 2), dropout=0.0,
+    )
+    assert model.conv_stride == 8
+    mel = torch.randn(1, 384, 80)  # 2 bars of 4/4
+    memory = model.encode(mel, torch.zeros(1, 1), enc_band=64, meter=4)
+    assert memory.shape[1] == 384 // 8 + 2
+
+
+def test_legacy_stem_is_still_available():
+    model = VC4KModel(
+        n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+        conv_stride=8, dropout=0.0,
+    )
+    assert model.conv_stride == 8
+    assert "net.0.weight" in dict(model.stem.named_parameters())
+
+
 def test_banded_attention_matches_full_attention_output():
     torch.manual_seed(0)
     model = tiny_model()

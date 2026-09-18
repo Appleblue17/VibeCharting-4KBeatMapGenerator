@@ -39,6 +39,9 @@
   train 13.92 -> 1.26, val 14.03 -> 1.84, greedy micro-F1 **0.1750**; a rendered 33-bar chart parsed
   as valid 4K mania. The trainer gained logging/checkpoint/resume and a length guard; `generate`
   gained `max_bars` and now restores `conv_stride`. The training server is not in `~/.ssh` yet.
+- **ConvNeXt-style stem.** `--stem-strides` (default `1,2,2,2`; also try `4,2,2`) builds
+  `Conv -> GroupNorm -> GELU` blocks; the legacy two-conv stem is kept for old checkpoints when the
+  flag is empty. The banded-attention implementation estimate is in `docs/SERVER-READINESS.md` §J.
 
 ## Done (Stage 1)
 

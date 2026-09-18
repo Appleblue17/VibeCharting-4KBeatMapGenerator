@@ -19,6 +19,7 @@
       4096 / 8192). Old checkpoints still load because the caps are read back from the weights.
 - [x] Whole-song example builder (`dataset.whole_song_example`); whole-song is the default, `--crop` for windows.
 - [x] Meter-aware bar-summary pooling (`Example.bar_slots`, `VC4KModel.encode(bar_slots=...)`).
+- [x] ConvNeXt-style stem implemented (`--stem-strides`, e.g. `1,2,2,2` / `4,2,2`); legacy two-conv stem kept for old checkpoints.
 - [ ] Batching: batch 1 + gradient accumulation or length bucketing; variable-length padding with
       a per-example mask. Training is still batch 1 with no padding.
 - [x] Length guard: `--max-enc-tokens` skips whole songs whose encoder length would blow up the
@@ -79,4 +80,20 @@
 - [x] Banded mask equals full attention (`test_banded_attention_matches_full_attention_output`,
       max abs diff ~1e-6).
 - [x] KV-cache greedy decode equals uncached greedy decode (banded and full attention).
-- [x] Full test suite green (93 tests).
+- [x] Full test suite green (98 tests).
+
+## J. Banded attention implementation (open)
+
+The band is currently a **dense `T x T` mask**, so training compute and memory still scale `O(T^2)`;
+only the inference KV cache exploits the sparsity. Estimated work to fix it:
+
+- `torch.nn.attention.flex_attention` + `BlockMask`: encoder mask_mod `abs(q-k)<=B or q is a
+  summary or k is a summary`, decoder mask_mod `k<=q and (q-k<B or is_bar[k])`. Needs a custom
+  attention/decoder layer (we already project Q/K/V by hand for the cache), a dense fallback for
+  CPU/old torch, and a flex-aware KV path. ~150-250 lines + tests, ~1-2 focused days; main risks are
+  CPU support and keeping the KV cache equivalent.
+- Manual local attention (gather the band's K/V windows, `scaled_dot_product_attention`): similar
+  effort, more code, no prototype dependency.
+
+Payoff: the encoder mask drops from ~2 GB to a few KB `BlockMask` and compute from `O(T^2)` to
+`O(T*B)`, so `--max-enc-tokens` can be relaxed or removed.

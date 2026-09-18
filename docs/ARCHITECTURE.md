@@ -90,8 +90,11 @@ construction.
 places events on the grid; the encoder only has to locate onsets. The transformer therefore runs at
 a much lower rate than 1/48:
 
-1. **Multi-rate conv stem** (wav2vec2/ConvNeXt-style): strided + dilated convs drop the rate to
-   ~**4–6 tokens/beat** while a dilated receptive field covers ≥1 beat. Cost is linear in frames.
+1. **Conv stem** (wav2vec2/ConvNeXt-style): a configurable stack of `Conv -> GroupNorm -> GELU`
+   blocks (`--stem-strides`, e.g. `1,2,2,2` or `4,2,2`) drops the rate to ~**4–6 tokens/beat**; the
+   total stride is their product and stride-1 blocks keep a residual. Cost is linear in frames. The
+   legacy two-conv stem (one stride-1, one strided) remains available with `--stem-strides ""` for
+   old checkpoints.
 2. **Banded self-attention** at the fine rate: each token attends to a local band, symmetric in time
    because audio is non-causal.
 3. **Bar-level summaries**: one pooled summary per bar, attended globally. Quadratic in *bars*, not

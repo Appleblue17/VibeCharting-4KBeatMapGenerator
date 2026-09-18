@@ -40,6 +40,13 @@ def find_audio(folder: Path) -> Path:
     raise SystemExit("no audio file next to the .osu")
 
 
+def parse_stem_strides(value):
+    """Parse a comma-separated stem-stride string; empty/None means the legacy two-conv stem."""
+    if not value:
+        return None
+    return tuple(int(part) for part in str(value).split(",") if part.strip())
+
+
 def read_difficulty(folder: Path) -> float:
     meta = folder / "meta.json"
     if meta.exists():
@@ -77,6 +84,7 @@ def main() -> int:
         enc_layers=config.get("layers", 2),
         dec_layers=config.get("layers", 2),
         conv_stride=config.get("conv_stride", 4),
+        stem_strides=parse_stem_strides(config.get("stem_strides")),
         max_audio_tokens=state["enc_pos.weight"].shape[0],
         max_tokens=state["dec_pos.weight"].shape[0],
     )

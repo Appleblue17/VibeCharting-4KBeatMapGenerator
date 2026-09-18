@@ -95,17 +95,52 @@ class _DecoderKVCache:
         return x
 
 
-class ConvStem(nn.Module):
-    """Multi-rate stem: mel frames -> a coarser sequence of audio tokens."""
+class ConvBlock(nn.Module):
+    """Conv -> GroupNorm -> GELU, with a same-shape residual when possible (ConvNeXt flavour)."""
 
-    def __init__(self, n_mels: int, d_model: int, stride: int = 4):
+    def __init__(self, in_channels: int, out_channels: int, kernel_size: int = 5, stride: int = 1):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv1d(n_mels, d_model, 5, padding=2),
-            nn.GELU(),
-            nn.Conv1d(d_model, d_model, 5, stride=stride, padding=2),
-            nn.GELU(),
+        self.conv = nn.Conv1d(
+            in_channels, out_channels, kernel_size, stride=stride, padding=kernel_size // 2
         )
+        self.norm = nn.GroupNorm(1, out_channels)
+        self.act = nn.GELU()
+        self.residual = in_channels == out_channels and stride == 1
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = self.act(self.norm(self.conv(x)))
+        return y + x if self.residual else y
+
+
+class ConvStem(nn.Module):
+    """Mel frames -> a coarser sequence of audio tokens.
+
+    With strides unset this is the original two-conv stem (one stride-1 conv, then one strided
+    conv). With strides set it builds a ConvNeXt-style stack of ConvBlocks, e.g. (1, 2, 2, 2) or
+    (4, 2, 2); the total stride is their product.
+    """
+
+    def __init__(self, n_mels: int, d_model: int, stride: int = 4, strides=None):
+        super().__init__()
+        if strides:
+            self.strides = tuple(int(s) for s in strides)
+            blocks = []
+            in_channels = n_mels
+            for layer_stride in self.strides:
+                blocks.append(ConvBlock(in_channels, d_model, stride=layer_stride))
+                in_channels = d_model
+            self.net = nn.Sequential(*blocks)
+        else:
+            self.strides = (1, stride)
+            self.net = nn.Sequential(
+                nn.Conv1d(n_mels, d_model, 5, padding=2),
+                nn.GELU(),
+                nn.Conv1d(d_model, d_model, 5, stride=stride, padding=2),
+                nn.GELU(),
+            )
+        self.total_stride = 1
+        for layer_stride in self.strides:
+            self.total_stride *= layer_stride
 
     def forward(self, mel: torch.Tensor) -> torch.Tensor:
         x = self.net(mel.transpose(1, 2))
@@ -163,6 +198,7 @@ class VC4KModel(nn.Module):
         enc_layers: int = 2,
         dec_layers: int = 2,
         conv_stride: int = 4,
+        stem_strides: tuple[int, ...] | None = None,
         dropout: float = 0.1,
         max_pos: int = MAX_POS,
         max_audio_tokens: int = 16384,
@@ -170,10 +206,10 @@ class VC4KModel(nn.Module):
     ):
         super().__init__()
         self.max_pos = max_pos
-        self.conv_stride = conv_stride
         head_vocab = HEAD_POS_BASE + max_pos
         self.head_vocab = head_vocab
-        self.stem = ConvStem(n_mels, d_model, conv_stride)
+        self.stem = ConvStem(n_mels, d_model, conv_stride, strides=stem_strides)
+        self.conv_stride = self.stem.total_stride
         self.enc_pos = nn.Embedding(max_audio_tokens, d_model)
         self.bar_pos = nn.Embedding(256, d_model)
         self.enc = nn.TransformerEncoder(

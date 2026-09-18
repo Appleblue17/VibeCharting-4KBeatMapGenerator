@@ -55,8 +55,10 @@ Training is **whole-song by default**: one sequence per chart, every row with it
         --out data/vc4k/out/stage1.pt
 
 Add `--crop` to train on fixed `--n-bars` windows instead (much faster on CPU, but each row loses
-its earlier context). Mel is cached under `data/vc4k/mel/`; checkpoints and the log go to
-`data/vc4k/out/`. Validation holds out whole beatmapsets, so no song appears in both splits.
+its earlier context). The audio stem defaults to the ConvNeXt-style `--stem-strides 1,2,2,2`; pass
+`4,2,2` for a coarser rate or `""` for the legacy stem. Mel is cached under `data/vc4k/mel/`;
+checkpoints and the log go to `data/vc4k/out/`. Validation holds out whole beatmapsets, so no song
+appears in both splits.
 
 Evaluate a saved checkpoint without retraining:
 

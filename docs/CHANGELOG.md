@@ -11,6 +11,7 @@
 - `src/vc4k/osu_writer.py`: generic note-to-`.osu` helpers (`Note`, `notes_to_hitobject_lines`, `replace_hitobjects`, `strip_online_ids`), split out of `render.py` so the shared writer no longer lives with GOCT code.
 - `scripts/train_stage1.py`: `--conv-stride`, positional-table flags, `--max-enc-tokens` length guard, `--limit`, per-step JSONL logging (`--log-every`), periodic checkpoints (`--save-every`), validation cadence (`--val-every`, `--val-loss-examples`) and `--resume`.
 - `VC4KModel.generate(..., max_bars=...)`: stop after a song's bar count instead of running past it when EOS is not predicted.
+- `ConvStem`: configurable ConvNeXt-style stack of `Conv -> GroupNorm -> GELU` blocks via `--stem-strides` (e.g. `1,2,2,2`, `4,2,2`); the legacy two-conv stem is retained for old checkpoints.
 
 ### Changed
 

@@ -495,6 +495,14 @@ Greedy decode on 4 held-out songs: **micro-F1 0.1750** (1500 predicted / 3107 re
 the song length, and writes playable files - the model is under-trained and still under-predicts,
 as expected for 400 CPU steps on 87 songs.
 
+**ConvNeXt-style stem.** The audio stem is now configurable with `--stem-strides` (default
+`1,2,2,2`; `4,2,2` is also available): each stride is a `Conv -> GroupNorm -> GELU` block with a
+residual where shapes allow. Compared with the old two-conv stem, stacked stride-2 layers give a
+larger receptive field (33 vs 9 mel slots at the same total stride 8) and smoother downsampling,
+which is the common wav2vec2/ConvNeXt recipe. The legacy two-conv stem is kept when the flag is
+empty, so existing checkpoints still load. `docs/SERVER-READINESS.md` section J estimates the
+banded-attention work needed to make training genuinely `O(T*B)`.
+
 **Server note.** No training server is registered in `~/.ssh` yet. Still open for the server run:
 GPU/CUDA torch, a larger corpus, server-side mel cache, augmentation/loss weighting, and batching.
 

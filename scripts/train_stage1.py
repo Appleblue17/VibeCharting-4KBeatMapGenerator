@@ -85,6 +85,13 @@ def save_checkpoint(path: Path, model, optimizer, step: int, config: dict) -> No
     temporary.replace(path)
 
 
+def parse_stem_strides(value):
+    """Parse a comma-separated stem-stride string; empty/None means the legacy two-conv stem."""
+    if not value:
+        return None
+    return tuple(int(part) for part in str(value).split(",") if part.strip())
+
+
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
     """Greedily decode validation examples and report per-example and corpus micro-F1."""
     count = max(1, min(count or args.eval_examples, len(examples)))
@@ -124,7 +131,10 @@ def main() -> int:
     parser.add_argument("--band", type=int, default=16)
     parser.add_argument("--enc-band", type=int, default=64)
     parser.add_argument("--conv-stride", type=int, default=8,
-                        help="audio tokens per mel frame divisor (8 -> 6 tokens/beat at R=48)")
+                        help="legacy stem downsample when --stem-strides is empty")
+    parser.add_argument("--stem-strides", default="1,2,2,2",
+                        help="comma-separated ConvNeXt-style stem strides (e.g. 1,2,2,2 or 4,2,2); "
+                             "empty string keeps the legacy single-stride stem")
     parser.add_argument("--max-audio-tokens", type=int, default=16384)
     parser.add_argument("--max-tokens", type=int, default=16384)
     parser.add_argument("--max-enc-tokens", type=int, default=4096,
@@ -145,6 +155,11 @@ def main() -> int:
     parser.add_argument("--crop", action="store_true",
                         help="train on fixed --n-bars crops (default: one whole-chart sequence)")
     args = parser.parse_args()
+    stem_strides = parse_stem_strides(args.stem_strides)
+    if stem_strides:
+        args.conv_stride = 1
+        for layer_stride in stem_strides:
+            args.conv_stride *= layer_stride
 
     torch.manual_seed(args.seed)
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
@@ -204,6 +219,7 @@ def main() -> int:
             enc_layers=config.get("layers", args.layers),
             dec_layers=config.get("layers", args.layers),
             conv_stride=config.get("conv_stride", args.conv_stride),
+            stem_strides=parse_stem_strides(config.get("stem_strides")),
             max_audio_tokens=state["enc_pos.weight"].shape[0],
             max_tokens=state["dec_pos.weight"].shape[0],
         )
@@ -215,7 +231,7 @@ def main() -> int:
     else:
         model = build_model(
             d_model=args.d_model, nhead=4, enc_layers=args.layers, dec_layers=args.layers,
-            conv_stride=args.conv_stride,
+            conv_stride=args.conv_stride, stem_strides=stem_strides,
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
         )
         print("parameters", sum(p.numel() for p in model.parameters()))
