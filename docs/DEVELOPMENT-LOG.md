@@ -500,11 +500,12 @@ as expected for 400 CPU steps on 87 songs.
 residual where shapes allow. Compared with the old two-conv stem, stacked stride-2 layers give a
 larger receptive field (33 vs 9 mel slots at the same total stride 8) and smoother downsampling,
 which is the common wav2vec2/ConvNeXt recipe. The legacy two-conv stem is kept when the flag is
-empty, so existing checkpoints still load. `docs/SERVER-READINESS.md` section J estimates the
-banded-attention work needed to make training genuinely `O(T*B)`.
+empty, so existing checkpoints still load. (The banded-attention work estimated in
+`SERVER-READINESS.md` was later implemented; see below.)
 
-**Server note.** No training server is registered in `~/.ssh` yet. Still open for the server run:
-GPU/CUDA torch, a larger corpus, server-side mel cache, augmentation/loss weighting, and batching.
+**Server note.** Hosts are now listed in `~/.ssh/config` (`Kaichen`, `kc`) but the host key is not
+trusted and no CUDA torch is confirmed. Still open for the server run: the GPU path in the CLIs,
+batching/accumulation, a larger corpus, server-side mel cache, augmentation/loss weighting.
 
 ## Banded attention: real sparse compute (O(T^2) -> O(T*(band+bars)))
 
@@ -546,3 +547,22 @@ crashed in `encode` (the corpus max is 473). It is now `max_bars` (default 1024)
 from the checkpoint on `--eval-only` / `generate`, so old checkpoints still load.
 `--max-enc-tokens` can now be relaxed.
 
+
+## Documentation and code-hygiene pass (server-readiness review)
+
+**Audit.** Reviewed every doc and module against the code. `SERVER-READINESS.md` was rewritten as
+the single status/readiness doc (it absorbed `NOTE.md`, now deleted) with a stage-by-stage
+done/not-done table and a prioritised path to the server run; the stale non-authoritative
+`BRAINSTORM.md` was removed. `ARCHITECTURE.md` was corrected (only self-attention is banded, the
+whole-song generator is the default) and its document map no longer points at deleted files;
+`README.md` reports the current test count, metrics and doc set; `AGENT-WORKFLOW.md` got the missing
+code conventions.
+
+**Refactor.** `src/vc4k/samples.py` now holds the local-sample helpers (`find_charts`, `find_audio`,
+`set_key`, `read_difficulty`, `parse_stem_strides`) that `train_stage1.py` and `generate.py` had
+copied; they are covered by `tests/test_samples.py`.
+
+**Biggest remaining gap.** Both CLIs are CPU-only: they never move the model to a device and
+`train.py` defaults to CPU, so a GPU run is impossible today. That, batching/gradient accumulation,
+and the server environment (host key, CUDA torch, corpus and mel cache) are the blockers tracked in
+`SERVER-READINESS.md` section 3.

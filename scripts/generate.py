@@ -13,7 +13,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -28,33 +27,8 @@ from vc4k.osu_writer import notes_to_hitobject_lines, replace_hitobjects, strip_
 from vc4k.osz import package_osz
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import R, decode_notes, first_bar_of, from_ids
+from vc4k.samples import find_audio, parse_stem_strides, read_difficulty
 from vc4k.train import build_model
-
-AUDIO_EXT = (".mp3", ".ogg", ".opus", ".wav", ".flac")
-
-
-def find_audio(folder: Path) -> Path:
-    for candidate in sorted(folder.iterdir()):
-        if candidate.suffix.lower() in AUDIO_EXT:
-            return candidate
-    raise SystemExit("no audio file next to the .osu")
-
-
-def parse_stem_strides(value):
-    """Parse a comma-separated stem-stride string; empty/None means the legacy two-conv stem."""
-    if not value:
-        return None
-    return tuple(int(part) for part in str(value).split(",") if part.strip())
-
-
-def read_difficulty(folder: Path) -> float:
-    meta = folder / "meta.json"
-    if meta.exists():
-        try:
-            return float(json.loads(meta.read_text()).get("difficultyrating") or 0.0)
-        except (json.JSONDecodeError, ValueError):
-            return 0.0
-    return 0.0
 
 
 def main() -> int:

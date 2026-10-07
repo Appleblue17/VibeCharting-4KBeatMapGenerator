@@ -7,12 +7,13 @@ technical design is in `docs/ARCHITECTURE.md`.
 ## Status
 
 - **Stage 0 - GOCT baseline reproduced** (mean onset-F1 ~0.87 on CPU). Code lives in `goct/`.
-- **Stage 1 - our pipeline works end to end**: tokenizer, beat-aligned log-Mel, banded-attention
-  model with per-bar summaries, **whole-song training by default** and single-pass inference with
-  a KV cache, stratified evaluation, and a streaming corpus reader. A first CPU pass reaches val
-  loss 1.78 / micro-F1 0.23; a server run is needed for a usable model.
-- **Stages 2-5** (musical position, difficulty fidelity, style control, polyrhythm/playability) are
-  not started.
+- **Stage 1 - our pipeline works end to end**: tokenizer, beat-aligned log-Mel, **sparse banded
+  self-attention** with per-bar summaries, **whole-song training by default**, single-pass KV-cache
+  inference, stratified evaluation, and a streaming corpus reader. A first CPU whole-song validation
+  pass reaches val loss 1.84 / micro-F1 0.175 (an earlier 2-bar-crop pass reached 0.23); a server run
+  is needed for a usable model.
+- **Stage 2** (tempo / meter / triplet) is validated; **Stages 3-5** (difficulty fidelity, style
+  control, polyrhythm / playability) are not started. See `docs/SERVER-READINESS.md`.
 
 ## Layout
 
@@ -34,7 +35,7 @@ Stage 0 GOCT environment):
 
 Run everything from the repository root. Check the setup:
 
-    .venv/bin/python -m pytest -q        # ~93 tests
+    .venv/bin/python -m pytest -q        # 106 tests
 
 ## Data
 
@@ -86,6 +87,6 @@ The Stage 0 GOCT reference model is fully separate: see `docs/GOCT-INFERENCE.md`
 ## Notes
 
 - Generated charts are not usable yet: Stage 1 is a working pipeline, not a finished model.
-- Before a real server run, read `docs/SERVER-READINESS.md`.
-- Read `docs/ARCHITECTURE.md` (design), `docs/LITERATURE-REVIEW.md` (prior art and token spec),
-  `docs/DEVELOPMENT-LOG.md` (decisions and problems), and `docs/NOTE.md` (current state).
+- Before a real server run, read `docs/SERVER-READINESS.md` (status, blockers, checklist).
+- Other docs: `docs/ARCHITECTURE.md` (design), `docs/LITERATURE-REVIEW.md` (prior art and tokenizer
+  spec), `docs/DEVELOPMENT-LOG.md` (history), `docs/AGENT-WORKFLOW.md` (process).

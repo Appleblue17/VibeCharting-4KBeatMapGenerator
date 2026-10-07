@@ -42,7 +42,15 @@
 
 ### Code conventions
 
-
+- Python 3.11+, `from __future__ import annotations`, 4-space indent, ~100-column lines.
+- Type hints on public functions; docstrings explain *why*, not what the code already says.
+- Shared logic lives in `src/vc4k/`; `scripts/` entry points stay thin. Reuse helpers
+  (e.g. `src/vc4k/samples.py`) instead of copying them between scripts.
+- Keep Stage 0 separate: our code must never import `goct`; `goct` may import `vc4k`.
+- Prefer small, readable functions over clever abstractions. No system packages: propose a
+  Dockerfile or a setup script instead.
+- New behaviour gets a test under `tests/` (or `goct/tests/`); run
+  `.venv/bin/python -m pytest -q` before reporting.
 
 ### Git commit conventions
 

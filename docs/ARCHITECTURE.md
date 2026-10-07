@@ -1,11 +1,11 @@
-# Project Miniese Architecture
+# Project Architecture
 
 > This document is the technical design document, aimed at developers and AI agents. It describes the
 > system's technical implementation and is expanded and refined progressively during development.
 >
-> **Status: initial draft.** Companion docs: `LITERATURE-REVIEW.md` (rationale; its **§7 is the
-> authoritative tokenizer spec**), `LITERATURE-NOTES.md` (per-paper notes), `AGENT-WORKFLOW.md`
-> (process), `DEVELOPMENT-LOG.md` (running decisions/problems).
+> Companion docs: `SERVER-READINESS.md` (current status and the path to a server run),
+> `LITERATURE-REVIEW.md` (rationale; its **section 7 is the authoritative tokenizer spec**),
+> `AGENT-WORKFLOW.md` (process), `DEVELOPMENT-LOG.md` (running decisions/problems).
 
 ---
 
@@ -95,8 +95,8 @@ a much lower rate than 1/48:
    total stride is their product and stride-1 blocks keep a residual. Cost is linear in frames. The
    legacy two-conv stem (one stride-1, one strided) remains available with `--stem-strides ""` for
    old checkpoints.
-2. **Banded self-attention** at the fine rate: each token attends to a local band, symmetric in time
-   because audio is non-causal.
+2. **Banded self-attention** (implemented; `attention.py`): each token attends to a local band,
+   symmetric in time because audio is non-causal, and only the allowed keys are scored.
 3. **Bar-level summaries**: one pooled summary per bar, attended globally. Quadratic in *bars*, not
    frames, so it stays cheap even for 10-minute songs.
 
@@ -122,8 +122,8 @@ window and no decoder pre-fill**. The whole song is encoded once and the whole c
 
 - **Local band + global summaries.** Each decoder row attends to (a) a local band of the most recent
   `B` rows and (b) the `BAR` hidden states of *all* preceding bars (the global memory anchor of §4).
-  Encoder tokens use the same local + bar-summary pattern; decoder cross-attention is banded around
-  the current bar.
+  Encoder tokens use the same local + bar-summary pattern; only self-attention is banded - decoder
+  cross-attention is dense over the whole encoder memory.
 - **Receptive field.** With `L` layers and band `B`, the local receptive field is ≈`L·B` rows; the
   global summaries supply everything older in compressed form.
 - **KV cache.** Because attention is banded, inference needs only a **rolling KV buffer of the last
@@ -143,8 +143,8 @@ window and no decoder pre-fill**. The whole song is encoded once and the whole c
 cache and genuinely sparse banded self-attention live in `model.py`/`attention.py`; per-bar
 summaries are meter-aware. `attention.py` scores only the allowed keys (audio window + summaries;
 decoder window + preceding BARs), so training is `O(T*(band+bars))` instead of `O(T^2)`;
-`--attention dense` keeps the old `T x T` reference masks. Still missing: batched/padded examples.
-See `SERVER-READINESS.md` section J.
+`--attention dense` keeps the old `T x T` reference masks. Still missing: batched/padded examples and
+GPU support (see `SERVER-READINESS.md` sections 2-3).
 
 **Output heads:** discrete `BAR/POS` head + 4 per-key state heads. Keep the placement step
 swappable for a one-shot bipartite variant (§7.5).
@@ -176,8 +176,8 @@ swappable for a one-shot bipartite variant (§7.5).
 - Output: an `.osu` mania file.
 
 **Status (implemented).** `generate(use_cache=True)` (the default) and `scripts/generate.py` do a
-single pass over the whole chart with the incremental cache; `generate.py` still defaults to
-windowed decoding because whole-song CPU decoding is slow.
+single pass over the whole chart with the incremental cache; `--crop` is only for fast CPU smoke
+tests. Both are CPU-only until the device flag in `SERVER-READINESS.md` section 3.1 lands.
 
 ## 9. Evaluation
 
@@ -213,14 +213,12 @@ windowed decoding because whole-song CPU decoding is slow.
 | Doc | Role |
 |---|---|
 | `ARCHITECTURE.md` | this file — technical design |
-| `LITERATURE-REVIEW.md` | literature mapping; **§7 tokenizer spec**, §5b context, §5c metrics, §6b positioning |
-| `LITERATURE-NOTES.md` | per-paper reading notes and adjacency map |
-| `BRAINSTORM.md` | early ideation (non-authoritative) |
+| `LITERATURE-REVIEW.md` | literature mapping; **section 7 tokenizer spec**, 5b context, 5c metrics, 6b positioning |
+| `LITERATURE-NOTES.md` | supplementary per-paper notes (optional reading) |
+| `DEVELOPMENT-LOG.md` | running history of decisions and problems |
 | `CHANGELOG.md` | important changes |
-| `NOTE.md` | current progress / short-term TODOs |
-| `DEVELOPMENT-LOG.md` | running decisions, problems, temporary TODOs |
 | `GOCT-INFERENCE.md` | how to run GOCT (Stage 0) inference on one song |
-| `SERVER-READINESS.md` | what to change/check before the server training run |
+| `SERVER-READINESS.md` | current status, done/not-done by stage, and the path to a server run |
 | `AGENT-WORKFLOW.md` | agent workflow and conventions |
 | `../README.md` | concise setup / training / inference guide |
 

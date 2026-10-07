@@ -30,34 +30,8 @@ from vc4k.evaluate import evaluate_tokens, format_report, merge_reports
 from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.tokenizer import from_ids
+from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.train import build_model, mean_loss, train_steps
-
-AUDIO_EXT = (".mp3", ".ogg", ".opus", ".wav", ".flac")
-
-
-def find_charts(root: Path):
-    charts = []
-    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-        osu = sorted(folder.glob("*.osu"))
-        audio = [f for f in sorted(folder.iterdir()) if f.suffix.lower() in AUDIO_EXT]
-        if osu and audio:
-            charts.append((folder, osu[0], audio[0]))
-    return charts
-
-
-def set_key(folder: Path) -> str:
-    """Beatmapset id; charts of one song share audio, so they must not straddle the split."""
-    return folder.name.split("_", 1)[0]
-
-
-def difficulty_of(folder: Path) -> float:
-    meta = folder / "meta.json"
-    if meta.exists():
-        try:
-            return float(json.loads(meta.read_text()).get("difficultyrating") or 0.0)
-        except (json.JSONDecodeError, ValueError):
-            return 0.0
-    return 0.0
 
 
 def mel_for(folder: Path, audio: Path, schedule, cache: Path):
@@ -83,13 +57,6 @@ def save_checkpoint(path: Path, model, optimizer, step: int, config: dict) -> No
         temporary,
     )
     temporary.replace(path)
-
-
-def parse_stem_strides(value):
-    """Parse a comma-separated stem-stride string; empty/None means the legacy two-conv stem."""
-    if not value:
-        return None
-    return tuple(int(part) for part in str(value).split(",") if part.strip())
 
 
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
@@ -197,11 +164,11 @@ def main() -> int:
                 continue
             if args.crop:
                 examples = examples_for_chart(
-                    beatmap, schedule, mel, n_bars=args.n_bars, difficulty=difficulty_of(folder)
+                    beatmap, schedule, mel, n_bars=args.n_bars, difficulty=read_difficulty(folder)
                 )
             else:
                 examples = [whole_song_example(
-                    beatmap, schedule, mel, difficulty=difficulty_of(folder)
+                    beatmap, schedule, mel, difficulty=read_difficulty(folder)
                 )]
         except Exception as error:
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
