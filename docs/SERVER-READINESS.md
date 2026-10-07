@@ -59,10 +59,10 @@ lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750*
 
 - [x] **GPU path.** `--device` (default `auto`) moves the model and tensors, and `--amp` adds
       autocast + GradScaler; both CLIs and the training loop honour it.
-- [ ] **Server access and environment.** `~/.ssh/config` has `Kaichen` / `kc`, but the host key
-      is not trusted (`Host key verification failed`) and no CUDA torch is confirmed. Install a
-      CUDA build, confirm HF access, fetch the corpus, and regenerate the mel cache on the server
-      (do not ship `.npy` files).
+- [x] **Server access.** Login works (Slurm 23.02.3); the `debug` queue accepts jobs and an A40 is
+      allocatable. Credential handling and the wrapper: `HPC.md`.
+- [ ] **Server environment.** No CUDA torch yet (system Python 3.8, `anaconda3` is a module). Build a
+      GPU env, confirm HF access, fetch the corpus, and regenerate the mel cache on the cluster.
 - [x] **Throughput (first cut).** `--accum N` averages N micro-batches per optimizer step (a
       padding-free effective batch). Variable-length padding/bucketing is still open.
 - [ ] **Length guard.** `--max-enc-tokens` still skips long songs even though banded attention

@@ -220,6 +220,7 @@ tests. `--device` (default `auto`) runs either CLI on a GPU.
 | `DEVELOPMENT-LOG.md` | running history of decisions and problems |
 | `CHANGELOG.md` | important changes |
 | `GOCT-INFERENCE.md` | how to run GOCT (Stage 0) inference on one song |
+| `HPC.md` | how to reach the cluster and submit Slurm jobs |
 | `SERVER-READINESS.md` | current status, done/not-done by stage, and the path to a server run |
 | `AGENT-WORKFLOW.md` | agent workflow and conventions |
 | `../README.md` | concise setup / training / inference guide |

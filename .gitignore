@@ -7,3 +7,8 @@ __pycache__/
 .venv/
 .venv-goct/
 data/
+
+.secret
+
+# HPC portal reference HTML (not part of the source tree)
+/*.html

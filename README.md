@@ -91,4 +91,5 @@ The Stage 0 GOCT reference model is fully separate: see `docs/GOCT-INFERENCE.md`
 - Generated charts are not usable yet: Stage 1 is a working pipeline, not a finished model.
 - Before a real server run, read `docs/SERVER-READINESS.md` (status, blockers, checklist).
 - Other docs: `docs/ARCHITECTURE.md` (design), `docs/LITERATURE-REVIEW.md` (prior art and tokenizer
-  spec), `docs/DEVELOPMENT-LOG.md` (history), `docs/AGENT-WORKFLOW.md` (process).
+  spec), `docs/DEVELOPMENT-LOG.md` (history), `docs/HPC.md` (cluster/Slurm), `docs/AGENT-WORKFLOW.md`
+  (process).
