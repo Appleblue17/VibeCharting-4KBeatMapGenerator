@@ -7,7 +7,7 @@
 #SBATCH -e %x_%j.err
 #SBATCH -n 8
 #SBATCH --gres=gpu:1
-#SBATCH --time=12:00:00
+#SBATCH --time=24:00:00
 module load anaconda3
 cd "$HOME/vc4k/repo"
 source "$HOME/vc4k/.venv/bin/activate"
