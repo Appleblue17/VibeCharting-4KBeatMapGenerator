@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -143,6 +144,9 @@ def main() -> int:
     torch.manual_seed(args.seed)
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
     if args.limit is not None:
+        # Take a deterministic random subset, not an ordering-biased prefix: folder names sort by
+        # the string beatmapset id, so `charts[:limit]` is not a representative sample.
+        random.Random(args.seed).shuffle(charts)
         charts = charts[: args.limit]
     if not charts:
         print("no charts found under", args.data)

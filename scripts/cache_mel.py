@@ -9,6 +9,7 @@ as a CPU job before a GPU run lets the GPU start training immediately and reuses
 from __future__ import annotations
 
 import argparse
+import random
 import sys
 import time
 from pathlib import Path
@@ -28,11 +29,16 @@ def main() -> int:
     parser.add_argument("--data", default="data/vc4k/samples")
     parser.add_argument("--cache", default="data/vc4k/mel")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=0,
+                        help="must match the trainer's --seed for the same --limit subset")
     args = parser.parse_args()
 
     cache = Path(args.cache)
     cache.mkdir(parents=True, exist_ok=True)
-    charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0][: args.limit]
+    charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
+    if args.limit is not None:
+        random.Random(args.seed).shuffle(charts)
+        charts = charts[: args.limit]
     done = skipped = failed = 0
     began = time.time()
     for index, (folder, osu_path, audio) in enumerate(charts):
