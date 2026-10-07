@@ -8,7 +8,7 @@ from vc4k.evaluate import evaluate_tokens
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import from_ids
-from vc4k.train import overfit
+from vc4k.train import batch_loss, build_model, overfit, resolve_device, train_steps
 
 OSU = """osu file format v14
 
@@ -79,3 +79,36 @@ def test_whole_song_overfit_memorises_tokens():
     )
     assert heads == example.head_ids
     assert [tuple(s) for s in states] == [tuple(s) for s in example.state_ids]
+
+
+def test_resolve_device_passes_explicit_values_through():
+    assert resolve_device("cpu") == "cpu"
+    assert resolve_device("auto") in ("cpu", "cuda")
+
+
+def tiny_example():
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(0).randn(48 * 4 * 2, 80).astype(np.float32)
+    return examples_for_chart(beatmap, schedule, mel, n_bars=2)[0]
+
+
+def test_train_steps_reports_micro_batch_mean_loss():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    before = float(batch_loss(model, example, 'cpu', band=8, enc_band=64)[0].detach())
+    history = train_steps(model, [example], steps=1, lr=1e-3, band=8, enc_band=64,
+                          accum=1, device='cpu')
+    assert len(history) == 1
+    assert history[0] == pytest.approx(before, rel=1e-5)
+
+
+def test_train_steps_accumulation_keeps_one_history_entry_per_step():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    history = train_steps(model, [example], steps=2, lr=1e-3, band=8, enc_band=64,
+                          accum=3, device='cpu')
+    assert len(history) == 2
+    assert all(value == value for value in history)  # finite, not NaN

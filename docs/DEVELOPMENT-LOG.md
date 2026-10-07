@@ -566,3 +566,18 @@ copied; they are covered by `tests/test_samples.py`.
 `train.py` defaults to CPU, so a GPU run is impossible today. That, batching/gradient accumulation,
 and the server environment (host key, CUDA torch, corpus and mel cache) are the blockers tracked in
 `SERVER-READINESS.md` section 3.
+
+## GPU path and gradient accumulation
+
+**Device support.** Both CLIs were CPU-only: they never moved the model to a device and
+`train.py` defaulted to CPU. `train.resolve_device` turns `--device auto` into cuda when available,
+and `train_stage1.py` / `generate.py` now move the model and every input tensor to the chosen
+device. `--amp` wraps the forward in `torch.autocast` and steps with `GradScaler` on CUDA.
+
+**Gradient accumulation.** `train_steps(accum=N)` now averages N random micro-batches per optimizer
+step and reports their mean loss, so the server run can use a padding-free effective batch. The
+first cut deliberately stops short of variable-length batching/padding, which stays open.
+
+**Tests.** `resolve_device` pass-through, the reported loss equals the single micro-batch loss, and
+`accum=3` keeps one history entry per optimizer step. 109 tests pass; a short CPU smoke run with
+`--device cpu --accum 2` trains and checkpoints.

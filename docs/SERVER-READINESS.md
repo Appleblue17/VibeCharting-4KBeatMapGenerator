@@ -13,7 +13,7 @@ First whole-song validation pass (150-chart subset: 87 train / 38 val examples, 
 length; `d_model=160`, 3+3 layers, 7.89 M params, `conv_stride=8`, band 16 / enc 64, 400 steps,
 lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750** (quarter 0.220,
 8th 0.064, 16th 0.012). A rendered 33-bar chart parses as valid 4K mania. An earlier 3000-step
-2-bar-crop run reached micro-F1 0.2268. **106 tests pass.**
+2-bar-crop run reached micro-F1 0.2268. **109 tests pass.**
 
 ## 2. Stage-by-stage
 
@@ -48,8 +48,7 @@ lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750*
 
 ### Stage 1 - missing
 
-- GPU support in the CLIs (section 3.1).
-- Batching / gradient accumulation / length bucketing; augmentation; subdivision loss weighting;
+- Variable-length batching/padding and length bucketing; augmentation; subdivision loss weighting;
   label smoothing; difficulty balance.
 - Hyperparameters and model scale for the server run.
 - Difficulty regressor, hold-length/density stats, comparison to GOCT / Mapperatorinator.
@@ -58,14 +57,14 @@ lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750*
 
 ### 3.1 Hard blockers
 
-- [ ] **GPU path.** `scripts/train_stage1.py` and `scripts/generate.py` never move the model to
-      a device and `train.py` defaults to CPU, so they cannot use a GPU. Add `--device`, move the
-      model and tensors, and consider AMP.
+- [x] **GPU path.** `--device` (default `auto`) moves the model and tensors, and `--amp` adds
+      autocast + GradScaler; both CLIs and the training loop honour it.
 - [ ] **Server access and environment.** `~/.ssh/config` has `Kaichen` / `kc`, but the host key
       is not trusted (`Host key verification failed`) and no CUDA torch is confirmed. Install a
       CUDA build, confirm HF access, fetch the corpus, and regenerate the mel cache on the server
       (do not ship `.npy` files).
-- [ ] **Throughput.** Batch 1 whole-song is wasteful on a GPU; add gradient accumulation at minimum.
+- [x] **Throughput (first cut).** `--accum N` averages N micro-batches per optimizer step (a
+      padding-free effective batch). Variable-length padding/bucketing is still open.
 - [ ] **Length guard.** `--max-enc-tokens` still skips long songs even though banded attention
       makes them feasible; `max_bars` is now 1024 (corpus max 473), so the guard can be relaxed.
 - [ ] **Hyperparameters.** lr, schedule, epochs, hidden size (GOCT used 3+3, hidden 256, 8 heads;
@@ -88,7 +87,6 @@ lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750*
 
 ## 4. Verdict
 
-A **pilot** run can start on the current code (batch 1, length guard, no augmentation) once a GPU is
-reachable. A **formal** run should wait for section 3.1 (device path, server environment,
-accumulation) and section 3.2 (augmentation and loss weighting), otherwise it will be slow and
-under-regularised.
+The device/AMP and gradient-accumulation code gaps are closed, so a GPU **pilot** can start as soon
+as the server is reachable. A **formal** run still waits on the server environment (3.1) and on
+section 3.2 (augmentation and loss weighting), otherwise it will be under-regularised.

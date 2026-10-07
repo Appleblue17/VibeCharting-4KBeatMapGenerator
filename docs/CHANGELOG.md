@@ -15,6 +15,7 @@
 - `src/vc4k/attention.py`: genuinely sparse banded self-attention. It scores only the keys the mask allows (encoder: local window + per-bar summaries; decoder: causal window + preceding BARs), so training is `O(T*(band+bars))` instead of the dense `O(T^2)`. `BandedSelfAttention` keeps `nn.MultiheadAttention` parameter names; `BandedEncoderLayer`/`BandedDecoderLayer` and their stacks keep the `enc.layers.N`/`dec.layers.N` state-dict keys; `--attention dense` keeps the old masks as a reference.
 - `scripts/train_stage1.py`: `--attention {banded,dense}` and `--dropout` flags; the bar-position table is now `--max-bars` (default 1024) and is inferred from the checkpoint on `--eval-only` / `generate`.
 - `src/vc4k/samples.py`: shared local-sample helpers (`find_charts`, `find_audio`, `set_key`, `read_difficulty`, `parse_stem_strides`) and `tests/test_samples.py`; `train_stage1.py` and `generate.py` no longer duplicate them.
+- `--device` (default `auto`), `--amp` (autocast + GradScaler on CUDA) and `--accum N` (micro-batches per optimizer step) on `scripts/train_stage1.py`, and `--device` on `scripts/generate.py`; `train.resolve_device` resolves `auto`. The training loop in `src/vc4k/train.py` now accumulates gradients and supports AMP.
 - `docs/LITERATURE-NOTES.md`: quick reading notes on the 4K chart-generation literature (chart generation / symbolic music / audio front-end / backbones).
 - `docs/LITERATURE-REVIEW.md`: literature review mapping existing work to this project's design decisions and listing the gaps.
 - `refs/`: 24 paper PDFs covering charting, symbolic music, audio front-end, and backbones.
@@ -49,6 +50,7 @@
 ### Changed
 
 - Reorganized the docs: `SERVER-READINESS.md` is now the single status/readiness doc (it absorbed `NOTE.md`), the stale `BRAINSTORM.md` ideation file is removed, and `ARCHITECTURE.md` / `README.md` were corrected (cross-attention is dense, whole-song generation is the default, current test count and metrics).
+- The training and generation CLIs can now run on a GPU (`--device`) instead of being hard-wired to CPU.
 - Encoder/decoder self-attention now runs through the custom banded layers by default; existing checkpoints load unchanged because the parameter names and state-dict keys are preserved.
 - Organized the Stage 0 reproduction: GOCT code, scripts, tests and its own environment now live in a root-level `goct/` folder, fully separate from `src/vc4k` and `scripts/`; `src/vc4k/render.py` was split into `src/vc4k/osu_writer.py` (ours) and `goct/render.py` (GOCT token decoding).
 - Added the project's own environment: `scripts/setup_env.sh` builds `.venv` (numpy/scipy/soundfile/librosa/pytest + CPU torch). GOCT keeps its separate `.venv-goct` via `goct/setup_env.sh`.

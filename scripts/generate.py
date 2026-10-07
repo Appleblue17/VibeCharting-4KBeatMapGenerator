@@ -28,7 +28,7 @@ from vc4k.osz import package_osz
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import R, decode_notes, first_bar_of, from_ids
 from vc4k.samples import find_audio, parse_stem_strides, read_difficulty
-from vc4k.train import build_model
+from vc4k.train import build_model, resolve_device
 
 
 def main() -> int:
@@ -49,7 +49,10 @@ def main() -> int:
     parser.add_argument("--osz-dir", default=None, help="also package an importable .osz here")
     parser.add_argument("--attention", default=None, choices=("banded", "dense"),
                         help="override the checkpoint's attention mode")
+    parser.add_argument("--device", default="auto",
+                        help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
     args = parser.parse_args()
+    args.device = resolve_device(args.device)
 
     checkpoint = torch.load(args.ckpt, map_location="cpu")
     config = checkpoint.get("config", {})
@@ -68,8 +71,10 @@ def main() -> int:
         max_tokens=state["dec_pos.weight"].shape[0],
     )
     model.load_state_dict(state)
+    model.to(args.device)
     model.eval()
-    print("loaded", args.ckpt, "({} params)".format(sum(p.numel() for p in model.parameters())))
+    print("loaded", args.ckpt, "({} params, device {})".format(
+        sum(p.numel() for p in model.parameters()), args.device))
 
     osu_path = Path(args.osu)
     beatmap = load(osu_path)
@@ -82,7 +87,7 @@ def main() -> int:
     difficulty = args.difficulty
     if difficulty is None:
         difficulty = read_difficulty(osu_path.parent)
-    difficulty_tensor = torch.tensor([[float(difficulty)]])
+    difficulty_tensor = torch.tensor([[float(difficulty)]], device=args.device)
     band = config.get("band", 16)
     enc_band = config.get("enc_band", 64)
 
@@ -102,7 +107,7 @@ def main() -> int:
         bar_slots = [R * schedule.meter_of_bar(bar) for bar in range(first, last_bar + 1)]
         crop = crop_mel(mel, schedule, first, last_bar - first + 1)
         heads, states = model.generate(
-            torch.tensor(crop[None], dtype=torch.float32),
+            torch.tensor(crop[None], dtype=torch.float32, device=args.device),
             difficulty_tensor,
             max_steps=len(bar_slots) + sum(bar_slots) + 8,
             meter=schedule.meter_of_bar(first),
@@ -121,7 +126,7 @@ def main() -> int:
             bar_slots = [R * schedule.meter_of_bar(bar) for bar in range(start, start + args.n_bars)]
             crop = crop_mel(mel, schedule, start, args.n_bars)
             heads, states = model.generate(
-                torch.tensor(crop[None], dtype=torch.float32),
+                torch.tensor(crop[None], dtype=torch.float32, device=args.device),
                 difficulty_tensor,
                 max_steps=args.n_bars * (R * meter + 1) + 8,
                 meter=meter,

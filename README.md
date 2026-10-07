@@ -35,7 +35,7 @@ Stage 0 GOCT environment):
 
 Run everything from the repository root. Check the setup:
 
-    .venv/bin/python -m pytest -q        # 106 tests
+    .venv/bin/python -m pytest -q        # 109 tests
 
 ## Data
 
@@ -59,7 +59,9 @@ Add `--crop` to train on fixed `--n-bars` windows instead (much faster on CPU, b
 its earlier context). Self-attention is **banded and sparse** by default, so whole-song training is
 `O(T*(band+bars))` rather than `O(T^2)`; `--attention dense` uses the old full `T x T` masks
 for equivalence tests. The audio stem defaults to the ConvNeXt-style `--stem-strides 1,2,2,2`; pass
-`4,2,2` for a coarser rate or `""` for the legacy stem. Mel is cached under `data/vc4k/mel/`;
+`4,2,2` for a coarser rate or `""` for the legacy stem. Training is CPU by default; `--device cuda`
+(or `--device auto`) uses a GPU, `--amp` adds autocast/GradScaler, and `--accum N` averages N
+micro-batches per optimizer step (a padding-free effective batch). Mel is cached under `data/vc4k/mel/`;
 checkpoints and the log go to `data/vc4k/out/`. Validation holds out whole beatmapsets, so no song
 appears in both splits.
 

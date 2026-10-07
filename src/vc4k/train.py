@@ -14,6 +14,13 @@ from .model import STATE_CLASSES, VC4KModel
 from .tokenizer import HEAD_POS_BASE
 
 
+def resolve_device(value: str = "auto") -> str:
+    """Turn "auto" into cuda when it is available; otherwise pass the value through."""
+    if value == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return value
+
+
 def example_to_tensors(example: Example, device: str = "cpu"):
     mel = torch.tensor(example.mel[None], dtype=torch.float32, device=device)
     difficulty = torch.tensor([[example.difficulty]], dtype=torch.float32, device=device)
@@ -137,29 +144,49 @@ def train_steps(
     optimizer: torch.optim.Optimizer | None = None,
     start_step: int = 0,
     on_step=None,
+    accum: int = 1,
+    amp: bool = False,
 ):
-    """Random-example gradient steps (batch size 1); returns the loss history.
+    """Random-example gradient steps; returns the mean loss of each optimizer step.
 
-    Pass an existing optimizer + start_step to resume, and on_step(step, loss, head, state,
-    optimizer) to log or checkpoint while training.
+    One optimizer step consumes accum micro-batches (random examples) and reports their mean
+    loss, so a GPU can use a larger effective batch without padding. amp enables autocast +
+    GradScaler on CUDA. Pass an existing optimizer + start_step to resume, and on_step(step, loss,
+    head, state, optimizer) to log or checkpoint while training.
     """
     if optimizer is None:
         optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    device_type = torch.device(device).type
+    amp = amp and device_type == "cuda"
+    scaler = torch.amp.GradScaler(device_type, enabled=True) if amp else None
     generator = torch.Generator().manual_seed(seed + start_step)
     history = []
     model.train()
     for step in range(start_step, steps):
-        index = int(torch.randint(len(examples), (1,), generator=generator))
         optimizer.zero_grad()
-        total, head, state = batch_loss(
-            model, examples[index], device, band=band, enc_band=enc_band
-        )
-        total.backward()
-        optimizer.step()
-        value = float(total.detach())
-        history.append(value)
+        total = head = state = 0.0
+        for _ in range(accum):
+            index = int(torch.randint(len(examples), (1,), generator=generator))
+            with torch.autocast(device_type=device_type, enabled=amp):
+                micro_total, micro_head, micro_state = batch_loss(
+                    model, examples[index], device, band=band, enc_band=enc_band
+                )
+            scaled = micro_total / accum
+            if scaler:
+                scaler.scale(scaled).backward()
+            else:
+                scaled.backward()
+            total += float(micro_total.detach()) / accum
+            head += micro_head / accum
+            state += micro_state / accum
+        if scaler:
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            optimizer.step()
+        history.append(total)
         if on_step is not None:
-            on_step(step + 1, value, head, state, optimizer)
+            on_step(step + 1, total, head, state, optimizer)
     return history
 
 

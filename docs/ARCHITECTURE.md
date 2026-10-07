@@ -152,8 +152,10 @@ swappable for a one-shot bipartite variant (§7.5).
 ## 7. Training
 
 - **Sequences:** one whole song per training sequence (no windowing); banded attention scores only
-  the allowed keys (`attention.py`); iterate with batch 1 + gradient accumulation, or bucket songs
-  by length.
+  the allowed keys (`attention.py`). `--accum N` averages N micro-batches per optimizer step
+  (padding-free effective batch); variable-length padding/bucketing is still open.
+- **Hardware:** `--device` selects `cuda`/`cpu` (default `auto`); `--amp` enables autocast +
+  GradScaler on CUDA.
 - **Loss masking:** per-head cross-entropy over **every** target row (padding excepted). Do not copy
   GOCT's `model_output[:,:,-50:]` restriction, which likely explains its weak sparse-chart results.
 - **Objective:** cross-entropy per head; label smoothing (GOCT used 0.02).
@@ -177,7 +179,7 @@ swappable for a one-shot bipartite variant (§7.5).
 
 **Status (implemented).** `generate(use_cache=True)` (the default) and `scripts/generate.py` do a
 single pass over the whole chart with the incremental cache; `--crop` is only for fast CPU smoke
-tests. Both are CPU-only until the device flag in `SERVER-READINESS.md` section 3.1 lands.
+tests. `--device` (default `auto`) runs either CLI on a GPU.
 
 ## 9. Evaluation
 

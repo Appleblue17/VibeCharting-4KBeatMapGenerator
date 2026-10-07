@@ -31,7 +31,7 @@ from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.tokenizer import from_ids
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
-from vc4k.train import build_model, mean_loss, train_steps
+from vc4k.train import build_model, mean_loss, resolve_device, train_steps
 
 
 def mel_for(folder: Path, audio: Path, schedule, cache: Path):
@@ -65,8 +65,8 @@ def evaluate_examples(model, examples, args, count: int | None = None) -> None:
     reports = []
     for index, example in enumerate(examples[:count]):
         heads, states = model.generate(
-            torch.tensor(example.mel[None], dtype=torch.float32),
-            torch.tensor([[example.difficulty]]),
+            torch.tensor(example.mel[None], dtype=torch.float32, device=args.device),
+            torch.tensor([[example.difficulty]], device=args.device),
             max_steps=len(example.head_ids) + 8,
             meter=example.meter,
             band=args.band,
@@ -114,6 +114,11 @@ def main() -> int:
                         help="skip whole songs whose encoder length exceeds this (memory guard)")
     parser.add_argument("--limit", type=int, default=None, help="use only the first N charts")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--device", default="auto",
+                        help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
+    parser.add_argument("--accum", type=int, default=1,
+                        help="micro-batches per optimizer step (effective batch size, no padding)")
+    parser.add_argument("--amp", action="store_true", help="autocast + GradScaler on CUDA")
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--save-every", type=int, default=200)
     parser.add_argument("--val-every", type=int, default=0,
@@ -128,6 +133,7 @@ def main() -> int:
     parser.add_argument("--crop", action="store_true",
                         help="train on fixed --n-bars crops (default: one whole-chart sequence)")
     args = parser.parse_args()
+    args.device = resolve_device(args.device)
     stem_strides = parse_stem_strides(args.stem_strides)
     if stem_strides:
         args.conv_stride = 1
@@ -201,8 +207,9 @@ def main() -> int:
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
-        print("parameters", sum(p.numel() for p in model.parameters()))
+        print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
         model.load_state_dict(state)
+        model.to(args.device)
         print("loaded", args.out)
     else:
         model = build_model(
@@ -211,7 +218,8 @@ def main() -> int:
             dropout=args.dropout, attention=args.attention, max_bars=args.max_bars,
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
         )
-        print("parameters", sum(p.numel() for p in model.parameters()))
+        model.to(args.device)
+        print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
 
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -244,17 +252,22 @@ def main() -> int:
                 save_checkpoint(out, model, opt, step, config)
             if args.val_every and step % args.val_every == 0:
                 value = mean_loss(
-                    model, validation, band=args.band, enc_band=args.enc_band
+                    model, validation, band=args.band, enc_band=args.enc_band, device=args.device
                 )
                 print("  step {:6d}  val loss {:.4f}".format(step, value), flush=True)
 
-        before = mean_loss(model, validation, band=args.band, enc_band=args.enc_band)
+        before = mean_loss(
+            model, validation, band=args.band, enc_band=args.enc_band, device=args.device
+        )
         history = train_steps(
             model, train_examples, steps=args.steps, lr=args.lr,
-            band=args.band, enc_band=args.enc_band, seed=args.seed,
+            band=args.band, enc_band=args.enc_band, seed=args.seed, device=args.device,
             optimizer=optimizer, start_step=start_step, on_step=on_step,
+            accum=args.accum, amp=args.amp,
         )
-        after = mean_loss(model, validation, band=args.band, enc_band=args.enc_band)
+        after = mean_loss(
+            model, validation, band=args.band, enc_band=args.enc_band, device=args.device
+        )
         print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
             history[0], history[-1], before, after))
         save_checkpoint(out, model, optimizer, args.steps, config)
