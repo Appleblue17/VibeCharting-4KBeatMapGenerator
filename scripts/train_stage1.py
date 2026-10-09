@@ -74,6 +74,12 @@ def compute_class_weights(model, examples, args):
         head_weight = class_weights(
             head_counts, power[args.head_weighting], args.max_weight
         ).to(args.device)
+        # BAR and EOS are structural, not part of the imbalanced position distribution. EOS occurs
+        # once per song, so inverse-frequency weighting pushes it to the clip (value 10) and the
+        # decoder learns to terminate immediately - the aggressive ablation collapsed that way.
+        # Keep both at 1 and weight only the POS values.
+        head_weight[0] = 1.0
+        head_weight[1] = 1.0
         print("head weights: BAR {:.3f} EOS {:.3f} POS0 {:.3f} POS6 {:.3f} POS12 {:.3f}".format(
             head_weight[0], head_weight[1], head_weight[HEAD_POS_BASE],
             head_weight[HEAD_POS_BASE + 6], head_weight[HEAD_POS_BASE + 12]))
