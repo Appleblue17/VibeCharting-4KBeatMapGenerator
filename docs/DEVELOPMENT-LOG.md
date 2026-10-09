@@ -796,35 +796,41 @@ evaluation should sample.
    ~1.5 reference); sampling the head hot and the states cooler, or sampling the joint pattern,
    should be better.
 
-## Is row under-generation a second EOS problem? No - it is the same position collapse
 
-Measured the structural head confusion (teacher-forced) after fixing a class-label swap in the
-diagnostic, plus the rows-per-bar distribution:
+## Greedy decoding collapses to a deterministic 8-slot template
 
-| target \ predicted | BAR | POS | EOS |
-|---|---|---|---|
-| BAR | 81.0% | 19.0% | 0.0% |
-| POS | 2.0% | 98.0% | 0.0% |
-| EOS | 25.0% | 75.0% | 0.0% |
+The rows-per-bar table looked suspiciously uniform, so it was re-measured exactly (all figures below
+are the **greedy/argmax** decode, not sampling):
 
 ```
 rows/bar   reference   generated
-    1-2          12           0
-    3-4          17           0
-    5-7          37           0
-   8-11         141         473
-  12-15         135           0
-    16+         131           0
+      1           7           0
+      3           6           0
+      5          14           0
+      7          12           0
+      8          53         473
+     11          35           0
+     12          41           0
+     16          45           0
+     20          16           0
+    >20          57           0
+distinct generated row counts: [8]
 mean rows/bar: reference 12.72   generated 8.00
 ```
 
-**The model does not advance bars prematurely.** Only 2.0% of POS targets are predicted as BAR; if
-anything it *fails* to advance on 19% of BAR targets. The row deficit is instead a direct
-consequence of the position collapse: the coarse grid has exactly 4 quarter + 4 eighth = **8 slots
-per bar**, greedy decoding only ever uses those, and so **all 473 generated bars sit in the 8-11
-bucket**. The reference averages 12.72 rows/bar because it uses 16ths and finer. Sampling, which
-restores fine positions, also raises rows/bar (T=1.3 -> ~10.5).
+**Every one of the 473 generated bars has exactly 8 rows, across four different songs.** The value
+is structural: `subdivision_of` is beat-relative while `pos` is bar-relative, so the coarse grid is
+4 quarter slots (`pos % 48 == 0`) + 4 eighth slots (`pos % 48 == 24`) = **8 positions per bar**.
+Greedy decoding fills all of them in order and then emits BAR - a deterministic coarse-grid template,
+independent of the audio. The reference spreads from 1 to >20 rows/bar, so the model is reproducing
+neither sparse sections nor dense runs.
 
-EOS is a separate and genuine failure - 0% recall, the model never emits it - but it is masked by
-the `max_bars` cap, so it is not what limits the row count. **Row under-generation and the fine-note
-collapse are one problem, not two.**
+Consequences:
+- The row "under-generation" is not a stopping decision; it is a fixed template (hence zero variance).
+- The apparent 100% BAR agreement is partly an artefact: `max_bars` forces the bar count, so the model
+  is not really predicting bar boundaries.
+- Any metric computed under greedy measures this template, not the model's content distribution.
+
+Sampling breaks the template: mean rows/bar rises from 8.0 (T=0) to ~9.3 (T=1.0) and ~10.5 (T=1.3),
+and fine subdivisions appear (0% -> 21.8% -> 42.3%). **Inference and evaluation should sample by
+default; the trainer's built-in eval still uses greedy.**

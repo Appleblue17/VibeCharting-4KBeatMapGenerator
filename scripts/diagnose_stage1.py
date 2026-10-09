@@ -400,14 +400,18 @@ def run_split(model, args, split: str):
     print("  -> on POS targets, predicted some POS (not structural):{:.2f}%".format(
         100 * confusion_total[1][1] / max(1, sum(confusion_total[1]))))
 
-    print("\n--- rows per bar: reference vs generated ---")
-    print("  {:>10s}  {:>10s}  {:>10s}".format("rows/bar", "reference", "generated"))
-    buckets = [(0, 1), (1, 3), (3, 5), (5, 8), (8, 12), (12, 16), (16, 999)]
-    for low, high in buckets:
-        ref = sum(ref_rows_hist[k] for k in range(low, high))
-        gen = sum(gen_rows_hist[k] for k in range(low, high))
-        print("  {:>10s}  {:>10d}  {:>10d}".format(
-            "{}-{}".format(low, high - 1) if high < 999 else "{}+".format(low), ref, gen))
+    print("\n--- rows per bar: reference vs generated (exact) ---")
+    print("  {:>6s}  {:>10s}  {:>10s}".format("value", "reference", "generated"))
+    top = max([0] + list(ref_rows_hist) + list(gen_rows_hist))
+    for value in range(0, min(top, 20) + 1):
+        print("  {:>6d}  {:>10d}  {:>10d}".format(
+            value, ref_rows_hist.get(value, 0), gen_rows_hist.get(value, 0)))
+    if top > 20:
+        print("  {:>6s}  {:>10d}  {:>10d}".format(
+            ">20",
+            sum(v for k, v in ref_rows_hist.items() if k > 20),
+            sum(v for k, v in gen_rows_hist.items() if k > 20)))
+    print("  distinct generated row counts: {}".format(sorted(gen_rows_hist)))
     ref_mean = (sum(k * v for k, v in ref_rows_hist.items())
                 / max(1, sum(ref_rows_hist.values())))
     gen_mean = (sum(k * v for k, v in gen_rows_hist.items())
