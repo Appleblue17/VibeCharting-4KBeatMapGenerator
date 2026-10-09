@@ -130,6 +130,28 @@ def test_state_input_preserves_column_identity():
     assert torch.allclose(model._state_input(left), model._state_input(same))
 
 
+def test_generate_temperature_is_deterministic_per_seed_and_valid():
+    from vc4k.model import HEAD_BAR
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(3).randn(48 * 4 * 2, 80).astype(np.float32)
+    example = whole_song_example(beatmap, schedule, mel)
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4, dropout=0.0,
+                        n_mels=80)
+    kwargs = dict(max_steps=6, meter=example.meter, band=8, enc_band=32,
+                  bar_slots=example.bar_slots, temperature=1.0, top_k=4)
+    first, _ = model.generate(torch.tensor(example.mel[None], dtype=torch.float32),
+                              torch.tensor([[0.0]]), seed=11, **kwargs)
+    second, _ = model.generate(torch.tensor(example.mel[None], dtype=torch.float32),
+                               torch.tensor([[0.0]]), seed=11, **kwargs)
+    assert first == second                      # same seed -> same sample
+    assert first[0] == HEAD_BAR                 # still a valid stream
+    greedy, _ = model.generate(torch.tensor(example.mel[None], dtype=torch.float32),
+                               torch.tensor([[0.0]]), max_steps=6, meter=example.meter, band=8,
+                               enc_band=32, bar_slots=example.bar_slots)
+    assert greedy[0] == HEAD_BAR
+
+
 def test_pick_next_can_forbid_eos():
     from vc4k.model import HEAD_BAR, HEAD_EOS
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4, dropout=0.0)

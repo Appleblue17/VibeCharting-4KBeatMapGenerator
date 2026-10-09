@@ -40,7 +40,7 @@ from vc4k.model import STATE_CLASSES
 from vc4k.osu import load
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.timing import TimingSchedule, has_sane_timing
-from vc4k.tokenizer import HEAD_POS_BASE, R, from_ids
+from vc4k.tokenizer import BAR, HEAD_POS_BASE, NONE, POS, R, from_ids
 from vc4k.train import build_model, resolve_device
 
 HEAD_EOS = 1
@@ -362,6 +362,8 @@ def run_split(model, args, split: str):
         forced_generation_total["bars_generated"] / forced_generation_total["bars_reference"]))
     print("  songs ending on EOS    {} / {}".format(
         forced_generation_total["ended_eos"], len(examples)))
+    if args.temperature_sweep:
+        temperature_sweep(model, examples, args)
     if args.difficulty_sweep:
         difficulty_sweep(model, examples, args)
 
@@ -370,6 +372,53 @@ def run_split(model, args, split: str):
         print("  {:<12s} eos-allowed {:6d}   fixed-length {:6d}   ref {:6d}".format(
             label, predicted_subdiv[label], forced_predicted_subdiv[label],
             reference_subdiv[label]))
+
+
+def temperature_sweep(model, examples, args):
+    """Sample each chart at several temperatures: does decoding change the output distribution?"""
+    values = [float(v) for v in args.temperature_sweep.split(",") if v.strip()]
+    references = [from_ids(e.head_ids, e.state_ids) for e in examples]
+    reference_events = [events(r) for r in references]
+    total_reference = sum(len(e) for e in reference_events)
+    fine_reference = sum(
+        1 for e in reference_events for _, pos, _, _ in e
+        if subdivision_of(pos) not in ("quarter", "8th")
+    )
+    print("\n--- temperature sweep ({} charts, top_k={}) ---".format(len(examples), args.top_k))
+    print("  reference: {:.1f} events/chart, fine(16th+) {:.1f}%".format(
+        total_reference / len(examples), 100 * fine_reference / max(1, total_reference)))
+    print("  {:>5s}  {:>9s}  {:>12s}  {:>11s}  {:>10s}  {:>9s}".format(
+        "T", "micro-F1", "events/chart", "fine(16th+)", "cells/row", "rows/bar"))
+    for value in values:
+        reports = []
+        total_events = 0
+        fine_events = 0
+        cells = 0
+        rows = 0
+        for example, reference in zip(examples, references):
+            mel = torch.tensor(example.mel[None], dtype=torch.float32, device=args.device)
+            difficulty = torch.tensor([[example.difficulty]], device=args.device)
+            heads, states = model.generate(
+                mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+                band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
+                max_bars=example.n_bars, min_bars=example.n_bars,
+                temperature=value, top_k=args.top_k, seed=args.seed,
+            )
+            tokens = from_ids(heads, states)
+            reports.append(evaluate_tokens(tokens, reference))
+            for token in tokens:
+                if token.kind == POS:
+                    count = sum(1 for state in token.states if state != NONE)
+                    rows += 1
+                    cells += count
+                    total_events += count
+                    if subdivision_of(token.pos) not in ("quarter", "8th"):
+                        fine_events += count
+        merged = merge_reports(reports)
+        print("  {:>5.2f}  {:>9.4f}  {:>12.1f}  {:>10.1f}%  {:>10.2f}  {:>9.2f}".format(
+            value, merged.overall, total_events / len(examples),
+            100 * fine_events / max(1, total_events), cells / max(1, rows),
+            rows / len(examples)))
 
 
 def difficulty_sweep(model, examples, args):
@@ -415,6 +464,9 @@ def main() -> int:
     parser.add_argument("--enc-band", type=int, default=64)
     parser.add_argument("--crop", action="store_true")
     parser.add_argument("--n-bars", type=int, default=2)
+    parser.add_argument("--temperature-sweep", default="",
+                        help="comma-separated sampling temperatures to compare against greedy, e.g. 0,0.8,1.0")
+    parser.add_argument("--top-k", type=int, default=0, help="restrict sampling to the top k tokens")
     parser.add_argument("--difficulty-sweep", default="",
                         help="comma-separated difficulty overrides to test conditioning, e.g. 1,3,5,7")
     parser.add_argument("--attention", default="banded", choices=("banded", "dense"))

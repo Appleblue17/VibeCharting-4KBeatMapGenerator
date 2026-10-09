@@ -318,23 +318,60 @@ class VC4KModel(nn.Module):
         state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
         return head_logits, state_logits
 
-    def _pick_next(self, head_logits, state_logits, meter: int, forbid_eos: bool = False):
-        """Greedy next token and its per-key states from the last row's logits.
+    @staticmethod
+    def _sample(logits: torch.Tensor, temperature: float, top_k: int, generator) -> int:
+        """Draw one index from softmax(logits / temperature), optionally restricted to top-k."""
+        scores = logits / temperature
+        if top_k and top_k > 0:
+            k = min(top_k, scores.numel())
+            threshold = scores.topk(k).values[..., -1]
+            scores = torch.where(
+                scores < threshold, torch.full_like(scores, float("-inf")), scores
+            )
+        probabilities = torch.softmax(scores, dim=-1)
+        total = float(probabilities.sum())
+        if not (total > 0.0) or total != total:  # all-masked or NaN -> fall back to argmax
+            return int(torch.argmax(logits))
+        return int(torch.multinomial(probabilities, 1, generator=generator).squeeze(-1))
 
-        forbid_eos masks EOS so a decode with a known length cannot stop early.
+    def _pick_next(
+        self,
+        head_logits,
+        state_logits,
+        meter: int,
+        forbid_eos: bool = False,
+        temperature: float = 0.0,
+        top_k: int = 0,
+        generator=None,
+    ):
+        """Next token and its per-key states from the last row's logits.
+
+        forbid_eos masks EOS so a decode with a known length cannot stop early. temperature > 0
+        samples instead of taking the argmax: the chart target is multimodal (many valid charts per
+        audio), so per-step argmax follows the marginal and collapses onto the coarse grid.
         """
+        sampling = bool(temperature and temperature > 0)
         logits = head_logits[0, -1].clone()
         logits[HEAD_POS_BASE + R * meter :] = float("-inf")
         if forbid_eos:
             logits[HEAD_EOS] = float("-inf")
-        nxt = int(torch.argmax(logits))
+        nxt = (
+            self._sample(logits, temperature, top_k, generator)
+            if sampling
+            else int(torch.argmax(logits))
+        )
         if nxt in (HEAD_BAR, HEAD_EOS):
             return nxt, [0] * COLUMNS
+        states = state_logits[0, -1]
+        if sampling:
+            best = [self._sample(states[column], temperature, top_k, generator)
+                    for column in range(COLUMNS)]
+        else:
+            best = [int(v) for v in states.argmax(dim=-1)]
         # A POS row must carry at least one non-none state (LITERATURE-REVIEW.md 7.3).
-        row = state_logits[0, -1].clone()
-        row[:, 0] = float("-inf")
-        best = [int(v) for v in state_logits[0, -1].argmax(dim=-1)]
         if not any(best):
+            row = states.clone()
+            row[:, 0] = float("-inf")
             key = int(row.max(dim=-1).values.argmax())
             best[key] = int(row[key].argmax())
         return nxt, best
@@ -352,25 +389,38 @@ class VC4KModel(nn.Module):
         bar_slots: list[int] | None = None,
         max_bars: int | None = None,
         min_bars: int | None = None,
+        temperature: float = 0.0,
+        top_k: int = 0,
+        seed: int | None = None,
         use_cache: bool = True,
     ):
-        """Greedy decode. Returns (head_ids, state_ids); starts with the stream's first BAR.
+        """Decode a chart. Returns (head_ids, state_ids); starts with the stream's first BAR.
 
         use_cache runs the incremental KV-cache path. max_bars stops after that many bars, which
         keeps a model that has not learned EOS from running past the song length. min_bars forbids
         EOS until that many bars exist, so a known chart length does not depend on a stopping token
-        the model barely learns (see docs/DEVELOPMENT-LOG.md).
+        the model barely learns. temperature > 0 samples from softmax(logits / temperature)
+        (optionally restricted to top_k); temperature 0 is greedy argmax.
+
+        Greedy decoding is wrong for this task: the target is multimodal, so per-step argmax follows
+        the marginal mode and collapses onto the coarse grid. Sampling is the default way to draw a
+        plausible chart (see docs/DEVELOPMENT-LOG.md).
         """
+        generator = None
+        if temperature and temperature > 0:
+            generator = torch.Generator(device=mel.device)
+            generator.manual_seed(0 if seed is None else int(seed))
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, max_steps=max_steps, meter=meter, band=band,
             enc_band=enc_band, bar_slots=bar_slots, max_bars=max_bars, min_bars=min_bars,
+            temperature=temperature, top_k=top_k, generator=generator,
         )
 
     @torch.no_grad()
     def _generate_uncached(
         self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None,
-        min_bars=None,
+        min_bars=None, temperature=0.0, top_k=0, generator=None,
     ):
         self.eval()
         device = mel.device
@@ -387,6 +437,7 @@ class VC4KModel(nn.Module):
             nxt, best = self._pick_next(
                 head_logits, state_logits, meter,
                 forbid_eos=min_bars is not None and bars < min_bars,
+                temperature=temperature, top_k=top_k, generator=generator,
             )
             if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
                 break
@@ -401,7 +452,7 @@ class VC4KModel(nn.Module):
     @torch.no_grad()
     def _generate_cached(
         self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None,
-        min_bars=None,
+        min_bars=None, temperature=0.0, top_k=0, generator=None,
     ):
         self.eval()
         device = mel.device
@@ -425,6 +476,7 @@ class VC4KModel(nn.Module):
             nxt, best = self._pick_next(
                 head_logits, state_logits, meter,
                 forbid_eos=min_bars is not None and bars < min_bars,
+                temperature=temperature, top_k=top_k, generator=generator,
             )
             if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
                 break
