@@ -213,6 +213,10 @@ class VC4KModel(nn.Module):
         )
         self.head_emb = nn.Embedding(head_vocab, d_model)
         self.state_emb = nn.Embedding(STATE_CLASSES, d_model)
+        # The previous row's four per-key states must keep their column identity: summing a single
+        # shared embedding over the columns makes [tap,none,none,none] and [none,none,none,tap]
+        # identical, which hides exactly the stream/jack/column information the decoder needs.
+        self.state_proj = nn.Linear(COLUMNS * d_model, d_model)
         self.dec_pos = nn.Embedding(max_tokens, d_model)
         self.diff = nn.Linear(1, d_model)
         self.dec = DecoderStack(
@@ -220,6 +224,15 @@ class VC4KModel(nn.Module):
         )
         self.head_out = nn.Linear(d_model, head_vocab)
         self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
+
+    def _state_input(self, state_in: torch.Tensor) -> torch.Tensor:
+        """Column-resolved embedding of a row's four key states.
+
+        state_in is [batch, length, COLUMNS]; the per-column embeddings are concatenated (so the
+        columns stay distinguishable) and projected back to d_model.
+        """
+        parts = [self.state_emb(state_in[..., column]) for column in range(COLUMNS)]
+        return self.state_proj(torch.cat(parts, dim=-1))
 
     def encode(
         self,
@@ -238,7 +251,13 @@ class VC4KModel(nn.Module):
         # (R * meter), so meter changes work; without it we assume one constant meter.
         if enc_band is not None and (bar_slots or meter):
             if bar_slots:
-                counts = [slots // self.conv_stride for slots in bar_slots if slots > 0]
+                # A bar shorter than one stem token would mean-pool an empty slice -> NaN, so drop
+                # those bars instead of letting a NaN reach the encoder.
+                counts = [
+                    slots // self.conv_stride
+                    for slots in bar_slots
+                    if slots // self.conv_stride > 0
+                ]
             else:
                 tokens_per_bar = (R * meter) // self.conv_stride
                 counts = [tokens_per_bar] * (frames // tokens_per_bar)
@@ -285,7 +304,7 @@ class VC4KModel(nn.Module):
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         batch, length = head_in.shape
         x = self.head_emb(head_in)
-        x = x + self.state_emb(state_in).sum(dim=2)
+        x = x + self._state_input(state_in)
         x = x + self.dec_pos(torch.arange(length, device=x.device))
         x = x + self.diff(difficulty).unsqueeze(1)
         if band is None:
@@ -395,7 +414,7 @@ class VC4KModel(nn.Module):
         for position in range(max_steps):
             previous_head = heads[-1]
             x = self.head_emb(torch.tensor([[previous_head]], device=device))
-            x = x + self.state_emb(torch.tensor([[states[-1]]], device=device)).sum(dim=2)
+            x = x + self._state_input(torch.tensor([[states[-1]]], device=device))
             x = x + self.dec_pos(torch.tensor([position], device=device))
             x = x + self.diff(difficulty).unsqueeze(1)
             is_bar = previous_head == HEAD_BAR

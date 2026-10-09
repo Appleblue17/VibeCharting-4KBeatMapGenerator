@@ -121,6 +121,15 @@ def test_train_steps_accumulation_keeps_one_history_entry_per_step():
     assert all(value == value for value in history)  # finite, not NaN
 
 
+def test_state_input_preserves_column_identity():
+    model = build_model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4, dropout=0.0)
+    left = torch.tensor([[[1, 0, 0, 0]]])    # tap in column 0
+    right = torch.tensor([[[0, 0, 0, 1]]])   # tap in column 3 (same multiset, different column)
+    assert not torch.allclose(model._state_input(left), model._state_input(right))
+    same = torch.tensor([[[1, 0, 0, 0]]])
+    assert torch.allclose(model._state_input(left), model._state_input(same))
+
+
 def test_pick_next_can_forbid_eos():
     from vc4k.model import HEAD_BAR, HEAD_EOS
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4, dropout=0.0)
