@@ -12,3 +12,5 @@ data/
 
 # HPC portal reference HTML (not part of the source tree)
 /*.html
+# Private cluster runbook (credentials/paths); kept locally, never committed
+/docs/HPC.md
