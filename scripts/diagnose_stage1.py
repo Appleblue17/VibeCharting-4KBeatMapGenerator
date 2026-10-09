@@ -387,8 +387,8 @@ def temperature_sweep(model, examples, args):
     print("\n--- temperature sweep ({} charts, top_k={}) ---".format(len(examples), args.top_k))
     print("  reference: {:.1f} events/chart, fine(16th+) {:.1f}%".format(
         total_reference / len(examples), 100 * fine_reference / max(1, total_reference)))
-    print("  {:>5s}  {:>9s}  {:>12s}  {:>11s}  {:>10s}  {:>9s}".format(
-        "T", "micro-F1", "events/chart", "fine(16th+)", "cells/row", "rows/bar"))
+    print("  {:>5s}  {:>9s}  {:>12s}  {:>11s}  {:>10s}  {:>11s}".format(
+        "T", "micro-F1", "events/chart", "fine(16th+)", "cells/row", "rows/chart"))
     for value in values:
         reports = []
         total_events = 0

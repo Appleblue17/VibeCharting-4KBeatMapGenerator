@@ -765,3 +765,33 @@ generation still emits only quarter and 8th (0 of 2605 reference fine rows). Bec
 multimodal - one audio admits many valid charts - per-step argmax follows the *marginal* mode (the
 coarse grid) even though the conditional given the reference's prefix is fine. That is a **decoding**
 problem (sampling / beam), not a head-capacity problem.
+
+## Temperature sampling: greedy argmax was the cause of the fine-note collapse
+
+**Test.** `generate` gained `temperature`, `top_k` and `seed`; sampling applies to both the head and
+the per-key states. Sweeping T on the fixed checkpoint (3 held-out songs; reference 2296
+events/chart, 32.7% fine):
+
+| T | micro-F1 | events/chart | fine (16th+) | cells/row |
+|---|---|---|---|---|
+| 0.00 (greedy) | 0.3157 | 1227 | **0.0%** | 1.39 |
+| 0.70 | **0.3471** | 1810 | 6.2% | 1.98 |
+| 1.00 | 0.2689 | 2116 | **21.8%** | 2.07 |
+| 1.30 | 0.1770 | 2565 | **42.3%** | 2.22 |
+| *reference* | - | *2296* | *32.7%* | *~1.5* |
+
+**Conclusion.** The decoder was the cause, not the head: greedy emits **0** fine notes while the
+model's conditional given the reference prefix puts 0.369 of its position mass on fine slots.
+Sampling at T=1.0 emits 21.8% fine and T=1.3 42.3% against a reference of 32.7%. Inference and
+evaluation should sample.
+
+**Two secondary findings.**
+1. F1 peaks at a *moderate* temperature (0.7), not at the temperature that best matches the
+   subdivision mix. Because the metric compares against one reference, higher T produces different
+   but plausible notes that count as false positives - so reference-F1 and rhythmic fidelity have
+   different optima.
+2. The model still under-generates rows at every temperature (880 rows/chart greedy, 1021 at T=1.0,
+   vs 1448 reference), a recall gap independent of decoding.
+3. Sampling the four column states independently over-produces chords (2.07 cells/row at T=1.0 vs
+   ~1.5 reference); sampling the head hot and the states cooler, or sampling the joint pattern,
+   should be better.
