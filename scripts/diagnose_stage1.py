@@ -153,6 +153,20 @@ def diagnose_example(model, example, args):
             by_class[name] = (float((pred_head[mask] == target_head[mask]).float().mean())
                               if bool(mask.any()) else float("nan"))
 
+        # Confusion over the structural classes: predicting BAR on a POS target is a premature
+        # "advance to the next bar", the row-level analogue of early EOS.
+        def to_class(ids):
+            # Class order BAR=0, POS=1, EOS=2 so it matches the printed labels.
+            return torch.where(ids == 0, torch.zeros_like(ids),
+                               torch.where(ids == 1, torch.full_like(ids, 2),
+                                           torch.full_like(ids, 1)))
+        target_class = to_class(target_head)
+        pred_class = to_class(pred_head)
+        confusion = [
+            [int(((target_class == t) & (pred_class == p)).sum()) for p in range(3)]
+            for t in range(3)
+        ]
+
         pos_tokens = target_head >= HEAD_POS_BASE
         vocab = probabilities.shape[-1]
         pos_ids = torch.arange(HEAD_POS_BASE, vocab, device=probabilities.device)
@@ -240,8 +254,24 @@ def diagnose_example(model, example, args):
         ended_eos=int(bool(forced_ids) and forced_ids[-1] == HEAD_EOS),
     )
 
+    def rows_per_bar(ids):
+        counts, current = [], 0
+        for value in ids:
+            value = int(value)
+            if value == 0:                       # BAR closes the previous bar
+                if counts or current:
+                    counts.append(current)
+                current = 0
+            elif value >= 2:                     # POS row
+                current += 1
+        if current:
+            counts.append(current)
+        return counts
+
     return {
         "accuracy": accuracy, "by_class": by_class, "position": position, "state": state,
+        "confusion": confusion,
+        "gen_rows": rows_per_bar(generated_ids), "ref_rows": rows_per_bar(reference_ids),
         "tf_report": tf_report, "greedy_report": greedy_report,
         "greedy_pred": greedy_pred, "reference": reference, "generation": generation,
         "forced_report": forced_report, "forced_pred": forced_pred,
@@ -263,6 +293,9 @@ def run_split(model, args, split: str):
     position_rows = 0
     position_off = 0
     state_total = Counter()
+    confusion_total = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    gen_rows_hist = Counter()
+    ref_rows_hist = Counter()
     generation_total = Counter()
     forced_generation_total = Counter()
     predicted_subdiv = Counter()
@@ -285,6 +318,11 @@ def run_split(model, args, split: str):
                     position_count[key] += 1
         if result["state"]:
             state_total.update(result["state"])
+        for t in range(3):
+            for p in range(3):
+                confusion_total[t][p] += result["confusion"][t][p]
+        gen_rows_hist.update(result["gen_rows"])
+        ref_rows_hist.update(result["ref_rows"])
         generation_total.update(result["generation"])
         tf_reports.append(result["tf_report"])
         greedy_reports.append(result["greedy_report"])
@@ -345,6 +383,38 @@ def run_split(model, args, split: str):
             generation_total["bars_generated"] / generation_total["bars_reference"]))
         print("  songs ending on EOS    {} / {}".format(
             generation_total["ended_eos"], len(examples)))
+
+    names = ("BAR", "POS", "EOS")
+    print("\n--- structural head confusion (rows = target, cols = predicted) ---")
+    print("  {:>10s}  {:>10s}  {:>10s}  {:>10s}".format("target\\pred", *names))
+    for t in range(3):
+        total = sum(confusion_total[t]) or 1
+        print("  {:>10s}  ".format(names[t]) + "  ".join(
+            "{:>8.1f}%".format(100 * confusion_total[t][p] / total) for p in range(3)))
+    print("  -> on POS targets, predicted BAR (premature advance): {:.2f}%".format(
+        100 * confusion_total[1][0] / max(1, sum(confusion_total[1]))))
+    print("  -> on BAR targets, predicted POS (failed to advance):  {:.2f}%".format(
+        100 * confusion_total[0][1] / max(1, sum(confusion_total[0]))))
+    print("  -> on BAR targets, predicted BAR (correct):            {:.2f}%".format(
+        100 * confusion_total[0][0] / max(1, sum(confusion_total[0]))))
+    print("  -> on POS targets, predicted some POS (not structural):{:.2f}%".format(
+        100 * confusion_total[1][1] / max(1, sum(confusion_total[1]))))
+
+    print("\n--- rows per bar: reference vs generated ---")
+    print("  {:>10s}  {:>10s}  {:>10s}".format("rows/bar", "reference", "generated"))
+    buckets = [(0, 1), (1, 3), (3, 5), (5, 8), (8, 12), (12, 16), (16, 999)]
+    for low, high in buckets:
+        ref = sum(ref_rows_hist[k] for k in range(low, high))
+        gen = sum(gen_rows_hist[k] for k in range(low, high))
+        print("  {:>10s}  {:>10d}  {:>10d}".format(
+            "{}-{}".format(low, high - 1) if high < 999 else "{}+".format(low), ref, gen))
+    ref_mean = (sum(k * v for k, v in ref_rows_hist.items())
+                / max(1, sum(ref_rows_hist.values())))
+    gen_mean = (sum(k * v for k, v in gen_rows_hist.items())
+                / max(1, sum(gen_rows_hist.values())))
+    print("  mean rows/bar: reference {:.2f}   generated {:.2f}".format(ref_mean, gen_mean))
+    print("  empty bars: reference {}   generated {}".format(
+        ref_rows_hist.get(0, 0), gen_rows_hist.get(0, 0)))
 
     print("\n--- oracle-argmax F1 (true prefix) ---")
     print(format_report(merge_reports(tf_reports)))

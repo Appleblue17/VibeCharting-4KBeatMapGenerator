@@ -795,3 +795,36 @@ evaluation should sample.
 3. Sampling the four column states independently over-produces chords (2.07 cells/row at T=1.0 vs
    ~1.5 reference); sampling the head hot and the states cooler, or sampling the joint pattern,
    should be better.
+
+## Is row under-generation a second EOS problem? No - it is the same position collapse
+
+Measured the structural head confusion (teacher-forced) after fixing a class-label swap in the
+diagnostic, plus the rows-per-bar distribution:
+
+| target \ predicted | BAR | POS | EOS |
+|---|---|---|---|
+| BAR | 81.0% | 19.0% | 0.0% |
+| POS | 2.0% | 98.0% | 0.0% |
+| EOS | 25.0% | 75.0% | 0.0% |
+
+```
+rows/bar   reference   generated
+    1-2          12           0
+    3-4          17           0
+    5-7          37           0
+   8-11         141         473
+  12-15         135           0
+    16+         131           0
+mean rows/bar: reference 12.72   generated 8.00
+```
+
+**The model does not advance bars prematurely.** Only 2.0% of POS targets are predicted as BAR; if
+anything it *fails* to advance on 19% of BAR targets. The row deficit is instead a direct
+consequence of the position collapse: the coarse grid has exactly 4 quarter + 4 eighth = **8 slots
+per bar**, greedy decoding only ever uses those, and so **all 473 generated bars sit in the 8-11
+bucket**. The reference averages 12.72 rows/bar because it uses 16ths and finer. Sampling, which
+restores fine positions, also raises rows/bar (T=1.3 -> ~10.5).
+
+EOS is a separate and genuine failure - 0% recall, the model never emits it - but it is masked by
+the `max_bars` cap, so it is not what limits the row count. **Row under-generation and the fine-note
+collapse are one problem, not two.**
