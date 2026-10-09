@@ -581,3 +581,64 @@ first cut deliberately stops short of variable-length batching/padding, which st
 **Tests.** `resolve_device` pass-through, the reported loss equals the single micro-batch loss, and
 `accum=3` keeps one history entry per optimizer step. 109 tests pass; a short CPU smoke run with
 `--device cpu --accum 2` trains and checkpoints.
+
+## First GPU training run (A800) and decode diagnostic
+
+**Run.** Job `12939189` on `i64m1tga800u` (node `gpu1-25`, A800-80GB) **COMPLETED** with exit 0
+after 4h20m, peak RSS 35 GB. Config: shuffled 5000-chart subset (`--limit 5000 --seed 0`; 4004
+train / 987 val whole-song examples, 624 held-out songs, 9 songs over the length guard),
+`d_model=256`, 4+4 layers, 17.5 M params, band 16 / enc band 64, ConvNeXt stem `1,2,2,2`,
+`--amp --accum 8 --lr 3e-4`, 8000 optimizer steps (64,000 micro-batches = 16 epochs),
+`--max-enc-tokens 12288`, dropout 0.1. The mel cache for the same subset was warmed first (job
+`12939183`, 57 min).
+
+**Loss.** Train 12.61 -> 1.17, val 13.50 -> 1.47, no NaN. The curve is flat from ~step 1500: the
+2,000-step window mean is 1.47 and the 8,000-step window mean 1.28, so sixteen epochs bought 0.19
+nats - **the run had converged and more steps would not help.**
+
+**Greedy eval (the trainer's own first 8 validation songs).** micro-F1 **0.1087** (7,826 predicted /
+20,133 reference events; mean per-example 0.1355, range 0.03-0.21). Per subdivision: quarter 0.174,
+8th 0.125, and **0.0000 for every other subdivision** (16th, 24th, 32nd, 48th, 64th, 96th, 128th,
+triplet-8th).
+
+**Diagnostic.** New `scripts/diagnose_stage1.py` rebuilds the *exact* validation split and separates
+one-step quality from compounding decode error on those same 8 songs (run on the free `debug`
+partition, A40):
+
+| metric | value |
+|---|---|
+| teacher-forced next-token head accuracy | 0.787 (BAR 0.864, POS 0.781, EOS 0.375) |
+| POS exact / within +/-1 / +/-2 grid steps | 0.761 / 0.765 / 0.780 |
+| POS per-key state accuracy | 0.649 |
+| oracle-argmax F1 (true prefix) | **0.1334** |
+| free-running greedy F1 | **0.1087** |
+
+Decoded events per subdivision: the model emits **only** 8th (3,430) and quarter (4,396) rows and
+**zero** of everything else, while the reference has 5,018 sixteenths, 1,133 thirty-seconds, 926
+triplet-eighths, 490 twenty-fourths and 291 others. Off-grid subdivisions are 41% of the reference
+events and are structurally unpredictable, which alone caps F1 near 0.25 even with a perfect
+prefix.
+
+**Reading - three defects, in order of impact.**
+1. *Position collapse.* A flat 768-way softmax over `POS(p)`, trained with unweighted
+   cross-entropy, puts most of its mass on the four quarter positions and never produces the rare
+   off-grid values. The oracle-argmax row shows the same collapse with a perfect prefix.
+2. *Weak state head.* 0.649 per-key accuracy on POS rows - most predicted events still carry the
+   wrong column or kind. This term dominates the loss (~0.82 vs ~0.35 head), so the imbalance is a
+   plausible cause of both.
+3. *Compounding decode error.* Oracle 0.133 vs greedy 0.109 is real but small next to the absolute
+   shortfall, so exposure bias is secondary to 1-2.
+
+The model also under-predicts (39% of reference events) and rarely emits EOS.
+
+**Not comparable to the earlier CPU 0.1750.** That came from a 150-chart subset (87 train / 38 val,
+4 decoded songs) with a different split, a different seed and `d_model=160`. The A800 run reaches a
+lower teacher-forced val loss (1.47 vs 1.84) yet scores lower on this harder, larger, more
+representative eval (987 val songs). No apples-to-apples claim is made in either direction.
+
+**Verdict.** The GPU pipeline is proven end to end: device/AMP/accumulation, resumable checkpoints,
+JSONL logging, whole-song training, checkpoint reload and greedy eval. The *model* is not usable -
+0.109 micro-F1 is far below the GOCT/ISMIR ~0.87 reference and Mapperatorinator. The next change is
+to the objective and schema, not to the step count or the queue: factor or reweight the position
+head, weight and label-smooth the state loss, add mirror augmentation and difficulty balance, and
+prototype all of it on the free `debug` slot before queueing another A800 job.

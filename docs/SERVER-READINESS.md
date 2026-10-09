@@ -6,14 +6,18 @@
 
 ## 1. Where we are
 
-Stage 0 (GOCT baseline) is reproduced. Stage 1 is a correct, end-to-end **CPU** pipeline that is
-under-trained - a working pipeline, not a usable model.
+Stage 0 (GOCT baseline) is reproduced. Stage 1 now runs end to end **on the GPU** (first A800
+pilot, 2026-10-09, job `12939189`, COMPLETED); the pipeline is proven, but the model is **not
+usable yet**.
 
-First whole-song validation pass (150-chart subset: 87 train / 38 val examples, 12 skipped for
-length; `d_model=160`, 3+3 layers, 7.89 M params, `conv_stride=8`, band 16 / enc 64, 400 steps,
-lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750** (quarter 0.220,
-8th 0.064, 16th 0.012). A rendered 33-bar chart parses as valid 4K mania. An earlier 3000-step
-2-bar-crop run reached micro-F1 0.2268. **109 tests pass.**
+First A800 pilot (5000-chart shuffled subset: 4004 train / 987 val whole-song examples, 624
+held-out songs; `d_model=256`, 4+4 layers, 17.5 M params, band 16 / enc 64, `--amp --accum 8`,
+`--lr 3e-4`, 8000 steps = 16 epochs): train loss 12.61 -> 1.17, val 13.50 -> 1.47, but the curve is
+flat from ~step 1500. Greedy **micro-F1 0.1087** (7,826 / 20,133 events). The new
+`scripts/diagnose_stage1.py` gives an oracle-argmax F1 of 0.1334 and shows the decoder emits
+**only quarter and 8th positions** - zero predictions for every off-grid subdivision (16th, 24th,
+32nd, triplets; 41% of reference events). The earlier CPU figure of 0.1750 came from a different,
+much smaller split and is not comparable (see the development log). **109 tests pass.**
 
 ## 2. Stage-by-stage
 
@@ -48,6 +52,11 @@ lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750*
 
 ### Stage 1 - missing
 
+- **Position-head collapse** (highest priority): the flat `POS(p)` softmax never emits off-grid
+  subdivisions. Factor the position (beat / subdivision / offset) or weight the rare positions.
+- State head reaches only 0.65 per-key accuracy; weight/label-smooth the state term.
+- Compounding decode error is secondary (oracle 0.133 vs greedy 0.109) but real; consider
+  scheduled sampling or decoding against a known bar skeleton.
 - Variable-length batching/padding and length bucketing; augmentation; subdivision loss weighting;
   label smoothing; difficulty balance.
 - Hyperparameters and model scale for the server run.
@@ -61,8 +70,9 @@ lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750*
       autocast + GradScaler; both CLIs and the training loop honour it.
 - [x] **Server access.** Login works (Slurm 23.02.3); the `debug` queue accepts jobs and an A40 is
       allocatable. Credential handling and the wrapper: `HPC.md`.
-- [ ] **Server environment.** No CUDA torch yet (system Python 3.8, `anaconda3` is a module). Build a
-      GPU env, confirm HF access, fetch the corpus, and regenerate the mel cache on the cluster.
+- [x] **Server environment.** CUDA env `~/vc4k/.venv` (py3.11, torch 2.14.1+cu126), the
+      16,400-chart corpus (22 GB) and a warm mel cache exist on the cluster, and the A800 pilot ran
+      to completion. The private runbook is `docs/HPC.md` (git-ignored, never committed).
 - [x] **Throughput (first cut).** `--accum N` averages N micro-batches per optimizer step (a
       padding-free effective batch). Variable-length padding/bucketing is still open.
 - [ ] **Length guard.** `--max-enc-tokens` still skips long songs even though banded attention
@@ -87,6 +97,13 @@ lr 5e-4): train loss 13.92 -> 1.26, val 14.03 -> 1.84, greedy **micro-F1 0.1750*
 
 ## 4. Verdict
 
-The device/AMP and gradient-accumulation code gaps are closed, so a GPU **pilot** can start as soon
-as the server is reachable. A **formal** run still waits on the server environment (3.1) and on
-section 3.2 (augmentation and loss weighting), otherwise it will be under-regularised.
+The GPU pipeline is ready and has now run a full pilot: device/AMP/accum, resumable checkpoints,
+JSONL logging, whole-song training, checkpoint reload and greedy eval all work on an A800. The
+pilot also did its job as a diagnosis: plain teacher-forced cross-entropy on a 768-way flat
+position head **collapses onto the coarse grid** (quarter/8th only) and the per-key state head
+reaches only 0.65 accuracy, so micro-F1 stalls at ~0.11 and more steps or epochs do not help.
+
+A **formal** run therefore waits on the objective/schema work in 3.2 (factor or reweight the
+position head, weight and label-smooth the state loss, add augmentation and difficulty balance) -
+**not** on more compute or a longer queue. Prototype those on the free `debug` slot and confirm the
+collapse is gone before spending another A800 allocation.
