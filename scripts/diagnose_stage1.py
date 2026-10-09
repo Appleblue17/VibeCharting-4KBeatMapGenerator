@@ -202,10 +202,20 @@ def diagnose_example(model, example, args):
     greedy_pred = from_ids(generated_heads, generated_states)
     greedy_report = evaluate_tokens(greedy_pred, reference)
 
+    generated_ids = [int(h) for h in generated_heads]
+    reference_ids = [int(h) for h in example.head_ids]
+    generation = dict(
+        n_generated=len(generated_ids),
+        n_reference=len(reference_ids),
+        bars_generated=sum(1 for h in generated_ids if h == 0),
+        bars_reference=sum(1 for h in reference_ids if h == 0),
+        ended_eos=int(bool(generated_ids) and generated_ids[-1] == HEAD_EOS),
+    )
+
     return {
         "accuracy": accuracy, "by_class": by_class, "position": position, "state": state,
         "tf_report": tf_report, "greedy_report": greedy_report,
-        "greedy_pred": greedy_pred, "reference": reference,
+        "greedy_pred": greedy_pred, "reference": reference, "generation": generation,
     }
 
 
@@ -223,6 +233,7 @@ def run_split(model, args, split: str):
     position_rows = 0
     position_off = 0
     state_total = Counter()
+    generation_total = Counter()
     predicted_subdiv = Counter()
     reference_subdiv = Counter()
     for index, example in enumerate(examples):
@@ -242,6 +253,7 @@ def run_split(model, args, split: str):
                     position_count[key] += 1
         if result["state"]:
             state_total.update(result["state"])
+        generation_total.update(result["generation"])
         tf_reports.append(result["tf_report"])
         greedy_reports.append(result["greedy_report"])
         for _, pos, _, _ in events(result["greedy_pred"]):
@@ -281,6 +293,17 @@ def run_split(model, args, split: str):
         print("  recall {:.4f}   precision {:.4f}   (tp {} fp {} fn {})".format(
             tp / (tp + fn) if tp + fn else float("nan"),
             tp / (tp + fp) if tp + fp else float("nan"), tp, fp, fn))
+
+    if generation_total:
+        print("\n--- generation length / termination ---")
+        print("  head tokens generated {} vs reference {}  ({:.0%})".format(
+            generation_total["n_generated"], generation_total["n_reference"],
+            generation_total["n_generated"] / generation_total["n_reference"]))
+        print("  BAR tokens generated   {} vs reference {}  ({:.0%})".format(
+            generation_total["bars_generated"], generation_total["bars_reference"],
+            generation_total["bars_generated"] / generation_total["bars_reference"]))
+        print("  songs ending on EOS    {} / {}".format(
+            generation_total["ended_eos"], len(examples)))
 
     print("\n--- oracle-argmax F1 (true prefix) ---")
     print(format_report(merge_reports(tf_reports)))

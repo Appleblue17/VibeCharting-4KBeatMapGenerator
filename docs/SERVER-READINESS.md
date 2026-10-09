@@ -52,14 +52,17 @@ much smaller split and is not comparable (see the development log). **109 tests 
 
 ### Stage 1 - missing
 
-- **Majority-class collapse in both heads** (highest priority): the per-key state head has recall
-  0.18 (val) / 0.32 (train) because "none" is 61.5% of entries, and the position argmax never
-  emits a 16th+ value even though the true fine position is in the top-5 77% of the time. Weight or
-  focal-calibrate the state loss first, then the position loss.
-- Compounding decode error is secondary (oracle 0.136 vs greedy 0.109) but real; consider
-  scheduled sampling or decoding against a known bar skeleton.
+- **Autoregressive decode loop and the EOS/schema contract** (highest priority). The song's bar
+  count is known from the audio/timing, so generation should emit exactly that many bars instead of
+  trusting EOS (which is both poorly learned at 0.17 and, once the state loss is weighted, fires
+  after only 3-35% of the bars). The state head also feeds its own predictions back into the
+  decoder, so one-step quality does not survive the loop - scheduled sampling, or a second-pass
+  state decode from the head's position sequence, breaks that feedback.
+- Loss balancing is parked. Inverse-frequency state weighting raises teacher-forced recall 0.18 ->
+  0.50 and oracle F1 0.15 -> 0.24, but collapses free-running generation (greedy 0.168 -> 0.004).
+  See the development log for the ablation.
 - The model under-fits train (oracle 0.31) as well as val (0.14); capacity and augmentation matter
-  after the imbalance is fixed.
+  once the decode loop is fixed.
 - Variable-length batching/padding and length bucketing; augmentation; subdivision loss weighting;
   label smoothing; difficulty balance.
 - Hyperparameters and model scale for the server run.

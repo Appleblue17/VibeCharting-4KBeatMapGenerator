@@ -648,3 +648,54 @@ JSONL logging, whole-song training, checkpoint reload and greedy eval. The *mode
 to the *loss*, not to the step count or the queue: class-weight (or focal-calibrate) the per-key
 state loss first and the position head second, then re-measure before adding augmentation,
 capacity or another long A800 allocation. Prototype on the free `debug` slot.
+
+## Loss-weighting ablation: the bottleneck is the decode loop, not the loss
+
+**Hypothesis.** The diagnostic showed both heads collapsing to their majority class (state recall
+0.18), so relative inverse-frequency class weights were added (`class_weights` in
+`src/vc4k/train.py`; `--state-weighting` / `--head-weighting {none,sqrt,inv}` in the trainer) and
+ablated on the free `debug` partition against an identical baseline (`--limit 400 --seed 0`,
+d_model 160, 3+3 layers, AMP, accum 4).
+
+**Round 1 (400 steps).** micro-F1 0.160 (none) / 0.200 (sqrt) / 0.017 (aggressive). The apparent win
+did not hold: the sqrt gain came from one over-predicting song and the mean per-example F1 actually
+fell (0.172 -> 0.118); the aggressive arm collapsed to 5-13 events per song.
+
+**Bug found and fixed.** The aggressive collapse was first blamed on EOS: it occurs once per song,
+so inverse-frequency weighting pushed it to the clip (10) and the decoder learned to stop. BAR and
+EOS are now pinned to weight 1 and only POS values are weighted.
+
+**Round 2 (1200 steps, EOS fixed).** Worse, not better:
+
+| arm | micro-F1 | mean/example | pred/ref | val loss |
+|---|---|---|---|---|
+| none | 0.1478 | 0.1578 | 6255/17839 | 1.567 |
+| state-only sqrt | 0.0044 | 0.0032 | 725/17839 | 1.624 |
+| both sqrt | 0.0106 | 0.0079 | 1758/17839 | 1.696 |
+
+**Why - the useful part.** Diagnosing the checkpoints separates one-step capability from the decode
+loop (6 held-out songs):
+
+| | none | state-only | both |
+|---|---|---|---|
+| state recall (teacher-forced) | 0.184 | **0.497** | **0.520** |
+| oracle-argmax F1 (true prefix) | 0.150 | **0.235** | 0.227 |
+| oracle 16th F1 | 0.100 | 0.158 | 0.195 |
+| free-running greedy F1 | **0.168** | 0.004 | 0.002 |
+| head tokens generated vs ref | 62% | 6% | 3% |
+| BAR tokens generated vs ref | 100% | 35% | 3% |
+| songs ending on EOS | 0/6 | 4/6 | 6/6 |
+
+Weighting *does* fix the majority-class collapse at the one-step level: state recall more than
+doubles, oracle F1 rises ~57%, and the fine subdivisions (16th, 24th, 32nd, triplet) finally appear.
+But it destroys free-running generation - the model emits EOS after 3-35% of the bars and never
+reaches the song length. The baseline never emits EOS at all (0/6) and simply runs to the bar cap.
+
+**Conclusion.** The bottleneck is the **autoregressive decode loop and the EOS/schema contract**, not
+the loss balance, so loss weighting is parked. Two concrete consequences:
+1. EOS is both poorly learned (0.17 teacher-forced accuracy) and dangerous. The song's bar count is
+   known from the audio/timing, so generation should be forced to emit exactly that many bars rather
+   than trusting EOS.
+2. The state head feeds its own predictions back into the decoder, so one-step quality does not
+   survive the loop. Scheduled sampling, or decoding the states in a second pass from the head's
+   position sequence, breaks that feedback.
