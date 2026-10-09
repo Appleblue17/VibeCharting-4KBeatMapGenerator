@@ -42,7 +42,7 @@ class Example:
     meter: int
     start_bar: int
     n_bars: int
-    bar_slots: list[int] | None = None  # mel slots (R * meter) per bar, for meter-aware pooling
+    bar_slots: list[int] | None = None  # mel slots actually spanned by each bar (see bar_slot_spans)
 
 
 def tokens_by_bar(tokens, first_bar: int) -> dict[int, list[Token]]:
@@ -99,6 +99,21 @@ def crop_mel(mel: np.ndarray, schedule: TimingSchedule, start_bar: int, n_bars: 
     return crop
 
 
+def bar_slot_spans(schedule: TimingSchedule, first_bar: int, last_bar: int) -> list[int]:
+    """Mel slots (`1/48` beat) actually spanned by each bar in `[first_bar, last_bar]`.
+
+    A bar is not always `R * meter_of_bar(bar)` slots long: the tokenizer convention that every
+    uninherited timing point starts a new bar truncates the bar before a point that lands mid-bar,
+    so `bar_start_beat` (the true span) and `meter_of_bar` (nominal) disagree. These spans use the
+    same rounded boundaries as `crop_mel`, so they tile the crop exactly: their sum is the crop
+    length, and a decoder position `pos` is legal iff `pos < span`.
+    """
+    return [
+        round(schedule.bar_start_beat(bar + 1) * R) - round(schedule.bar_start_beat(bar) * R)
+        for bar in range(first_bar, last_bar + 1)
+    ]
+
+
 def examples_for_chart(
     beatmap: Beatmap,
     schedule: TimingSchedule,
@@ -129,7 +144,7 @@ def examples_for_chart(
                 meter=schedule.meter_of_bar(start),
                 start_bar=start,
                 n_bars=n_bars,
-                bar_slots=[R * schedule.meter_of_bar(bar) for bar in range(start, start + n_bars)],
+                bar_slots=bar_slot_spans(schedule, start, start + n_bars - 1),
             )
         )
     return examples
@@ -159,5 +174,5 @@ def whole_song_example(
         meter=schedule.meter_of_bar(first),
         start_bar=first,
         n_bars=n_bars,
-        bar_slots=[R * schedule.meter_of_bar(bar) for bar in range(first, last + 1)],
+        bar_slots=bar_slot_spans(schedule, first, last),
     )

@@ -835,10 +835,10 @@ Sampling breaks the template: mean rows/bar rises from 8.0 (T=0) to ~9.3 (T=1.0)
 and fine subdivisions appear (0% -> 21.8% -> 42.3%). **Inference and evaluation should sample by
 default; the trainer's built-in eval still uses greedy.**
 
-## Code review before the scale retrain: sampling eval + four defects
+## Code review before the scale retrain: sampling eval + five defects
 
 A full read of `src/vc4k/` and the scripts, immediately after the sampling conclusion. Evaluation
-now samples by default and four correctness defects are fixed; the rest are recorded as open.
+now samples by default and five correctness defects are fixed; the rest are recorded as open.
 
 ### Switched to sampling
 
@@ -857,20 +857,27 @@ now samples by default and four correctness defects are fixed; the rest are reco
    "every uninherited timing point starts a new bar" makes `_roundup` claim a whole new bar for a
    point that lands mid-bar, so the bar before it is shorter than its nominal meter (e.g.
    `1861785_3828048` has a red line at beat 277.999 that claims bar 70, truncating bar 69 from 4
-   beats to 2). Measured on the local 189 sane charts: 52 (27.5%) have at least one truncated bar,
-   and for 8 the summary drift exceeds one stem token (worst 576 mel frames = 12 beats). Where the
-   drift made `total > frames`, the guard failed and the model fell back to **no summaries at all**,
-   deleting the decoder's only global anchor. The tail is now clipped to the frames that exist
-   instead of aborting (15 charts at the one-frame end, e.g. `1068198_2236350`).
+   beats to 2). Measured on the local 189 sane charts: 52 (27.5%) have a bar whose real span differs
+   from its nominal meter, 15 of them by a whole slot (which is what the pooling windows and the
+   mask use), and for 8 the summary drift exceeds one stem token (worst 576 mel frames = 12 beats).
+   Where the drift made `total > frames`, the guard failed and the model fell back to **no summaries
+   at all**, deleting the decoder's only global anchor. Fix 4 removes the drift at its root; the
+   clip stays as a safety net.
 2. **The POS mask used the first bar's meter for the whole song.** `_pick_next` masks
    `HEAD_POS_BASE + R*meter` onwards and both decoders passed the leading bar's meter, so a chart
    that widens mid-song (4/4 -> 7/4) could never reach the last three beats of the wider bar.
-   Decoding now tracks the bar being written from `bar_slots` (`_meter_for_bar`). 3/189 local
-   charts (1.6%) change meter, 7/189 (3.7%) use a non-4/4 meter somewhere.
+   Decoding now tracks the bar being written (`_max_pos_for_bar`). 3/189 local charts (1.6%) change
+   meter, 7/189 (3.7%) use a non-4/4 meter somewhere.
 3. **`generate(max_steps=...)` could index past `dec_pos`.** `generate.py` caps at
    `n_bars + sum(bar_slots)`, which for a long chart is far beyond `max_tokens=16384`, and a decoder
    that repeats positions can reach the cap before `max_bars` stops it. `generate` now clamps
    `max_steps` to the position table.
+4. **`bar_slots` did not partition the audio.** It was the nominal `R * meter_of_bar`, but a
+   truncated bar is shorter, so the summary windows drifted (up to 12 beats) and the POS mask
+   permitted slots that decode into the next bar (the metric scores by token bar, so those count as
+   false positives). `bar_slots` is now `bar_slot_spans`: the very rounded boundaries `crop_mel`
+   uses, so the spans sum to the crop length exactly and `max_pos = span` masks POS exactly.
+   Supersedes the nominal meter of fix 2 and the clip of fix 1 at the root.
 
 ### Left open (modelling, not a crash)
 
@@ -882,14 +889,6 @@ now samples by default and four correctness defects are fixed; the rest are reco
   notes at render, but they still consume the step budget. A used-position mask is cheap.
 - **The length guard still drops long songs.** At `--max-enc-tokens 4096`, 10.6% of local charts are
   skipped; banded attention makes them cheap, so raise the default for the retrain.
-- **`bar_slots` is nominal, so it does not partition the crop** (same root as fix 1). `encode` pools
-  `R*meter // stride` stem tokens per bar and `_meter_for_bar` allows `pos < R*meter`, but a
-  truncated bar is shorter, so the intermediate summary windows drift (up to 12 beats) and the POS
-  mask permits slots that decode into the next bar (the metric scores by token bar, so those count
-  as false positives). The exact fix is to derive `bar_slots` from the rounded boundaries
-  (`round(bar_start_beat(i+1)*R) - round(bar_start_beat(i)*R)`, which sums to the crop length) and
-  mask POS by that slot span rather than by meter. Worth doing before the retrain; it also makes
-  the clip in fix 1 unnecessary.
 
 ### Re-verified sound
 
@@ -897,6 +896,9 @@ now samples by default and four correctness defects are fixed; the rest are reco
   summaries and BAR rows present, at encoder bands 0-64 and decoder bands 1-16.
 - Cached and uncached decode return identical streams; tokenizer round-trips and the subdivision
   metric stay pinned by tests.
+- `bar_slots` now sums to the crop length exactly on all 189 local charts (worst gap 0), so the
+  summary clip of fix 1 is unreachable in practice.
 - End-to-end smoke on CPU (40 charts, 40 steps, d32/l1): training, sampled eval, and a whole-song
-  `generate.py` render all complete. **121 tests pass.**
+  `generate.py` render all complete, including the previously misaligned `1861785_3828048`.
+  **122 tests pass.**
 

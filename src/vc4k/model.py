@@ -350,23 +350,24 @@ class VC4KModel(nn.Module):
         return int(torch.multinomial(probabilities, 1, generator=generator).squeeze(-1))
 
     @staticmethod
-    def _meter_for_bar(bar_meters, bars: int, default: int) -> int:
-        """Meter of the bar currently being written, for the POS mask.
+    def _max_pos_for_bar(bar_spans, bars: int, default: int) -> int:
+        """Largest legal `pos` in the bar currently being written, for the POS mask.
 
         ``bars`` is 1-based (it starts at 1 for the leading BAR), so the current bar index is
-        ``bars - 1``. pos is bar-relative, so a mid-chart meter change must follow the meter of the
-        bar being written (4/4 widening to 7/4 must be able to emit the last three beats of the
-        wider bar).
+        ``bars - 1``. The span (mel slots, 1:1 with the tokenizer positions) is the bar's real
+        length: a mid-chart timing point can truncate a bar below ``R * meter``, and masking by the
+        nominal meter would let a row decode into the next bar. ``default`` is ``R * meter`` when
+        the caller passed no spans.
         """
-        if not bar_meters:
+        if not bar_spans:
             return default
-        return bar_meters[min(max(bars - 1, 0), len(bar_meters) - 1)]
+        return max(0, bar_spans[min(max(bars - 1, 0), len(bar_spans) - 1)])
 
     def _pick_next(
         self,
         head_logits,
         state_logits,
-        meter: int,
+        max_pos: int,
         forbid_eos: bool = False,
         temperature: float = 0.0,
         top_k: int = 0,
@@ -374,13 +375,15 @@ class VC4KModel(nn.Module):
     ):
         """Next token and its per-key states from the last row's logits.
 
-        forbid_eos masks EOS so a decode with a known length cannot stop early. temperature > 0
-        samples instead of taking the argmax: the chart target is multimodal (many valid charts per
-        audio), so per-step argmax follows the marginal and collapses onto the coarse grid.
+        max_pos masks POS tokens past the current bar's real span, so a truncated bar cannot emit a
+        row that decodes into the next one. forbid_eos masks EOS so a decode with a known length
+        cannot stop early. temperature > 0 samples instead of taking the argmax: the chart target is
+        multimodal (many valid charts per audio), so per-step argmax follows the marginal and
+        collapses onto the coarse grid.
         """
         sampling = bool(temperature and temperature > 0)
         logits = head_logits[0, -1].clone()
-        logits[HEAD_POS_BASE + R * meter :] = float("-inf")
+        logits[HEAD_POS_BASE + max_pos :] = float("-inf")
         if forbid_eos:
             logits[HEAD_EOS] = float("-inf")
         nxt = (
@@ -458,7 +461,7 @@ class VC4KModel(nn.Module):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
-        bar_meters = [slots // R for slots in bar_slots] if bar_slots else None
+        bar_spans = list(bar_slots) if bar_slots else None
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
         bars = 1
@@ -469,7 +472,7 @@ class VC4KModel(nn.Module):
                 mel, head_in, state_in, difficulty, memory=memory, band=band
             )
             nxt, best = self._pick_next(
-                head_logits, state_logits, self._meter_for_bar(bar_meters, bars, meter),
+                head_logits, state_logits, self._max_pos_for_bar(bar_spans, bars, R * meter),
                 forbid_eos=min_bars is not None and bars < min_bars,
                 temperature=temperature, top_k=top_k, generator=generator,
             )
@@ -492,7 +495,7 @@ class VC4KModel(nn.Module):
         device = mel.device
         band = 10**9 if band is None else band
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
-        bar_meters = [slots // R for slots in bar_slots] if bar_slots else None
+        bar_spans = list(bar_slots) if bar_slots else None
         cache = _DecoderKVCache(self.dec, memory)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
@@ -509,7 +512,7 @@ class VC4KModel(nn.Module):
             head_logits = self.head_out(x)
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
             nxt, best = self._pick_next(
-                head_logits, state_logits, self._meter_for_bar(bar_meters, bars, meter),
+                head_logits, state_logits, self._max_pos_for_bar(bar_spans, bars, R * meter),
                 forbid_eos=min_bars is not None and bars < min_bars,
                 temperature=temperature, top_k=top_k, generator=generator,
             )

@@ -2,6 +2,7 @@ import numpy as np
 
 from vc4k.audio import R
 from vc4k.dataset import (
+    bar_slot_spans,
     crop_mel,
     crop_tokens,
     examples_for_chart,
@@ -139,3 +140,23 @@ def test_examples_for_chart_shapes_and_roundtrip():
         assert len(e.head_ids) == len(e.state_ids)
     assert examples[0].difficulty == 2.5
     assert examples[0].meter == 4
+
+def test_bar_slot_spans_shrink_a_truncated_bar_and_tile_the_crop():
+    # A red line at 1500 ms starts bar 1 ("every timing point starts a bar"), so bar 0 is only 3
+    # beats long even though its nominal meter is still 4.
+    text = parse(
+        OSU.replace("[HitObjects]", "1500,400,4,2,0,60,1,0\n[HitObjects]")
+        + "64,192,0,1,0,0:0:0:0:\n"
+        "320,192,1500,1,0,0:0:0:0:\n"
+    )
+    schedule = TimingSchedule.from_beatmap(text)
+
+    assert schedule.meter_of_bar(0) == 4
+    assert bar_slot_spans(schedule, 0, 1) == [3 * R, 4 * R]
+    assert sum(bar_slot_spans(schedule, 0, 1)) == round(schedule.bar_start_beat(2) * R)
+
+    mel = np.zeros((48 * 4 * 2, 80), dtype=np.float32)
+    example = whole_song_example(text, schedule, mel)
+    assert example.bar_slots == [3 * R, 4 * R]     # not [4 * R, 4 * R]
+    assert example.mel.shape[0] == sum(example.bar_slots)
+

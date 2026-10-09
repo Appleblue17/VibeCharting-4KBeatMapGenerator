@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from vc4k.audio import log_mel_for_song
-from vc4k.dataset import crop_mel
+from vc4k.dataset import bar_slot_spans, crop_mel
 from vc4k.osu import load, set_format_version
 from vc4k.osu_writer import notes_to_hitobject_lines, replace_hitobjects, strip_online_ids
 from vc4k.osz import package_osz
@@ -113,7 +113,7 @@ def main() -> int:
                 notes.append(note)
 
     if not args.crop:
-        bar_slots = [R * schedule.meter_of_bar(bar) for bar in range(first, last_bar + 1)]
+        bar_slots = bar_slot_spans(schedule, first, last_bar)
         crop = crop_mel(mel, schedule, first, last_bar - first + 1)
         heads, states = model.generate(
             torch.tensor(crop[None], dtype=torch.float32, device=args.device),
@@ -135,7 +135,7 @@ def main() -> int:
             if args.max_windows is not None and window_index >= args.max_windows:
                 break
             meter = schedule.meter_of_bar(start)
-            bar_slots = [R * schedule.meter_of_bar(bar) for bar in range(start, start + args.n_bars)]
+            bar_slots = bar_slot_spans(schedule, start, start + args.n_bars - 1)
             crop = crop_mel(mel, schedule, start, args.n_bars)
             heads, states = model.generate(
                 torch.tensor(crop[None], dtype=torch.float32, device=args.device),

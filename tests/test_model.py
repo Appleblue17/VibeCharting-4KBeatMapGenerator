@@ -219,22 +219,23 @@ def test_encode_clips_bar_slots_instead_of_dropping_every_summary():
     assert memory.shape[1] == frames + 1  # audio frames plus the (clipped) bar summary
 
 
-def test_meter_for_bar_follows_the_bar_being_written():
+def test_max_pos_for_bar_follows_the_bar_being_written():
     model = tiny_model()
-    meters = [4, 7, 3]                    # 4/4, 7/4, 3/4
-    assert model._meter_for_bar(meters, 1, 4) == 4
-    assert model._meter_for_bar(meters, 2, 4) == 7
-    assert model._meter_for_bar(meters, 3, 4) == 3
-    assert model._meter_for_bar(meters, 99, 4) == 3   # clamp past the last known bar
-    assert model._meter_for_bar(None, 2, 4) == 4      # no bar_slots -> the single caller meter
+    spans = [192, 336, 144]               # 4/4, 7/4, 3/4
+    assert model._max_pos_for_bar(spans, 1, 192) == 192
+    assert model._max_pos_for_bar(spans, 2, 192) == 336
+    assert model._max_pos_for_bar(spans, 3, 192) == 144
+    assert model._max_pos_for_bar(spans, 99, 192) == 144    # clamp past the last known bar
+    assert model._max_pos_for_bar(None, 2, 192) == 192      # no bar_slots -> the caller default
+    assert model._max_pos_for_bar([0, 192], 1, 192) == 0    # fully truncated -> no POS at all
 
-def test_pick_next_masks_positions_beyond_the_meter():
+def test_pick_next_masks_positions_beyond_the_bar_span():
     model = tiny_model()
     head = torch.full((1, 1, model.head_vocab), -10.0)
-    head[0, -1, HEAD_POS_BASE + 200] = 100.0          # only legal in a meter >= 5 bar
+    head[0, -1, HEAD_POS_BASE + 200] = 100.0          # only legal past max_pos 200
     state = torch.zeros(1, 1, 4, 5)
-    assert model._pick_next(head, state, meter=4)[0] == HEAD_BAR   # masked -> falls to BAR
-    assert model._pick_next(head, state, meter=5)[0] == HEAD_POS_BASE + 200
+    assert model._pick_next(head, state, max_pos=192)[0] == HEAD_BAR   # masked -> falls to BAR
+    assert model._pick_next(head, state, max_pos=240)[0] == HEAD_POS_BASE + 200
 
 def test_generate_clamps_max_steps_to_the_position_table():
     from vc4k.train import build_model

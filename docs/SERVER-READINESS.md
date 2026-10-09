@@ -33,9 +33,12 @@ The pilot predates two findings that change how it should be read.
    (`--eval-temperature 1.0`); under sampling the model reaches fine notes and an F1 above the
    pilot, but over-produces chords and still under-generates rows.
 
-The review also fixed four defects: the encoder silently dropped every bar summary for ~8% of
+The review also fixed five defects: the encoder silently dropped every bar summary for ~8% of
 charts, the POS mask used the first bar's meter for the whole song, `generate(max_steps=...)` could
-index past the decoder position table, and the diagnostic difficulty sweep was greedy.
+index past the decoder position table, `bar_slots` did not partition the audio (bars truncated by a
+mid-bar timing point drifted the summary windows and over-allowed POS), and the diagnostic
+difficulty sweep was greedy. `bar_slots` now comes from the same rounded boundaries as the mel crop
+and sums to the crop length exactly.
 
 ## 2. Stage-by-stage
 
@@ -63,7 +66,7 @@ index past the decoder position table, and the diagnostic difficulty sweep was g
 - **Training** (`train.py`, `scripts/train_stage1.py`): whole-song by default (`--crop` for
   windows), per-step JSONL logging, checkpoint/resume, validation cadence, length guard.
 - **Inference** (`scripts/generate.py`): whole-song single pass with the KV cache, hold head/tail
-  repair, `POS` masked by the current bar meter, `.osu` render, `.osz` packaging.
+  repair, `POS` masked by the current bar's actual slot span, `.osu` render, `.osz` packaging.
 - **Evaluation** (`evaluate.py`): per-subdivision micro-F1 aggregation.
 - **Correctness gates**: overfit-one-song, tokenizer round-trips, dense-vs-banded equivalence, the
   KV cache equals the uncached path, Stage 2 timing tests.

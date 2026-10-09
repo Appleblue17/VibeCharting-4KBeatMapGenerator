@@ -159,8 +159,8 @@ def test_pick_next_can_forbid_eos():
     head_logits[0, -1, HEAD_EOS] = 100.0   # EOS is by far the most likely token
     head_logits[0, -1, HEAD_BAR] = 5.0
     state_logits = torch.zeros(1, 1, 4, 5)
-    assert model._pick_next(head_logits, state_logits, meter=4)[0] == HEAD_EOS
-    assert model._pick_next(head_logits, state_logits, meter=4, forbid_eos=True)[0] != HEAD_EOS
+    assert model._pick_next(head_logits, state_logits, max_pos=192)[0] == HEAD_EOS
+    assert model._pick_next(head_logits, state_logits, max_pos=192, forbid_eos=True)[0] != HEAD_EOS
 
 
 def test_generate_min_bars_defers_eos():
