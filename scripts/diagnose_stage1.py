@@ -70,6 +70,8 @@ def build_examples(args, split: str, count: int):
         is_val = set_key(folder) in val_sets
         if (split == "val") != is_val:
             continue
+        if args.cached_only and not (Path(args.cache) / (folder.name + ".npy")).exists():
+            continue
         beatmap = load(osu_path)
         if not beatmap.is_mania or beatmap.keycount != 4 or not beatmap.hit_objects:
             continue
@@ -482,6 +484,8 @@ def main() -> int:
     parser.add_argument("--cache", default="data/vc4k/mel")
     parser.add_argument("--out", default="data/vc4k/out/first.pt")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--cached-only", action="store_true",
+                        help="mirror the trainer: skip charts whose mel is not cached")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--examples", type=int, default=8)
     parser.add_argument("--split", default="val", choices=("val", "train", "both"))

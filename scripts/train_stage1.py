@@ -168,6 +168,9 @@ def main() -> int:
     parser.add_argument("--max-enc-tokens", type=int, default=4096,
                         help="skip whole songs whose encoder length exceeds this (memory guard)")
     parser.add_argument("--limit", type=int, default=None, help="use only the first N charts")
+    parser.add_argument("--cached-only", action="store_true",
+                        help="skip charts whose mel is not already cached instead of generating "
+                             "it, so a run uses the existing mel cache without writing more")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto",
                         help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
@@ -226,7 +229,11 @@ def main() -> int:
 
     train_examples, val_examples = [], []
     skipped_long = 0
+    skipped_uncached = 0
     for folder, osu_path, audio in charts:
+        if args.cached_only and not (Path(args.cache) / (folder.name + ".npy")).exists():
+            skipped_uncached += 1
+            continue
         beatmap = load(osu_path)
         if not beatmap.is_mania or beatmap.keycount != 4 or not beatmap.hit_objects:
             continue
@@ -257,8 +264,8 @@ def main() -> int:
             folder.name, sum(item.n_bars for item in examples), len(examples),
             time.time() - started))
 
-    print("train examples {}  val examples {}  ({} held-out songs, {} songs over length limit)".format(
-        len(train_examples), len(val_examples), len(val_sets), skipped_long))
+    print("train examples {}  val examples {}  ({} held-out songs, {} over length limit, {} uncached)".format(
+        len(train_examples), len(val_examples), len(val_sets), skipped_long, skipped_uncached))
 
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
