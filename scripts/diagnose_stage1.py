@@ -44,9 +44,9 @@ from vc4k.tokenizer import HEAD_POS_BASE, R, from_ids
 from vc4k.train import build_model, resolve_device
 
 HEAD_EOS = 1
-# Positions off this stride (16th notes and finer) are the rare subdivisions that free-running
-# decode never emits; on the 8th grid (pos % 6 == 0) the model still predicts quarter and 8th.
-OFF_GRID_STRIDE = 6
+# An 8th note is pos % 24 == 0 (48 positions/beat: quarter=0, 8th=24). Anything else is 16th or
+# finer. (An earlier pos % 6 rule was wrong: it counted 16th notes 12 and 36 as coarse.)
+OFF_GRID_STRIDE = 24
 
 
 def mel_for(folder: Path, audio: Path, schedule, cache: Path):
@@ -168,8 +168,13 @@ def diagnose_example(model, example, args):
             in_top5 = (top5 == true_pos[:, None]).any(-1)
             on_grid = (true_pos % OFF_GRID_STRIDE) == 0
             off_grid = ~on_grid
+            correct = pred_head[pos_tokens] == target_head[pos_tokens]
+            is_16th = ((true_pos % 12) == 0) & ((true_pos % 24) != 0)
             position = dict(
                 n=int(pos_tokens.sum()), n_off=int(off_grid.sum()),
+                top1_on=float(correct[on_grid].float().mean()) if bool(on_grid.any()) else float("nan"),
+                top1_off=float(correct[off_grid].float().mean()) if bool(off_grid.any()) else float("nan"),
+                top1_16=float(correct[is_16th].float().mean()) if bool(is_16th.any()) else float("nan"),
                 p_on=float(true_prob[on_grid].mean()) if bool(on_grid.any()) else float("nan"),
                 p_off=float(true_prob[off_grid].mean()) if bool(off_grid.any()) else float("nan"),
                 top5_on=float(in_top5[on_grid].float().mean()) if bool(on_grid.any()) else float("nan"),
@@ -184,7 +189,13 @@ def diagnose_example(model, example, args):
             tp = int((true_nn & pred_nn).sum())
             fp = int((~true_nn & pred_nn).sum())
             fn = int((true_nn & ~pred_nn).sum())
-            state = dict(tp=tp, fp=fp, fn=fn)
+            # Per-row note counts: does the state head drop notes inside a true POS row?
+            true_per_row = (target_state[pos_tokens] != 0).sum(-1).float()
+            pred_per_row = (pred_state_pos != 0).sum(-1).float()
+            state = dict(
+                tp=tp, fp=fp, fn=fn, rows=int(pos_tokens.sum()),
+                true_nn=float(true_per_row.sum()), pred_nn=float(pred_per_row.sum()),
+            )
 
     tf_pred = from_ids(
         [int(example.head_ids[0])] + pred_head.tolist(),
@@ -306,6 +317,8 @@ def run_split(model, args, split: str):
         print("\n--- position head on POS target rows ---")
         print("  POS target rows    {}   (off 8th grid, i.e. 16th+: {} = {:.1f}%)".format(
             position_rows, position_off, 100 * position_off / position_rows))
+        print("  top-1 exact pos    coarse(<=8th) {:.4f}   fine(16th+) {:.4f}   16th {:.4f}".format(
+            average("top1_on"), average("top1_off"), average("top1_16")))
         print("  mean P(true pos)   coarse(<=8th) {:.4f}   fine(16th+) {:.4f}".format(
             average("p_on"), average("p_off")))
         print("  true pos in top-5  coarse(<=8th) {:.4f}   fine(16th+) {:.4f}".format(
@@ -318,6 +331,9 @@ def run_split(model, args, split: str):
         print("  recall {:.4f}   precision {:.4f}   (tp {} fp {} fn {})".format(
             tp / (tp + fn) if tp + fn else float("nan"),
             tp / (tp + fp) if tp + fp else float("nan"), tp, fp, fn))
+        rows = state_total["rows"] or 1
+        print("  non-none cells/row true {:.2f}   predicted {:.2f}".format(
+            state_total["true_nn"] / rows, state_total["pred_nn"] / rows))
 
     if generation_total:
         print("\n--- generation length / termination ---")
@@ -346,11 +362,39 @@ def run_split(model, args, split: str):
         forced_generation_total["bars_generated"] / forced_generation_total["bars_reference"]))
     print("  songs ending on EOS    {} / {}".format(
         forced_generation_total["ended_eos"], len(examples)))
+    if args.difficulty_sweep:
+        difficulty_sweep(model, examples, args)
+
     print("\n--- events per subdivision: EOS-allowed pred vs fixed-length pred vs reference ---")
     for label in sorted(set(predicted_subdiv) | set(reference_subdiv)):
         print("  {:<12s} eos-allowed {:6d}   fixed-length {:6d}   ref {:6d}".format(
             label, predicted_subdiv[label], forced_predicted_subdiv[label],
             reference_subdiv[label]))
+
+
+def difficulty_sweep(model, examples, args):
+    """Generate each chart under forced difficulty values: does the model use the conditioning?"""
+    values = [float(v) for v in args.difficulty_sweep.split(",") if v.strip()]
+    print("\n--- difficulty conditioning sweep ({} charts) ---".format(len(examples)))
+    print("  {:>10s}  {:>8s}  {:>12s}  {:>10s}".format(
+        "difficulty", "events", "events/chart", "fine(16th+)"))
+    for value in values:
+        total = 0
+        fine = 0
+        for example in examples:
+            mel = torch.tensor(example.mel[None], dtype=torch.float32, device=args.device)
+            difficulty = torch.tensor([[value]], device=args.device)
+            heads, states = model.generate(
+                mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+                band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
+                max_bars=example.n_bars, min_bars=example.n_bars,
+            )
+            for _, pos, _, _ in events(from_ids(heads, states)):
+                total += 1
+                if subdivision_of(pos) not in ("quarter", "8th"):
+                    fine += 1
+        print("  {:>10.1f}  {:>8d}  {:>12.1f}  {:>9.1f}%".format(
+            value, total, total / max(1, len(examples)), 100 * fine / max(1, total)))
 
 
 def main() -> int:
@@ -371,6 +415,8 @@ def main() -> int:
     parser.add_argument("--enc-band", type=int, default=64)
     parser.add_argument("--crop", action="store_true")
     parser.add_argument("--n-bars", type=int, default=2)
+    parser.add_argument("--difficulty-sweep", default="",
+                        help="comma-separated difficulty overrides to test conditioning, e.g. 1,3,5,7")
     parser.add_argument("--attention", default="banded", choices=("banded", "dense"))
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
