@@ -29,14 +29,39 @@ def example_to_tensors(example: Example, device: str = "cpu"):
     return mel, difficulty, heads, states
 
 
+def class_weights(
+    counts: torch.Tensor, power: float = 0.5, max_weight: float = 10.0
+) -> torch.Tensor:
+    """Relative inverse-frequency class weights for an imbalanced cross-entropy.
+
+    The most common class there is a target for keeps weight 1.0 and rarer classes are up-weighted by
+    (max_count / count) ** power, clipped at max_weight. Anchoring on the majority (instead of
+    normalising the weights to mean 1) keeps the loss scale stable and stops a rare class from
+    silencing the majority. Unseen classes keep weight 1; they are never targets anyway.
+    """
+    counts = counts.float()
+    weights = torch.ones_like(counts)
+    observed = counts > 0
+    if bool(observed.any()):
+        reference = counts[observed].max()
+        weights[observed] = (reference / counts[observed]).pow(power)
+    return weights.clamp(max=max_weight)
+
+
 def batch_loss(
     model: VC4KModel,
     example: Example,
     device: str = "cpu",
     band: int | None = None,
     enc_band: int | None = None,
+    head_weight: torch.Tensor | None = None,
+    state_weight: torch.Tensor | None = None,
 ):
-    """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states."""
+    """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
+
+    head_weight and state_weight are optional per-class weight vectors (see class_weights) that
+    counter the majority-class collapse of the two imbalanced heads.
+    """
     mel, difficulty, heads, states = example_to_tensors(example, device)
 
     head_logits, state_logits = model(
@@ -54,12 +79,13 @@ def batch_loss(
     head_target = heads[1:]
     state_target = states[1:]
 
-    head_loss = F.cross_entropy(head_logits, head_target)
+    head_loss = F.cross_entropy(head_logits, head_target, weight=head_weight)
     is_pos = head_target >= HEAD_POS_BASE
     if bool(is_pos.any()):
         state_loss = F.cross_entropy(
             state_logits[is_pos].reshape(-1, STATE_CLASSES),
             state_target[is_pos].reshape(-1),
+            weight=state_weight,
         )
     else:
         state_loss = torch.zeros((), device=device)
@@ -146,6 +172,8 @@ def train_steps(
     on_step=None,
     accum: int = 1,
     amp: bool = False,
+    head_weight: torch.Tensor | None = None,
+    state_weight: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
 
@@ -169,7 +197,8 @@ def train_steps(
             index = int(torch.randint(len(examples), (1,), generator=generator))
             with torch.autocast(device_type=device_type, enabled=amp):
                 micro_total, micro_head, micro_state = batch_loss(
-                    model, examples[index], device, band=band, enc_band=enc_band
+                    model, examples[index], device, band=band, enc_band=enc_band,
+                    head_weight=head_weight, state_weight=state_weight,
                 )
             scaled = micro_total / accum
             if scaler:

@@ -30,9 +30,10 @@ from vc4k.dataset import examples_for_chart, whole_song_example
 from vc4k.evaluate import evaluate_tokens, format_report, merge_reports
 from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
-from vc4k.tokenizer import from_ids
+from vc4k.model import STATE_CLASSES
+from vc4k.tokenizer import HEAD_POS_BASE, from_ids
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
-from vc4k.train import build_model, mean_loss, resolve_device, train_steps
+from vc4k.train import build_model, class_weights, mean_loss, resolve_device, train_steps
 
 
 def mel_for(folder: Path, audio: Path, schedule, cache: Path):
@@ -43,6 +44,46 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
     mel, _ = log_mel_for_song(audio, schedule)
     np.save(path, mel)
     return mel
+
+
+def compute_class_weights(model, examples, args):
+    """Inverse-frequency head/state weights counted on the training examples.
+
+    Both heads are severely imbalanced: "none" is ~62% of the key-state entries on POS rows and the
+    coarse (<= 8th) positions are ~85-95% of head targets, so unweighted cross-entropy collapses to
+    the majority class (see docs/DEVELOPMENT-LOG.md). Returns (head_weight, state_weight), either of
+    which is None when its --*-weighting is "none".
+    """
+    power = {"none": None, "sqrt": 0.5, "inv": 1.0}
+    if power[args.head_weighting] is None and power[args.state_weighting] is None:
+        return None, None
+    head_counts = torch.zeros(model.head_vocab)
+    state_counts = torch.zeros(STATE_CLASSES)
+    for example in examples:
+        heads = torch.tensor(example.head_ids[1:], dtype=torch.long)
+        if heads.numel():
+            head_counts += torch.bincount(heads, minlength=model.head_vocab).float()
+        states = torch.tensor(example.state_ids[1:], dtype=torch.long)
+        position = heads >= HEAD_POS_BASE
+        if bool(position.any()):
+            state_counts += torch.bincount(
+                states[position].reshape(-1), minlength=STATE_CLASSES
+            ).float()
+    head_weight = state_weight = None
+    if power[args.head_weighting] is not None:
+        head_weight = class_weights(
+            head_counts, power[args.head_weighting], args.max_weight
+        ).to(args.device)
+        print("head weights: BAR {:.3f} EOS {:.3f} POS0 {:.3f} POS6 {:.3f} POS12 {:.3f}".format(
+            head_weight[0], head_weight[1], head_weight[HEAD_POS_BASE],
+            head_weight[HEAD_POS_BASE + 6], head_weight[HEAD_POS_BASE + 12]))
+    if power[args.state_weighting] is not None:
+        state_weight = class_weights(
+            state_counts, power[args.state_weighting], args.max_weight
+        ).to(args.device)
+        print("state weights (none,tap,head,body,tail):",
+              " ".join("{:.3f}".format(value) for value in state_weight.tolist()))
+    return head_weight, state_weight
 
 
 def save_checkpoint(path: Path, model, optimizer, step: int, config: dict) -> None:
@@ -120,6 +161,12 @@ def main() -> int:
     parser.add_argument("--accum", type=int, default=1,
                         help="micro-batches per optimizer step (effective batch size, no padding)")
     parser.add_argument("--amp", action="store_true", help="autocast + GradScaler on CUDA")
+    parser.add_argument("--head-weighting", default="none", choices=("none", "sqrt", "inv"),
+                        help="inverse-frequency weights for the head cross-entropy")
+    parser.add_argument("--state-weighting", default="none", choices=("none", "sqrt", "inv"),
+                        help="inverse-frequency weights for the key-state cross-entropy")
+    parser.add_argument("--max-weight", type=float, default=10.0,
+                        help="clip for inverse-frequency class weights")
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--save-every", type=int, default=200)
     parser.add_argument("--val-every", type=int, default=0,
@@ -260,6 +307,7 @@ def main() -> int:
                 )
                 print("  step {:6d}  val loss {:.4f}".format(step, value), flush=True)
 
+        head_weight, state_weight = compute_class_weights(model, train_examples, args)
         before = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device
         )
@@ -268,6 +316,7 @@ def main() -> int:
             band=args.band, enc_band=args.enc_band, seed=args.seed, device=args.device,
             optimizer=optimizer, start_step=start_step, on_step=on_step,
             accum=args.accum, amp=args.amp,
+            head_weight=head_weight, state_weight=state_weight,
         )
         after = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device

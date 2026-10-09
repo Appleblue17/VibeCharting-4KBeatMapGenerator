@@ -8,7 +8,14 @@ from vc4k.evaluate import evaluate_tokens
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import from_ids
-from vc4k.train import batch_loss, build_model, overfit, resolve_device, train_steps
+from vc4k.train import (
+    batch_loss,
+    build_model,
+    class_weights,
+    overfit,
+    resolve_device,
+    train_steps,
+)
 
 OSU = """osu file format v14
 
@@ -112,3 +119,26 @@ def test_train_steps_accumulation_keeps_one_history_entry_per_step():
                           accum=3, device='cpu')
     assert len(history) == 2
     assert all(value == value for value in history)  # finite, not NaN
+
+
+def test_class_weights_favour_rare_classes_anchored_on_the_majority():
+    weights = class_weights(torch.tensor([100.0, 1.0, 0.0]), power=0.5, max_weight=10.0)
+    assert float(weights[0]) == 1.0                       # majority stays at 1
+    assert float(weights[1]) == pytest.approx(10.0)       # rare up-weighted by sqrt(ratio)
+    assert float(weights[2]) == 1.0                       # unseen keeps the default
+
+
+def test_class_weights_clip_runaway_weights():
+    weights = class_weights(torch.tensor([1_000_000.0, 1.0]), power=1.0, max_weight=10.0)
+    assert float(weights.max()) <= 10.0
+
+
+def test_batch_loss_accepts_class_weights():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    head_weight = torch.ones(model.head_vocab)
+    state_weight = torch.ones(5)
+    weighted = batch_loss(model, example, 'cpu', band=8, enc_band=64,
+                          head_weight=head_weight, state_weight=state_weight)[0]
+    assert float(weighted.detach()) == float(weighted.detach())  # finite, not NaN

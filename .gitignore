@@ -14,3 +14,4 @@ data/
 /*.html
 # Private cluster runbook (credentials/paths); kept locally, never committed
 /docs/HPC.md
+scripts/hpc/*
