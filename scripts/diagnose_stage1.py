@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """Diagnose a Stage 1 checkpoint: teacher-forced accuracy vs free-running decode.
 
-Rebuilds the *exact* validation split of scripts/train_stage1.py (same --data/--cache/--limit/
---seed and the same set_key %5==4 rule) and, for the first --examples held-out charts, reports:
+Rebuilds the *exact* split of scripts/train_stage1.py (same --data/--cache/--limit/--seed and the
+same set_key %5==4 rule) and reports, for the first --examples charts of a split:
 
   * teacher-forced next-token head accuracy, overall and per BAR/POS/EOS target class;
-  * on POS targets, how often the exact position is predicted (vs +/-1, +/-2 grid steps);
-  * "oracle-argmax" F1: the F1 of the per-step argmax fed the *true* prefix, i.e. the best the
-    one-step predictions can express without compounding decode errors;
-  * free-running greedy F1 from model.generate();
-  * the subdivision histogram of predicted vs reference events, to expose whether off-grid
-    subdivisions (16th/24th/32nd) are ever produced.
+  * on POS targets: mean probability and top-5 rank of the true position, split into on-grid vs
+    off-grid (off the quarter grid, pos % 12 != 0) - this separates "the head collapsed onto the
+    majority positions" from "the model cannot represent off-grid onsets";
+  * the probability mass the head puts on off-grid vs on-grid POS tokens;
+  * on POS target rows: non-none state recall/precision per key;
+  * oracle-argmax F1 (argmax fed the true prefix) vs free-running greedy F1;
+  * the subdivision histogram of predicted vs reference events.
+
+Run both splits to compare fit (train) against generalization (val).
 
 Usage:
     PYTHONPATH=src .venv/bin/python scripts/diagnose_stage1.py \
         --out data/vc4k/out/first.pt --data data/vc4k/samples --cache data/vc4k/mel \
-        --limit 5000 --seed 0 --examples 8 --conv-stride 8 --max-enc-tokens 12288
+        --limit 5000 --seed 0 --examples 8 --split both --device cuda
 """
 from __future__ import annotations
 
@@ -41,6 +44,9 @@ from vc4k.tokenizer import HEAD_POS_BASE, R, from_ids
 from vc4k.train import build_model, resolve_device
 
 HEAD_EOS = 1
+# Positions off this stride (16th notes and finer) are the rare subdivisions that free-running
+# decode never emits; on the 8th grid (pos % 6 == 0) the model still predicts quarter and 8th.
+OFF_GRID_STRIDE = 6
 
 
 def mel_for(folder: Path, audio: Path, schedule, cache: Path):
@@ -52,8 +58,8 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
     return mel
 
 
-def build_val_examples(args):
-    """Reproduce scripts/train_stage1.py's split and return its first N val examples."""
+def build_examples(args, split: str, count: int):
+    """Reproduce scripts/train_stage1.py's split and return its first N examples of one split."""
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
     if args.limit is not None:
         random.Random(args.seed).shuffle(charts)
@@ -62,7 +68,8 @@ def build_val_examples(args):
     val_sets = {key for index, key in enumerate(sets) if index % 5 == 4}
     found = []
     for folder, osu_path, audio in charts:
-        if set_key(folder) not in val_sets:
+        is_val = set_key(folder) in val_sets
+        if (split == "val") != is_val:
             continue
         beatmap = load(osu_path)
         if not beatmap.is_mania or beatmap.keycount != 4 or not beatmap.hit_objects:
@@ -81,7 +88,7 @@ def build_val_examples(args):
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
             continue
         found.append(example)
-        if len(found) >= args.examples:
+        if len(found) >= count:
             break
     return found, len(val_sets)
 
@@ -126,83 +133,163 @@ def diagnose_example(model, example, args):
             band=args.band, enc_band=args.enc_band, meter=example.meter,
             bar_slots=example.bar_slots,
         )
-    logits = head_logits[0]
-    state_logits = state_logits[0]
-    if state_logits.dim() == 2:
-        state_logits = state_logits.reshape(len(logits), 4, STATE_CLASSES)
-    target_head = heads[1:]
-    target_state = states[1:]
+        logits = head_logits[0]
+        state_logits = state_logits[0]
+        if state_logits.dim() == 2:
+            state_logits = state_logits.reshape(len(logits), 4, STATE_CLASSES)
+        probabilities = torch.softmax(logits.float(), dim=-1)
+        target_head = heads[1:]
+        target_state = states[1:]
+        pred_head = logits.argmax(-1)
+        pred_state = state_logits.argmax(-1)
 
-    pred_head = logits.argmax(-1)
-    pred_state = state_logits.argmax(-1)
+        accuracy = float((pred_head == target_head).float().mean())
+        by_class = {}
+        for name, mask in (
+            ("BAR", target_head == 0),
+            ("EOS", target_head == HEAD_EOS),
+            ("POS", target_head >= HEAD_POS_BASE),
+        ):
+            by_class[name] = (float((pred_head[mask] == target_head[mask]).float().mean())
+                              if bool(mask.any()) else float("nan"))
 
-    accuracy = float((pred_head == target_head).float().mean())
-    by_class = {}
-    for name, mask in (
-        ("BAR", target_head == 0),
-        ("EOS", target_head == HEAD_EOS),
-        ("POS", target_head >= HEAD_POS_BASE),
-    ):
-        by_class[name] = (float((pred_head[mask] == target_head[mask]).float().mean())
-                          if bool(mask.any()) else float("nan"), int(mask.sum()))
+        pos_tokens = target_head >= HEAD_POS_BASE
+        vocab = probabilities.shape[-1]
+        pos_ids = torch.arange(HEAD_POS_BASE, vocab, device=probabilities.device)
+        off_ids = pos_ids[((pos_ids - HEAD_POS_BASE) % OFF_GRID_STRIDE) != 0]
+        position = None
+        state = None
+        if bool(pos_tokens.any()):
+            rows = pos_tokens.nonzero(as_tuple=True)[0]
+            true_pos = target_head[pos_tokens] - HEAD_POS_BASE
+            true_prob = probabilities[rows, target_head[pos_tokens]]
+            pos_probs = probabilities[rows][:, HEAD_POS_BASE:]
+            top5 = pos_probs.topk(min(5, pos_probs.shape[-1]), dim=-1).indices
+            in_top5 = (top5 == true_pos[:, None]).any(-1)
+            on_grid = (true_pos % OFF_GRID_STRIDE) == 0
+            off_grid = ~on_grid
+            position = dict(
+                n=int(pos_tokens.sum()), n_off=int(off_grid.sum()),
+                p_on=float(true_prob[on_grid].mean()) if bool(on_grid.any()) else float("nan"),
+                p_off=float(true_prob[off_grid].mean()) if bool(off_grid.any()) else float("nan"),
+                top5_on=float(in_top5[on_grid].float().mean()) if bool(on_grid.any()) else float("nan"),
+                top5_off=float(in_top5[off_grid].float().mean()) if bool(off_grid.any()) else float("nan"),
+                mass_off=float(probabilities[rows][:, off_ids].sum(-1).mean()),
+                pred_is_pos=float((pred_head[pos_tokens] >= HEAD_POS_BASE).float().mean()),
+            )
+            true_state = target_state[pos_tokens]
+            pred_state_pos = pred_state[pos_tokens]
+            true_nn = true_state != 0
+            pred_nn = pred_state_pos != 0
+            tp = int((true_nn & pred_nn).sum())
+            fp = int((~true_nn & pred_nn).sum())
+            fn = int((true_nn & ~pred_nn).sum())
+            state = dict(tp=tp, fp=fp, fn=fn)
 
-    pos_mask = target_head >= HEAD_POS_BASE
-    position = None
-    if bool(pos_mask.any()):
-        target_pos = (target_head[pos_mask] - HEAD_POS_BASE).float()
-        source_pos = (pred_head[pos_mask] - HEAD_POS_BASE).float()
-        delta = (source_pos - target_pos).abs()
-        position = (
-            int(pos_mask.sum()),
-            float((delta == 0).float().mean()),
-            float((delta <= 1).float().mean()),
-            float((delta <= 2).float().mean()),
-        )
-
-    state_accuracy = None
-    if bool(pos_mask.any()):
-        state_accuracy = float(
-            (pred_state[pos_mask] == target_state[pos_mask]).float().mean()
-        )
-        per_key = [float((pred_state[pos_mask][:, key] == target_state[pos_mask][:, key])
-                         .float().mean()) for key in range(4)]
-
-    # Oracle-argmax F1: argmax fed the true prefix. Prepend the true first token so the
-    # sequence aligns with the reference (otherwise the leading BAR is missing and every bar
-    # index shifts by one).
     tf_pred = from_ids(
         [int(example.head_ids[0])] + pred_head.tolist(),
         [tuple(int(v) for v in example.state_ids[0])]
         + [tuple(int(v) for v in row) for row in pred_state.tolist()],
     )
-    tf_ref = from_ids(
-        target_head.tolist(),
-        [tuple(int(v) for v in row) for row in target_state.tolist()],
-    )
-    tf_report = evaluate_tokens(tf_pred, tf_ref)
+    reference = from_ids(example.head_ids, example.state_ids)
+    tf_report = evaluate_tokens(tf_pred, reference)
 
-    # Free-running greedy decode.
     generated_heads, generated_states = model.generate(
         mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
         band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
         max_bars=example.n_bars,
     )
     greedy_pred = from_ids(generated_heads, generated_states)
-    reference = from_ids(example.head_ids, example.state_ids)
     greedy_report = evaluate_tokens(greedy_pred, reference)
 
     return {
-        "accuracy": accuracy,
-        "by_class": by_class,
-        "position": position,
-        "state_accuracy": state_accuracy,
-        "per_key": per_key if position else None,
-        "tf_report": tf_report,
-        "greedy_report": greedy_report,
-        "tf_pred": tf_pred,
-        "greedy_pred": greedy_pred,
-        "reference": reference,
+        "accuracy": accuracy, "by_class": by_class, "position": position, "state": state,
+        "tf_report": tf_report, "greedy_report": greedy_report,
+        "greedy_pred": greedy_pred, "reference": reference,
     }
+
+
+def run_split(model, args, split: str):
+    examples, n_val_sets = build_examples(args, split, args.examples)
+    print("\n########## split={}  decoding {} charts ({} held-out songs in split) ##########".format(
+        split, len(examples), n_val_sets))
+    if not examples:
+        print("no examples found")
+        return
+    accuracies, tf_reports, greedy_reports = [], [], []
+    class_accuracies = {"BAR": [], "EOS": [], "POS": []}
+    position_sum = Counter()
+    position_count = Counter()
+    position_rows = 0
+    position_off = 0
+    state_total = Counter()
+    predicted_subdiv = Counter()
+    reference_subdiv = Counter()
+    for index, example in enumerate(examples):
+        result = diagnose_example(model, example, args)
+        accuracies.append(result["accuracy"])
+        for name in class_accuracies:
+            value = result["by_class"][name]
+            if value == value:
+                class_accuracies[name].append(value)
+        if result["position"]:
+            position = result["position"]
+            position_rows += position["n"]
+            position_off += position["n_off"]
+            for key, value in position.items():
+                if value == value:  # skip NaN so one off-grid-free chart cannot poison the sum
+                    position_sum[key] += value
+                    position_count[key] += 1
+        if result["state"]:
+            state_total.update(result["state"])
+        tf_reports.append(result["tf_report"])
+        greedy_reports.append(result["greedy_report"])
+        for _, pos, _, _ in events(result["greedy_pred"]):
+            predicted_subdiv[subdivision_of(pos)] += 1
+        for _, pos, _, _ in events(result["reference"]):
+            reference_subdiv[subdivision_of(pos)] += 1
+        print("  [{:2d}/{}] bars {:3d} | tf acc {:.4f} | tf-F1 {:.4f} | greedy-F1 {:.4f} "
+              "(pred {} / ref {})".format(
+                  index + 1, len(examples), example.n_bars, result["accuracy"],
+                  result["tf_report"].overall, result["greedy_report"].overall,
+                  result["greedy_report"].n_predicted, result["greedy_report"].n_reference))
+
+    print("\n--- teacher-forced next-token head accuracy ---")
+    print("  overall            {:.4f}".format(sum(accuracies) / len(accuracies)))
+    for name in ("BAR", "EOS", "POS"):
+        values = class_accuracies[name]
+        if values:
+            print("  {:<5s}              {:.4f}".format(name, sum(values) / len(values)))
+        else:
+            print("  {:<5s}              n/a".format(name))
+
+    if position_count:
+        def average(key):
+            return position_sum[key] / position_count[key] if position_count[key] else float("nan")
+        print("\n--- position head on POS target rows ---")
+        print("  POS target rows    {}   (off 8th grid, i.e. 16th+: {} = {:.1f}%)".format(
+            position_rows, position_off, 100 * position_off / position_rows))
+        print("  mean P(true pos)   coarse(<=8th) {:.4f}   fine(16th+) {:.4f}".format(
+            average("p_on"), average("p_off")))
+        print("  true pos in top-5  coarse(<=8th) {:.4f}   fine(16th+) {:.4f}".format(
+            average("top5_on"), average("top5_off")))
+        print("  prob mass on fine POS tokens      {:.4f}".format(average("mass_off")))
+        print("  argmax is a POS token             {:.4f}".format(average("pred_is_pos")))
+    if state_total:
+        tp, fp, fn = state_total["tp"], state_total["fp"], state_total["fn"]
+        print("\n--- state head on POS rows (non-none per key) ---")
+        print("  recall {:.4f}   precision {:.4f}   (tp {} fp {} fn {})".format(
+            tp / (tp + fn) if tp + fn else float("nan"),
+            tp / (tp + fp) if tp + fp else float("nan"), tp, fp, fn))
+
+    print("\n--- oracle-argmax F1 (true prefix) ---")
+    print(format_report(merge_reports(tf_reports)))
+    print("\n--- free-running greedy F1 ---")
+    print(format_report(merge_reports(greedy_reports)))
+    print("\n--- events per subdivision: predicted vs reference ---")
+    for label in sorted(set(predicted_subdiv) | set(reference_subdiv)):
+        print("  {:<12s} pred {:6d}   ref {:6d}".format(
+            label, predicted_subdiv[label], reference_subdiv[label]))
 
 
 def main() -> int:
@@ -213,6 +300,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--examples", type=int, default=8)
+    parser.add_argument("--split", default="val", choices=("val", "train", "both"))
     parser.add_argument("--d-model", type=int, default=256)
     parser.add_argument("--layers", type=int, default=4)
     parser.add_argument("--conv-stride", type=int, default=8)
@@ -232,78 +320,10 @@ def main() -> int:
         for stride in strides:
             args.conv_stride *= stride
 
-    examples, n_val_sets = build_val_examples(args)
-    print("held-out songs in split:", n_val_sets, "| decoding", len(examples), "examples")
-    if not examples:
-        print("no validation examples found")
-        return 1
-
     model = load_model(args)
-
-    accuracies, tf_reports, greedy_reports = [], [], []
-    class_accuracies = {"BAR": [], "EOS": [], "POS": []}
-    position_totals = [0, 0.0, 0.0, 0.0]
-    state_accuracies, per_key_totals = [], [0.0, 0.0, 0.0, 0.0]
-    predicted_subdiv = Counter()
-    reference_subdiv = Counter()
-
-    for index, example in enumerate(examples):
-        result = diagnose_example(model, example, args)
-        accuracies.append(result["accuracy"])
-        for name in class_accuracies:
-            value, _ = result["by_class"][name]
-            if value == value:  # skip NaN
-                class_accuracies[name].append(value)
-        if result["position"]:
-            n, exact, within1, within2 = result["position"]
-            position_totals[0] += n
-            position_totals[1] += exact * n
-            position_totals[2] += within1 * n
-            position_totals[3] += within2 * n
-        if result["state_accuracy"] is not None:
-            state_accuracies.append(result["state_accuracy"])
-            for key in range(4):
-                per_key_totals[key] += result["per_key"][key]
-        tf_reports.append(result["tf_report"])
-        greedy_reports.append(result["greedy_report"])
-        for _, pos, _, _ in events(result["greedy_pred"]):
-            predicted_subdiv[subdivision_of(pos)] += 1
-        for _, pos, _, _ in events(result["reference"]):
-            reference_subdiv[subdivision_of(pos)] += 1
-
-        print("  [{:2d}/{}] bars {:3d} | tf acc {:.4f} | tf-F1 {:.4f} | greedy-F1 {:.4f} "
-              "(pred {} / ref {})".format(
-                  index + 1, len(examples), example.n_bars, result["accuracy"],
-                  result["tf_report"].overall, result["greedy_report"].overall,
-                  result["greedy_report"].n_predicted, result["greedy_report"].n_reference))
-
-    print()
-    print("=== teacher-forced next-token head accuracy ===")
-    print("  overall           {:.4f}".format(sum(accuracies) / len(accuracies)))
-    for name in ("BAR", "EOS", "POS"):
-        values = class_accuracies[name]
-        if values:
-            print("  {:<6s}           {:.4f}  (n={})".format(
-                name, sum(values) / len(values), position_totals[0] if name == "POS" else ""))
-    if position_totals[0]:
-        n = position_totals[0]
-        print("  POS exact         {:.4f}".format(position_totals[1] / n))
-        print("  POS within +/-1   {:.4f}".format(position_totals[2] / n))
-        print("  POS within +/-2   {:.4f}".format(position_totals[3] / n))
-    if state_accuracies:
-        print("  POS state accuracy {:.4f}".format(sum(state_accuracies) / len(state_accuracies)))
-
-    print()
-    print("=== oracle-argmax F1 (true prefix; upper bound of one-step predictions) ===")
-    print(format_report(merge_reports(tf_reports)))
-    print()
-    print("=== free-running greedy F1 ===")
-    print(format_report(merge_reports(greedy_reports)))
-    print()
-    print("=== events per subdivision: predicted vs reference ===")
-    for label in sorted(set(predicted_subdiv) | set(reference_subdiv)):
-        print("  {:<12s} pred {:6d}   ref {:6d}".format(
-            label, predicted_subdiv[label], reference_subdiv[label]))
+    splits = ("val", "train") if args.split == "both" else (args.split,)
+    for split in splits:
+        run_split(model, args, split)
     return 0
 
 

@@ -52,11 +52,14 @@ much smaller split and is not comparable (see the development log). **109 tests 
 
 ### Stage 1 - missing
 
-- **Position-head collapse** (highest priority): the flat `POS(p)` softmax never emits off-grid
-  subdivisions. Factor the position (beat / subdivision / offset) or weight the rare positions.
-- State head reaches only 0.65 per-key accuracy; weight/label-smooth the state term.
-- Compounding decode error is secondary (oracle 0.133 vs greedy 0.109) but real; consider
+- **Majority-class collapse in both heads** (highest priority): the per-key state head has recall
+  0.18 (val) / 0.32 (train) because "none" is 61.5% of entries, and the position argmax never
+  emits a 16th+ value even though the true fine position is in the top-5 77% of the time. Weight or
+  focal-calibrate the state loss first, then the position loss.
+- Compounding decode error is secondary (oracle 0.136 vs greedy 0.109) but real; consider
   scheduled sampling or decoding against a known bar skeleton.
+- The model under-fits train (oracle 0.31) as well as val (0.14); capacity and augmentation matter
+  after the imbalance is fixed.
 - Variable-length batching/padding and length bucketing; augmentation; subdivision loss weighting;
   label smoothing; difficulty balance.
 - Hyperparameters and model scale for the server run.

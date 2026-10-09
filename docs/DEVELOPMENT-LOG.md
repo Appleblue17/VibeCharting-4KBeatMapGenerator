@@ -605,31 +605,37 @@ triplet-8th).
 one-step quality from compounding decode error on those same 8 songs (run on the free `debug`
 partition, A40):
 
-| metric | value |
-|---|---|
-| teacher-forced next-token head accuracy | 0.787 (BAR 0.864, POS 0.781, EOS 0.375) |
-| POS exact / within +/-1 / +/-2 grid steps | 0.761 / 0.765 / 0.780 |
-| POS per-key state accuracy | 0.649 |
-| oracle-argmax F1 (true prefix) | **0.1334** |
-| free-running greedy F1 | **0.1087** |
+| metric | val | train |
+|---|---|---|
+| teacher-forced head accuracy | 0.787 (BAR .864 / POS .781 / EOS .375) | 0.858 (BAR .854 / POS .859 / EOS .250) |
+| true position in top-5, coarse (<= 8th) | 0.991 | 0.995 |
+| true position in top-5, fine (16th+) | 0.771 | 0.839 |
+| mean P(true position), fine (16th+) | 0.409 | 0.431 |
+| state recall / precision (non-none, POS rows) | 0.184 / 0.626 | 0.320 / 0.649 |
+| oracle-argmax F1 (true prefix) | **0.1359** | **0.3099** |
+| free-running greedy F1 | **0.1087** | **0.1866** |
 
-Decoded events per subdivision: the model emits **only** 8th (3,430) and quarter (4,396) rows and
-**zero** of everything else, while the reference has 5,018 sixteenths, 1,133 thirty-seconds, 926
-triplet-eighths, 490 twenty-fourths and 291 others. Off-grid subdivisions are 41% of the reference
-events and are structurally unpredictable, which alone caps F1 near 0.25 even with a perfect
-prefix.
+Decoded events per subdivision: the model emits **only** 8th and quarter rows and **zero** of
+everything else, while the reference has 5,018 sixteenths, 1,133 thirty-seconds, 926
+triplet-eighths, 490 twenty-fourths and 291 others.
 
-**Reading - three defects, in order of impact.**
-1. *Position collapse.* A flat 768-way softmax over `POS(p)`, trained with unweighted
-   cross-entropy, puts most of its mass on the four quarter positions and never produces the rare
-   off-grid values. The oracle-argmax row shows the same collapse with a perfect prefix.
-2. *Weak state head.* 0.649 per-key accuracy on POS rows - most predicted events still carry the
-   wrong column or kind. This term dominates the loss (~0.82 vs ~0.35 head), so the imbalance is a
-   plausible cause of both.
-3. *Compounding decode error.* Oracle 0.133 vs greedy 0.109 is real but small next to the absolute
-   shortfall, so exposure bias is secondary to 1-2.
+**Reading - both heads collapse to their majority class.** An earlier reading blamed the position
+head alone; the split-vs-train measurement shows the loss is dominated by the state head.
+1. *State head (biggest lever).* "none" is 61.5% of the per-key entries on POS rows, and the head
+   essentially always predicts it: recall **0.18 (val) / 0.32 (train)** at precision 0.63. Even
+   given a perfect position skeleton this caps event F1 near 0.29, and it produces the 39%
+   under-prediction.
+2. *Position head.* The information is present - the true 16th+ position carries mean probability
+   0.41 and is in the top-5 for 77% of such rows (84% on train) - but the argmax is never a fine
+   position in free-running decode, because the coarse tokens (8th+quarter are 85-94% of rows)
+   concentrate the mass. So this is a calibration/decision collapse, not a missing representation.
+3. *Compounding decode error* is secondary: oracle 0.136 vs greedy 0.109.
+4. *Under-fitting and generalisation* remain real: oracle F1 is 0.31 on train vs 0.14 on val, so the
+   model has not even fit the training songs, and EOS is rarely emitted (0.375).
 
-The model also under-predicts (39% of reference events) and rarely emits EOS.
+Both collapses are the textbook effect of unweighted cross-entropy under class imbalance. The first
+fix is therefore to weight (or focal-calibrate) **both** losses - state first - and only then add
+augmentation and capacity.
 
 **Not comparable to the earlier CPU 0.1750.** That came from a 150-chart subset (87 train / 38 val,
 4 decoded songs) with a different split, a different seed and `d_model=160`. The A800 run reaches a
@@ -639,6 +645,6 @@ representative eval (987 val songs). No apples-to-apples claim is made in either
 **Verdict.** The GPU pipeline is proven end to end: device/AMP/accumulation, resumable checkpoints,
 JSONL logging, whole-song training, checkpoint reload and greedy eval. The *model* is not usable -
 0.109 micro-F1 is far below the GOCT/ISMIR ~0.87 reference and Mapperatorinator. The next change is
-to the objective and schema, not to the step count or the queue: factor or reweight the position
-head, weight and label-smooth the state loss, add mirror augmentation and difficulty balance, and
-prototype all of it on the free `debug` slot before queueing another A800 job.
+to the *loss*, not to the step count or the queue: class-weight (or focal-calibrate) the per-key
+state loss first and the position head second, then re-measure before adding augmentation,
+capacity or another long A800 allocation. Prototype on the free `debug` slot.
