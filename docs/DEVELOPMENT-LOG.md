@@ -942,4 +942,14 @@ updates); **122 pass**. A CPU smoke (40 charts, 40 steps, d32/l1) trains, sample
 (0.083 under the old schema at the same scale), and renders a whole song: 41 BARs for 40 content
 bars, 250 notes.
 
+**Debug-queue run** (job `12959517`, A40, 1200 steps, limit 400, d160/3 layers - the `abl3_fix`
+config). Train 10.54 -> 1.36, val 11.64 -> 1.47. Sampled eval (8 songs, T=1.0) micro-F1 **0.2142**,
+pred 15523/ref 17839; quarter 0.3153, 8th 0.2269, 16th 0.1195, 32nd 0.0043. The diagnostic gives
+state recall **0.544** (was 0.215 pre-column-fix, 0.489 in `abl3_fix`), structural confusion
+BAR->BAR 86.4% / POS->POS 97.6%, and 66% of the reference head tokens with exactly 100% of the BARs.
+Greedy still favours 8 rows/bar (mean 8.39 vs reference 13.16) but is no longer a single value
+([6..18]), and sampling reaches the reference fine mix (28.4% vs 32.7%) at the known F1 cost
+(0.42 -> 0.31). Difficulty conditioning is strong (440/1161/2773/3503 events at 1/3/5/7). The
+remaining gap is row/16th recall, not the schema.
+
 
