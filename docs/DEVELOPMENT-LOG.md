@@ -699,3 +699,32 @@ the loss balance, so loss weighting is parked. Two concrete consequences:
 2. The state head feeds its own predictions back into the decoder, so one-step quality does not
    survive the loop. Scheduled sampling, or decoding the states in a second pass from the head's
    position sequence, breaks that feedback.
+
+## Fixed-length decoding: EOS was masking the weighted models, and the baseline's real failure is the loop
+
+**Test.** `VC4KModel.generate` gained `min_bars`, which masks the EOS logit until that many bars
+have been emitted, so the chart length (known from the audio and timing) no longer depends on a
+stopping token the model barely learns. Re-decoding the round-2 checkpoints both ways, 4 held-out
+songs:
+
+| checkpoint | EOS allowed | EOS forbidden before n_bars | pred/ref (fixed) |
+|---|---|---|---|
+| none (baseline) | 0.1671 | 0.1671 | 3783 / 10325 |
+| state sqrt | 0.0053 | **0.1253** | 18913 / 10325 |
+| both sqrt | 0.0006 | **0.1125** | 23442 / 10325 |
+
+- The baseline is **unchanged** - it never emits EOS (0/4) and already runs to the bar cap, so it was
+  only accidentally robust.
+- The weighted models are recovered 20-180x by the constraint (state: 16th F1 0.0007 -> 0.1280), which
+  confirms that early EOS, not the one-step loss, is what destroyed their free-running decode.
+- Yet they still lose to the baseline (0.125 / 0.113 vs 0.167) and **over-predict 1.8-2.3x**:
+  weighting bought recall at the cost of precision, and forcing the full length exposes it. Class
+  weighting is therefore dropped.
+
+**The baseline's own remaining failure is the loop, not EOS.** Its 16th F1 is 0.0000 under *both*
+decoders while its oracle-argmax 16th F1 is 0.1216, and it generates only 66% of the reference rows
+(100% of the bars). Even at full length it cannot sustain fine positions once it consumes its own
+state predictions. That is the next thing to fix.
+
+**Decision.** Adopt fixed-length decoding (never worse, rescues the weighted arms), drop class
+weighting, and attack the state feedback with scheduled sampling or a second-pass state decode.

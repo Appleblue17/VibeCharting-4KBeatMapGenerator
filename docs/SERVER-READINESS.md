@@ -52,15 +52,15 @@ much smaller split and is not comparable (see the development log). **109 tests 
 
 ### Stage 1 - missing
 
-- **Autoregressive decode loop and the EOS/schema contract** (highest priority). The song's bar
-  count is known from the audio/timing, so generation should emit exactly that many bars instead of
-  trusting EOS (which is both poorly learned at 0.17 and, once the state loss is weighted, fires
-  after only 3-35% of the bars). The state head also feeds its own predictions back into the
-  decoder, so one-step quality does not survive the loop - scheduled sampling, or a second-pass
-  state decode from the head's position sequence, breaks that feedback.
+- **State feedback in the decode loop** (highest priority). Fixed-length decoding is now in place
+  (`generate(min_bars=...)`, `--eval-fixed-length`) and confirmed the diagnosis: it rescues the
+  weighted checkpoints from 0.005 to 0.125 but leaves the baseline unchanged (0.167). The baseline
+  still decodes 16th F1 0.0000 against an oracle-argmax 0.1216 and produces only 66% of the reference
+  rows, so one-step quality does not survive the autoregressive loop. Scheduled sampling, or a
+  second-pass state decode from the head's position sequence, is the next fix.
 - Loss balancing is parked. Inverse-frequency state weighting raises teacher-forced recall 0.18 ->
-  0.50 and oracle F1 0.15 -> 0.24, but collapses free-running generation (greedy 0.168 -> 0.004).
-  See the development log for the ablation.
+  0.50 and oracle F1 0.15 -> 0.24, but the recovered decodes over-predict 1.8-2.3x and still lose to
+  the baseline. See the development log.
 - The model under-fits train (oracle 0.31) as well as val (0.14); capacity and augmentation matter
   once the decode loop is fixed.
 - Variable-length batching/padding and length bucketing; augmentation; subdivision loss weighting;
