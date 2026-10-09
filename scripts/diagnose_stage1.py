@@ -212,10 +212,29 @@ def diagnose_example(model, example, args):
         ended_eos=int(bool(generated_ids) and generated_ids[-1] == HEAD_EOS),
     )
 
+    # Same greedy decode, but EOS is forbidden until the known bar count is reached.
+    forced_heads, forced_states = model.generate(
+        mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+        band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
+        max_bars=example.n_bars, min_bars=example.n_bars,
+    )
+    forced_pred = from_ids(forced_heads, forced_states)
+    forced_report = evaluate_tokens(forced_pred, reference)
+    forced_ids = [int(h) for h in forced_heads]
+    forced_generation = dict(
+        n_generated=len(forced_ids),
+        n_reference=len(reference_ids),
+        bars_generated=sum(1 for h in forced_ids if h == 0),
+        bars_reference=sum(1 for h in reference_ids if h == 0),
+        ended_eos=int(bool(forced_ids) and forced_ids[-1] == HEAD_EOS),
+    )
+
     return {
         "accuracy": accuracy, "by_class": by_class, "position": position, "state": state,
         "tf_report": tf_report, "greedy_report": greedy_report,
         "greedy_pred": greedy_pred, "reference": reference, "generation": generation,
+        "forced_report": forced_report, "forced_pred": forced_pred,
+        "forced_generation": forced_generation,
     }
 
 
@@ -226,7 +245,7 @@ def run_split(model, args, split: str):
     if not examples:
         print("no examples found")
         return
-    accuracies, tf_reports, greedy_reports = [], [], []
+    accuracies, tf_reports, greedy_reports, forced_reports = [], [], [], []
     class_accuracies = {"BAR": [], "EOS": [], "POS": []}
     position_sum = Counter()
     position_count = Counter()
@@ -234,7 +253,9 @@ def run_split(model, args, split: str):
     position_off = 0
     state_total = Counter()
     generation_total = Counter()
+    forced_generation_total = Counter()
     predicted_subdiv = Counter()
+    forced_predicted_subdiv = Counter()
     reference_subdiv = Counter()
     for index, example in enumerate(examples):
         result = diagnose_example(model, example, args)
@@ -256,8 +277,12 @@ def run_split(model, args, split: str):
         generation_total.update(result["generation"])
         tf_reports.append(result["tf_report"])
         greedy_reports.append(result["greedy_report"])
+        forced_reports.append(result["forced_report"])
+        forced_generation_total.update(result["forced_generation"])
         for _, pos, _, _ in events(result["greedy_pred"]):
             predicted_subdiv[subdivision_of(pos)] += 1
+        for _, pos, _, _ in events(result["forced_pred"]):
+            forced_predicted_subdiv[subdivision_of(pos)] += 1
         for _, pos, _, _ in events(result["reference"]):
             reference_subdiv[subdivision_of(pos)] += 1
         print("  [{:2d}/{}] bars {:3d} | tf acc {:.4f} | tf-F1 {:.4f} | greedy-F1 {:.4f} "
@@ -307,12 +332,25 @@ def run_split(model, args, split: str):
 
     print("\n--- oracle-argmax F1 (true prefix) ---")
     print(format_report(merge_reports(tf_reports)))
-    print("\n--- free-running greedy F1 ---")
+    print("\n--- free-running greedy F1 (EOS allowed) ---")
     print(format_report(merge_reports(greedy_reports)))
-    print("\n--- events per subdivision: predicted vs reference ---")
+    print("\n--- fixed-length greedy F1 (EOS forbidden before {} bars) ---".format(
+        examples[0].n_bars if examples else "n"))
+    print(format_report(merge_reports(forced_reports)))
+    print("\n--- fixed-length generation length / termination ---")
+    print("  head tokens generated {} vs reference {}  ({:.0%})".format(
+        forced_generation_total["n_generated"], forced_generation_total["n_reference"],
+        forced_generation_total["n_generated"] / forced_generation_total["n_reference"]))
+    print("  BAR tokens generated   {} vs reference {}  ({:.0%})".format(
+        forced_generation_total["bars_generated"], forced_generation_total["bars_reference"],
+        forced_generation_total["bars_generated"] / forced_generation_total["bars_reference"]))
+    print("  songs ending on EOS    {} / {}".format(
+        forced_generation_total["ended_eos"], len(examples)))
+    print("\n--- events per subdivision: EOS-allowed pred vs fixed-length pred vs reference ---")
     for label in sorted(set(predicted_subdiv) | set(reference_subdiv)):
-        print("  {:<12s} pred {:6d}   ref {:6d}".format(
-            label, predicted_subdiv[label], reference_subdiv[label]))
+        print("  {:<12s} eos-allowed {:6d}   fixed-length {:6d}   ref {:6d}".format(
+            label, predicted_subdiv[label], forced_predicted_subdiv[label],
+            reference_subdiv[label]))
 
 
 def main() -> int:

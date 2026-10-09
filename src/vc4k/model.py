@@ -299,10 +299,15 @@ class VC4KModel(nn.Module):
         state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
         return head_logits, state_logits
 
-    def _pick_next(self, head_logits, state_logits, meter: int):
-        """Greedy next token and its per-key states from the last row's logits."""
+    def _pick_next(self, head_logits, state_logits, meter: int, forbid_eos: bool = False):
+        """Greedy next token and its per-key states from the last row's logits.
+
+        forbid_eos masks EOS so a decode with a known length cannot stop early.
+        """
         logits = head_logits[0, -1].clone()
         logits[HEAD_POS_BASE + R * meter :] = float("-inf")
+        if forbid_eos:
+            logits[HEAD_EOS] = float("-inf")
         nxt = int(torch.argmax(logits))
         if nxt in (HEAD_BAR, HEAD_EOS):
             return nxt, [0] * COLUMNS
@@ -327,22 +332,26 @@ class VC4KModel(nn.Module):
         enc_band: int | None = None,
         bar_slots: list[int] | None = None,
         max_bars: int | None = None,
+        min_bars: int | None = None,
         use_cache: bool = True,
     ):
         """Greedy decode. Returns (head_ids, state_ids); starts with the stream's first BAR.
 
         use_cache runs the incremental KV-cache path. max_bars stops after that many bars, which
-        keeps a model that has not learned EOS from running past the song length.
+        keeps a model that has not learned EOS from running past the song length. min_bars forbids
+        EOS until that many bars exist, so a known chart length does not depend on a stopping token
+        the model barely learns (see docs/DEVELOPMENT-LOG.md).
         """
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, max_steps=max_steps, meter=meter, band=band,
-            enc_band=enc_band, bar_slots=bar_slots, max_bars=max_bars,
+            enc_band=enc_band, bar_slots=bar_slots, max_bars=max_bars, min_bars=min_bars,
         )
 
     @torch.no_grad()
     def _generate_uncached(
-        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None
+        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None,
+        min_bars=None,
     ):
         self.eval()
         device = mel.device
@@ -356,7 +365,10 @@ class VC4KModel(nn.Module):
             head_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band
             )
-            nxt, best = self._pick_next(head_logits, state_logits, meter)
+            nxt, best = self._pick_next(
+                head_logits, state_logits, meter,
+                forbid_eos=min_bars is not None and bars < min_bars,
+            )
             if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
                 break
             heads.append(nxt)
@@ -369,7 +381,8 @@ class VC4KModel(nn.Module):
 
     @torch.no_grad()
     def _generate_cached(
-        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None
+        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None,
+        min_bars=None,
     ):
         self.eval()
         device = mel.device
@@ -390,7 +403,10 @@ class VC4KModel(nn.Module):
                 x = cache.step(index, layer, x, position, is_bar, band)
             head_logits = self.head_out(x)
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
-            nxt, best = self._pick_next(head_logits, state_logits, meter)
+            nxt, best = self._pick_next(
+                head_logits, state_logits, meter,
+                forbid_eos=min_bars is not None and bars < min_bars,
+            )
             if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
                 break
             heads.append(nxt)

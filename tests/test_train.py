@@ -121,6 +121,44 @@ def test_train_steps_accumulation_keeps_one_history_entry_per_step():
     assert all(value == value for value in history)  # finite, not NaN
 
 
+def test_pick_next_can_forbid_eos():
+    from vc4k.model import HEAD_BAR, HEAD_EOS
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4, dropout=0.0)
+    head_logits = torch.full((1, 1, model.head_vocab), -10.0)
+    head_logits[0, -1, HEAD_EOS] = 100.0   # EOS is by far the most likely token
+    head_logits[0, -1, HEAD_BAR] = 5.0
+    state_logits = torch.zeros(1, 1, 4, 5)
+    assert model._pick_next(head_logits, state_logits, meter=4)[0] == HEAD_EOS
+    assert model._pick_next(head_logits, state_logits, meter=4, forbid_eos=True)[0] != HEAD_EOS
+
+
+def test_generate_min_bars_defers_eos():
+    from vc4k.model import HEAD_BAR, HEAD_EOS
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(1).randn(48 * 4 * 2, 80).astype(np.float32)
+    example = whole_song_example(beatmap, schedule, mel)
+    model, _ = overfit(example, steps=400, lr=5e-3, d_model=32, seed=0, band=16, enc_band=64)
+    mel_t = torch.tensor(example.mel[None], dtype=torch.float32)
+    difficulty = torch.tensor([[0.0]])
+
+    free, _ = model.generate(
+        mel_t, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+        band=16, enc_band=64, bar_slots=example.bar_slots,
+    )
+    assert HEAD_EOS in free                                   # the memorised stream stops itself
+    bars_before = free[: free.index(HEAD_EOS)].count(HEAD_BAR)
+    assert bars_before == example.n_bars
+
+    forced, _ = model.generate(
+        mel_t, difficulty, max_steps=len(example.head_ids) + 40, meter=example.meter,
+        band=16, enc_band=64, bar_slots=example.bar_slots,
+        max_bars=example.n_bars + 2, min_bars=example.n_bars + 2,
+    )
+    if HEAD_EOS in forced:                                    # EOS may only appear later now
+        assert forced[: forced.index(HEAD_EOS)].count(HEAD_BAR) >= example.n_bars + 2
+
+
 def test_class_weights_favour_rare_classes_anchored_on_the_majority():
     weights = class_weights(torch.tensor([100.0, 1.0, 0.0]), power=0.5, max_weight=10.0)
     assert float(weights[0]) == 1.0                       # majority stays at 1

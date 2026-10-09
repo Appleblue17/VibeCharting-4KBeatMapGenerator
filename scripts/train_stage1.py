@@ -121,6 +121,7 @@ def evaluate_examples(model, examples, args, count: int | None = None) -> None:
             enc_band=args.enc_band,
             bar_slots=example.bar_slots,
             max_bars=example.n_bars,
+            min_bars=example.n_bars if args.eval_fixed_length else None,
         )
         report = evaluate_tokens(
             from_ids(heads, states), from_ids(example.head_ids, example.state_ids)
@@ -180,6 +181,8 @@ def main() -> int:
     parser.add_argument("--val-loss-examples", type=int, default=8)
     parser.add_argument("--eval-examples", type=int, default=1,
                         help="validation examples to greedily decode after training")
+    parser.add_argument("--eval-fixed-length", action="store_true",
+                        help="forbid EOS until the chart's known bar count (see the development log)")
     parser.add_argument("--eval-only", action="store_true",
                         help="load --out and only run validation decoding (no training)")
     parser.add_argument("--resume", action="store_true",
