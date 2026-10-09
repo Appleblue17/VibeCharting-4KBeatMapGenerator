@@ -4,7 +4,7 @@
 Rebuilds the *exact* split of scripts/train_stage1.py (same --data/--cache/--limit/--seed and the
 same set_key %5==4 rule) and reports, for the first --examples charts of a split:
 
-  * teacher-forced next-token head accuracy, overall and per BAR/POS/EOS target class;
+  * teacher-forced next-token head accuracy, overall and per BAR/POS target class;
   * on POS targets: mean probability and top-5 rank of the true position, split into on-grid vs
     off-grid (off the quarter grid, pos % 12 != 0) - this separates "the head collapsed onto the
     majority positions" from "the model cannot represent off-grid onsets";
@@ -43,7 +43,6 @@ from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.tokenizer import BAR, HEAD_POS_BASE, NONE, POS, R, from_ids
 from vc4k.train import build_model, resolve_device
 
-HEAD_EOS = 1
 # An 8th note is pos % 24 == 0 (48 positions/beat: quarter=0, 8th=24). Anything else is 16th or
 # finer. (An earlier pos % 6 rule was wrong: it counted 16th notes 12 and 36 as coarse.)
 OFF_GRID_STRIDE = 24
@@ -147,24 +146,18 @@ def diagnose_example(model, example, args):
         by_class = {}
         for name, mask in (
             ("BAR", target_head == 0),
-            ("EOS", target_head == HEAD_EOS),
             ("POS", target_head >= HEAD_POS_BASE),
         ):
             by_class[name] = (float((pred_head[mask] == target_head[mask]).float().mean())
                               if bool(mask.any()) else float("nan"))
 
         # Confusion over the structural classes: predicting BAR on a POS target is a premature
-        # "advance to the next bar", the row-level analogue of early EOS.
-        def to_class(ids):
-            # Class order BAR=0, POS=1, EOS=2 so it matches the printed labels.
-            return torch.where(ids == 0, torch.zeros_like(ids),
-                               torch.where(ids == 1, torch.full_like(ids, 2),
-                                           torch.full_like(ids, 1)))
-        target_class = to_class(target_head)
-        pred_class = to_class(pred_head)
+        # "advance to the next bar", the row-level analogue of a bad stop.
+        target_class = (target_head >= HEAD_POS_BASE).long()
+        pred_class = (pred_head >= HEAD_POS_BASE).long()
         confusion = [
-            [int(((target_class == t) & (pred_class == p)).sum()) for p in range(3)]
-            for t in range(3)
+            [int(((target_class == t) & (pred_class == p)).sum()) for p in range(2)]
+            for t in range(2)
         ]
 
         pos_tokens = target_head >= HEAD_POS_BASE
@@ -220,9 +213,8 @@ def diagnose_example(model, example, args):
     tf_report = evaluate_tokens(tf_pred, reference)
 
     generated_heads, generated_states = model.generate(
-        mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+        mel, difficulty, bars=example.n_bars, meter=example.meter,
         band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
-        max_bars=example.n_bars,
     )
     greedy_pred = from_ids(generated_heads, generated_states)
     greedy_report = evaluate_tokens(greedy_pred, reference)
@@ -234,24 +226,6 @@ def diagnose_example(model, example, args):
         n_reference=len(reference_ids),
         bars_generated=sum(1 for h in generated_ids if h == 0),
         bars_reference=sum(1 for h in reference_ids if h == 0),
-        ended_eos=int(bool(generated_ids) and generated_ids[-1] == HEAD_EOS),
-    )
-
-    # Same greedy decode, but EOS is forbidden until the known bar count is reached.
-    forced_heads, forced_states = model.generate(
-        mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
-        band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
-        max_bars=example.n_bars, min_bars=example.n_bars,
-    )
-    forced_pred = from_ids(forced_heads, forced_states)
-    forced_report = evaluate_tokens(forced_pred, reference)
-    forced_ids = [int(h) for h in forced_heads]
-    forced_generation = dict(
-        n_generated=len(forced_ids),
-        n_reference=len(reference_ids),
-        bars_generated=sum(1 for h in forced_ids if h == 0),
-        bars_reference=sum(1 for h in reference_ids if h == 0),
-        ended_eos=int(bool(forced_ids) and forced_ids[-1] == HEAD_EOS),
     )
 
     def rows_per_bar(ids):
@@ -262,7 +236,7 @@ def diagnose_example(model, example, args):
                 if counts or current:
                     counts.append(current)
                 current = 0
-            elif value >= 2:                     # POS row
+            elif value >= 1:                     # POS row
                 current += 1
         if current:
             counts.append(current)
@@ -274,8 +248,6 @@ def diagnose_example(model, example, args):
         "gen_rows": rows_per_bar(generated_ids), "ref_rows": rows_per_bar(reference_ids),
         "tf_report": tf_report, "greedy_report": greedy_report,
         "greedy_pred": greedy_pred, "reference": reference, "generation": generation,
-        "forced_report": forced_report, "forced_pred": forced_pred,
-        "forced_generation": forced_generation,
     }
 
 
@@ -286,20 +258,18 @@ def run_split(model, args, split: str):
     if not examples:
         print("no examples found")
         return
-    accuracies, tf_reports, greedy_reports, forced_reports = [], [], [], []
-    class_accuracies = {"BAR": [], "EOS": [], "POS": []}
+    accuracies, tf_reports, greedy_reports = [], [], []
+    class_accuracies = {"BAR": [], "POS": []}
     position_sum = Counter()
     position_count = Counter()
     position_rows = 0
     position_off = 0
     state_total = Counter()
-    confusion_total = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    confusion_total = [[0, 0], [0, 0]]
     gen_rows_hist = Counter()
     ref_rows_hist = Counter()
     generation_total = Counter()
-    forced_generation_total = Counter()
     predicted_subdiv = Counter()
-    forced_predicted_subdiv = Counter()
     reference_subdiv = Counter()
     for index, example in enumerate(examples):
         result = diagnose_example(model, example, args)
@@ -318,20 +288,16 @@ def run_split(model, args, split: str):
                     position_count[key] += 1
         if result["state"]:
             state_total.update(result["state"])
-        for t in range(3):
-            for p in range(3):
+        for t in range(2):
+            for p in range(2):
                 confusion_total[t][p] += result["confusion"][t][p]
         gen_rows_hist.update(result["gen_rows"])
         ref_rows_hist.update(result["ref_rows"])
         generation_total.update(result["generation"])
         tf_reports.append(result["tf_report"])
         greedy_reports.append(result["greedy_report"])
-        forced_reports.append(result["forced_report"])
-        forced_generation_total.update(result["forced_generation"])
         for _, pos, _, _ in events(result["greedy_pred"]):
             predicted_subdiv[subdivision_of(pos)] += 1
-        for _, pos, _, _ in events(result["forced_pred"]):
-            forced_predicted_subdiv[subdivision_of(pos)] += 1
         for _, pos, _, _ in events(result["reference"]):
             reference_subdiv[subdivision_of(pos)] += 1
         print("  [{:2d}/{}] bars {:3d} | tf acc {:.4f} | tf-F1 {:.4f} | greedy-F1 {:.4f} "
@@ -342,7 +308,7 @@ def run_split(model, args, split: str):
 
     print("\n--- teacher-forced next-token head accuracy ---")
     print("  overall            {:.4f}".format(sum(accuracies) / len(accuracies)))
-    for name in ("BAR", "EOS", "POS"):
+    for name in ("BAR", "POS"):
         values = class_accuracies[name]
         if values:
             print("  {:<5s}              {:.4f}".format(name, sum(values) / len(values)))
@@ -381,16 +347,14 @@ def run_split(model, args, split: str):
         print("  BAR tokens generated   {} vs reference {}  ({:.0%})".format(
             generation_total["bars_generated"], generation_total["bars_reference"],
             generation_total["bars_generated"] / generation_total["bars_reference"]))
-        print("  songs ending on EOS    {} / {}".format(
-            generation_total["ended_eos"], len(examples)))
 
-    names = ("BAR", "POS", "EOS")
+    names = ("BAR", "POS")
     print("\n--- structural head confusion (rows = target, cols = predicted) ---")
-    print("  {:>10s}  {:>10s}  {:>10s}  {:>10s}".format("target\\pred", *names))
-    for t in range(3):
+    print("  {:>10s}  {:>10s}  {:>10s}".format("target\\pred", *names))
+    for t in range(2):
         total = sum(confusion_total[t]) or 1
         print("  {:>10s}  ".format(names[t]) + "  ".join(
-            "{:>8.1f}%".format(100 * confusion_total[t][p] / total) for p in range(3)))
+            "{:>8.1f}%".format(100 * confusion_total[t][p] / total) for p in range(2)))
     print("  -> on POS targets, predicted BAR (premature advance): {:.2f}%".format(
         100 * confusion_total[1][0] / max(1, sum(confusion_total[1]))))
     print("  -> on BAR targets, predicted POS (failed to advance):  {:.2f}%".format(
@@ -422,30 +386,18 @@ def run_split(model, args, split: str):
 
     print("\n--- oracle-argmax F1 (true prefix) ---")
     print(format_report(merge_reports(tf_reports)))
-    print("\n--- free-running greedy F1 (EOS allowed) ---")
-    print(format_report(merge_reports(greedy_reports)))
-    print("\n--- fixed-length greedy F1 (EOS forbidden before {} bars) ---".format(
+    print("\n--- fixed-length greedy F1 ({} bars) ---".format(
         examples[0].n_bars if examples else "n"))
-    print(format_report(merge_reports(forced_reports)))
-    print("\n--- fixed-length generation length / termination ---")
-    print("  head tokens generated {} vs reference {}  ({:.0%})".format(
-        forced_generation_total["n_generated"], forced_generation_total["n_reference"],
-        forced_generation_total["n_generated"] / forced_generation_total["n_reference"]))
-    print("  BAR tokens generated   {} vs reference {}  ({:.0%})".format(
-        forced_generation_total["bars_generated"], forced_generation_total["bars_reference"],
-        forced_generation_total["bars_generated"] / forced_generation_total["bars_reference"]))
-    print("  songs ending on EOS    {} / {}".format(
-        forced_generation_total["ended_eos"], len(examples)))
+    print(format_report(merge_reports(greedy_reports)))
     if args.temperature_sweep:
         temperature_sweep(model, examples, args)
     if args.difficulty_sweep:
         difficulty_sweep(model, examples, args)
 
-    print("\n--- events per subdivision: EOS-allowed pred vs fixed-length pred vs reference ---")
+    print("\n--- events per subdivision: predicted vs reference ---")
     for label in sorted(set(predicted_subdiv) | set(reference_subdiv)):
-        print("  {:<12s} eos-allowed {:6d}   fixed-length {:6d}   ref {:6d}".format(
-            label, predicted_subdiv[label], forced_predicted_subdiv[label],
-            reference_subdiv[label]))
+        print("  {:<12s} predicted {:6d}   ref {:6d}".format(
+            label, predicted_subdiv[label], reference_subdiv[label]))
 
 
 def temperature_sweep(model, examples, args):
@@ -473,9 +425,8 @@ def temperature_sweep(model, examples, args):
             mel = torch.tensor(example.mel[None], dtype=torch.float32, device=args.device)
             difficulty = torch.tensor([[example.difficulty]], device=args.device)
             heads, states = model.generate(
-                mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+                mel, difficulty, bars=example.n_bars, meter=example.meter,
                 band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
-                max_bars=example.n_bars, min_bars=example.n_bars,
                 temperature=value, top_k=args.top_k, seed=args.seed,
             )
             tokens = from_ids(heads, states)
@@ -513,9 +464,8 @@ def difficulty_sweep(model, examples, args):
             mel = torch.tensor(example.mel[None], dtype=torch.float32, device=args.device)
             difficulty = torch.tensor([[value]], device=args.device)
             heads, states = model.generate(
-                mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+                mel, difficulty, bars=example.n_bars, meter=example.meter,
                 band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
-                max_bars=example.n_bars, min_bars=example.n_bars,
                 temperature=args.sweep_temperature, top_k=args.top_k, seed=args.seed,
             )
             for _, pos, _, _ in events(from_ids(heads, states)):

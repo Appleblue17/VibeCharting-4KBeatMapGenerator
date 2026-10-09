@@ -2,7 +2,7 @@
 
 Stage 1 shape (ARCHITECTURE.md section 6): a multi-rate conv stem over the beat-aligned mel, a
 small transformer encoder, and a causal transformer decoder with two output heads — a discrete
-BAR/POS/EOS head and four per-key state heads.
+BAR/POS head and four per-key state heads.
 
 Self-attention is **banded and sparse** by default (see attention.py): only the keys the mask
 allows are scored, so whole-song training costs O(T * (band + bars)) instead of O(T^2). The same
@@ -25,7 +25,7 @@ from .attention import (
     _project,
     _with_heads,
 )
-from .tokenizer import COLUMNS, HEAD_BAR, HEAD_EOS, HEAD_POS_BASE, R
+from .tokenizer import COLUMNS, HEAD_BAR, HEAD_POS_BASE, R
 
 STATE_CLASSES = 5
 MAX_METER = 16
@@ -368,7 +368,7 @@ class VC4KModel(nn.Module):
         head_logits,
         state_logits,
         max_pos: int,
-        forbid_eos: bool = False,
+        used_positions=None,
         temperature: float = 0.0,
         top_k: int = 0,
         generator=None,
@@ -376,22 +376,23 @@ class VC4KModel(nn.Module):
         """Next token and its per-key states from the last row's logits.
 
         max_pos masks POS tokens past the current bar's real span, so a truncated bar cannot emit a
-        row that decodes into the next one. forbid_eos masks EOS so a decode with a known length
-        cannot stop early. temperature > 0 samples instead of taking the argmax: the chart target is
-        multimodal (many valid charts per audio), so per-step argmax follows the marginal and
-        collapses onto the coarse grid.
+        row that decodes into the next one, and used_positions masks positions already emitted in
+        this bar, so a slot is never repeated and the fixed-length decode terminates. temperature > 0
+        samples instead of taking the argmax: the chart target is multimodal (many valid charts per
+        audio), so per-step argmax follows the marginal and collapses onto the coarse grid.
         """
         sampling = bool(temperature and temperature > 0)
         logits = head_logits[0, -1].clone()
         logits[HEAD_POS_BASE + max_pos :] = float("-inf")
-        if forbid_eos:
-            logits[HEAD_EOS] = float("-inf")
+        if used_positions:
+            used = torch.tensor(sorted(used_positions), device=logits.device) + HEAD_POS_BASE
+            logits[used] = float("-inf")
         nxt = (
             self._sample(logits, temperature, top_k, generator)
             if sampling
             else int(torch.argmax(logits))
         )
-        if nxt in (HEAD_BAR, HEAD_EOS):
+        if nxt == HEAD_BAR:
             return nxt, [0] * COLUMNS
         states = state_logits[0, -1]
         if sampling:
@@ -413,50 +414,54 @@ class VC4KModel(nn.Module):
         mel: torch.Tensor,
         difficulty: torch.Tensor,
         *,
-        max_steps: int = 512,
+        bars: int,
+        max_steps: int | None = None,
         meter: int = 4,
         band: int | None = None,
         enc_band: int | None = None,
         bar_slots: list[int] | None = None,
-        max_bars: int | None = None,
-        min_bars: int | None = None,
         temperature: float = 0.0,
         top_k: int = 0,
         seed: int | None = None,
         use_cache: bool = True,
     ):
-        """Decode a chart. Returns (head_ids, state_ids); starts with the stream's first BAR.
+        """Decode exactly `bars` bars. Returns (head_ids, state_ids), starting with the first BAR.
 
-        use_cache runs the incremental KV-cache path. max_bars stops after that many bars, which
-        keeps a model that has not learned EOS from running past the song length. min_bars forbids
-        EOS until that many bars exist, so a known chart length does not depend on a stopping token
-        the model barely learns. temperature > 0 samples from softmax(logits / temperature)
-        (optionally restricted to top_k); temperature 0 is greedy argmax.
+        There is no EOS token: the length is the bar count. The model emits `bars` content bars and
+        then the closing BAR, which is appended and stops the decode; positions already used in the
+        current bar are masked. Evaluation passes the chart's bar count; generation passes the
+        song's. use_cache
+        runs the incremental KV-cache path, and max_steps defaults to the most rows the bar count
+        and spans allow. temperature > 0 samples from softmax(logits / temperature) (optionally
+        restricted to top_k); temperature 0 is greedy argmax.
 
         Greedy decoding is wrong for this task: the target is multimodal, so per-step argmax follows
         the marginal mode and collapses onto a deterministic coarse-grid template. Callers that draw
         a chart must pass temperature > 0; the default 0 (greedy) is kept only for reproducible
         reference decodes and tests. See docs/DEVELOPMENT-LOG.md.
         """
+        if bars < 1:
+            raise ValueError("bars must be >= 1")
+        if max_steps is None:
+            # Every position at most once, plus one BAR per bar.
+            max_steps = (sum(bar_slots) if bar_slots else bars * R * meter) + bars + 8
+        # dec_pos only has max_tokens rows; a long song's slot count can exceed it.
+        max_steps = min(max_steps, self.dec_pos.num_embeddings)
         generator = None
         if temperature and temperature > 0:
             generator = torch.Generator(device=mel.device)
             generator.manual_seed(0 if seed is None else int(seed))
-        # dec_pos only has max_tokens rows. A caller-supplied cap can exceed it (a long song's
-        # slot count does), and a decoder that repeats positions can reach that cap before
-        # max_bars stops it, so clamp here instead of indexing out of range.
-        max_steps = min(max_steps, self.dec_pos.num_embeddings)
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
-            mel, difficulty, max_steps=max_steps, meter=meter, band=band,
-            enc_band=enc_band, bar_slots=bar_slots, max_bars=max_bars, min_bars=min_bars,
-            temperature=temperature, top_k=top_k, generator=generator,
+            mel, difficulty, bars=bars, max_steps=max_steps, meter=meter, band=band,
+            enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
+            generator=generator,
         )
 
     @torch.no_grad()
     def _generate_uncached(
-        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None,
-        min_bars=None, temperature=0.0, top_k=0, generator=None,
+        self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
+        temperature=0.0, top_k=0, generator=None,
     ):
         self.eval()
         device = mel.device
@@ -464,7 +469,8 @@ class VC4KModel(nn.Module):
         bar_spans = list(bar_slots) if bar_slots else None
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
-        bars = 1
+        emitted = 1
+        used: set[int] = set()
         for _ in range(max_steps):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
@@ -472,24 +478,27 @@ class VC4KModel(nn.Module):
                 mel, head_in, state_in, difficulty, memory=memory, band=band
             )
             nxt, best = self._pick_next(
-                head_logits, state_logits, self._max_pos_for_bar(bar_spans, bars, R * meter),
-                forbid_eos=min_bars is not None and bars < min_bars,
+                head_logits, state_logits,
+                self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
                 temperature=temperature, top_k=top_k, generator=generator,
             )
-            if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
-                break
-            heads.append(nxt)
-            states.append(best)
             if nxt == HEAD_BAR:
-                bars += 1
-            if nxt == HEAD_EOS:
-                break
+                emitted += 1
+                used = set()
+                heads.append(nxt)
+                states.append(best)
+                if emitted > bars:      # the closing BAR: all `bars` content bars are done
+                    break
+            else:
+                used.add(nxt - HEAD_POS_BASE)
+                heads.append(nxt)
+                states.append(best)
         return heads, states
 
     @torch.no_grad()
     def _generate_cached(
-        self, mel, difficulty, *, max_steps, meter, band, enc_band, bar_slots=None, max_bars=None,
-        min_bars=None, temperature=0.0, top_k=0, generator=None,
+        self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
+        temperature=0.0, top_k=0, generator=None,
     ):
         self.eval()
         device = mel.device
@@ -499,7 +508,8 @@ class VC4KModel(nn.Module):
         cache = _DecoderKVCache(self.dec, memory)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
-        bars = 1
+        emitted = 1
+        used: set[int] = set()
         for position in range(max_steps):
             previous_head = heads[-1]
             x = self.head_emb(torch.tensor([[previous_head]], device=device))
@@ -512,16 +522,19 @@ class VC4KModel(nn.Module):
             head_logits = self.head_out(x)
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
             nxt, best = self._pick_next(
-                head_logits, state_logits, self._max_pos_for_bar(bar_spans, bars, R * meter),
-                forbid_eos=min_bars is not None and bars < min_bars,
+                head_logits, state_logits,
+                self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
                 temperature=temperature, top_k=top_k, generator=generator,
             )
-            if nxt == HEAD_BAR and max_bars is not None and bars >= max_bars:
-                break
-            heads.append(nxt)
-            states.append(best)
             if nxt == HEAD_BAR:
-                bars += 1
-            if nxt == HEAD_EOS:
-                break
+                emitted += 1
+                used = set()
+                heads.append(nxt)
+                states.append(best)
+                if emitted > bars:      # the closing BAR: all `bars` content bars are done
+                    break
+            else:
+                used.add(nxt - HEAD_POS_BASE)
+                heads.append(nxt)
+                states.append(best)
         return heads, states

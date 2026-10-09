@@ -9,7 +9,6 @@ from vc4k.evaluate import (
 )
 from vc4k.tokenizer import (
     BAR,
-    EOS,
     HOLD_BODY,
     HOLD_HEAD,
     HOLD_TAIL,
@@ -39,7 +38,6 @@ def test_events_excludes_body_and_distinguishes_bars():
         row(0, (TAP, NONE, NONE, NONE)),
         Token(BAR),
         row(0, (TAP, HOLD_HEAD, HOLD_BODY, HOLD_TAIL)),
-        Token(EOS),
     ]
     found = events(tokens)
     assert (0, 0, 0, "tap") in found
@@ -61,8 +59,8 @@ def test_micro_f1_cases():
 
 
 def test_evaluate_tokens_stratifies_by_subdivision():
-    ref = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), row(24, (TAP, NONE, NONE, NONE)), Token(EOS)]
-    pred = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), Token(EOS)]
+    ref = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), row(24, (TAP, NONE, NONE, NONE))]
+    pred = [Token(BAR), row(0, (TAP, NONE, NONE, NONE))]
 
     report = evaluate_tokens(pred, ref)
 
@@ -74,11 +72,11 @@ def test_evaluate_tokens_stratifies_by_subdivision():
 
 
 def test_counts_and_merge_reports_aggregate_per_subdivision():
-    ref1 = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), row(24, (TAP, NONE, NONE, NONE)), Token(EOS)]
-    pred1 = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), Token(EOS)]
+    ref1 = [Token(BAR), row(0, (TAP, NONE, NONE, NONE)), row(24, (TAP, NONE, NONE, NONE))]
+    pred1 = [Token(BAR), row(0, (TAP, NONE, NONE, NONE))]
     assert counts(events(pred1), events(ref1)) == (1, 0, 1)
 
-    ref2 = [Token(BAR), row(12, (TAP, NONE, NONE, NONE)), Token(EOS)]
+    ref2 = [Token(BAR), row(12, (TAP, NONE, NONE, NONE))]
     merged = merge_reports([evaluate_tokens(pred1, ref1), evaluate_tokens(ref2, ref2)])
 
     assert merged.total_counts == (2, 0, 1)          # quarter + 16th hit, 8th missed
@@ -91,5 +89,5 @@ def test_counts_and_merge_reports_aggregate_per_subdivision():
 
 
 def test_format_report_mentions_overall():
-    report = evaluate_tokens([Token(EOS)], [Token(EOS)])
+    report = evaluate_tokens([Token(BAR)], [Token(BAR)])
     assert "overall micro-F1 1.0000" in format_report(report)

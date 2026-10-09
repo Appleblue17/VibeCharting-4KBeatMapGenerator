@@ -72,8 +72,9 @@ bar/position correctly (see `LITERATURE-REVIEW.md` §7.1 for verified citations)
 Authoritative spec: `LITERATURE-REVIEW.md` §7. Summary:
 
 - bar-relative metric grid at **R = 48 positions per beat** (matching GOCT, so 32nd notes are exact);
-- one decoder step = one row: `{BAR, POS_p, EOS}` discrete head + **4 per-key state heads** over
-  `{none, tap, hold-head, hold-body, hold-tail}`;
+- one decoder step = one row: `{BAR, POS_p}` discrete head + **4 per-key state heads** over
+  `{none, tap, hold-head, hold-body, hold-tail}`; there is **no EOS token** — the head emits the
+  content bars and then a **closing `BAR`**, and decoding is fixed-length (the bar count is known);
 - one **`BAR` token per bar**, no index; its hidden state doubles as the per-bar global memory
   anchor (§6). The decoder sequence is **unbounded** — a whole chart is one sequence;
 - `TS` (meter) is **input conditioning**, not a generated token;

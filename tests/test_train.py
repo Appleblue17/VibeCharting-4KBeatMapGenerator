@@ -7,7 +7,7 @@ from vc4k.dataset import examples_for_chart, whole_song_example
 from vc4k.evaluate import evaluate_tokens
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule
-from vc4k.tokenizer import from_ids
+from vc4k.tokenizer import HEAD_POS_BASE, from_ids
 from vc4k.train import (
     batch_loss,
     build_model,
@@ -53,6 +53,7 @@ def test_overfit_one_chart_memorises_tokens():
     heads, states = model.generate(
         torch.tensor(example.mel[None], dtype=torch.float32),
         torch.tensor([[0.0]]),
+        bars=example.n_bars,
         max_steps=20,
         meter=4,
         band=8,
@@ -78,7 +79,7 @@ def test_whole_song_overfit_memorises_tokens():
     heads, states = model.generate(
         torch.tensor(example.mel[None], dtype=torch.float32),
         torch.tensor([[0.0]]),
-        max_steps=len(example.head_ids) + 4,
+        bars=example.n_bars,
         meter=example.meter,
         band=16,
         enc_band=64,
@@ -138,7 +139,7 @@ def test_generate_temperature_is_deterministic_per_seed_and_valid():
     example = whole_song_example(beatmap, schedule, mel)
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4, dropout=0.0,
                         n_mels=80)
-    kwargs = dict(max_steps=6, meter=example.meter, band=8, enc_band=32,
+    kwargs = dict(bars=example.n_bars, max_steps=6, meter=example.meter, band=8, enc_band=32,
                   bar_slots=example.bar_slots, temperature=1.0, top_k=4)
     first, _ = model.generate(torch.tensor(example.mel[None], dtype=torch.float32),
                               torch.tensor([[0.0]]), seed=11, **kwargs)
@@ -147,24 +148,27 @@ def test_generate_temperature_is_deterministic_per_seed_and_valid():
     assert first == second                      # same seed -> same sample
     assert first[0] == HEAD_BAR                 # still a valid stream
     greedy, _ = model.generate(torch.tensor(example.mel[None], dtype=torch.float32),
-                               torch.tensor([[0.0]]), max_steps=6, meter=example.meter, band=8,
-                               enc_band=32, bar_slots=example.bar_slots)
+                               torch.tensor([[0.0]]), bars=example.n_bars, max_steps=6,
+                               meter=example.meter, band=8, enc_band=32,
+                               bar_slots=example.bar_slots)
     assert greedy[0] == HEAD_BAR
 
 
-def test_pick_next_can_forbid_eos():
-    from vc4k.model import HEAD_BAR, HEAD_EOS
+def test_pick_next_masks_positions_already_used_in_the_bar():
+    from vc4k.model import HEAD_BAR
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4, dropout=0.0)
     head_logits = torch.full((1, 1, model.head_vocab), -10.0)
-    head_logits[0, -1, HEAD_EOS] = 100.0   # EOS is by far the most likely token
-    head_logits[0, -1, HEAD_BAR] = 5.0
+    head_logits[0, -1, HEAD_POS_BASE + 5] = 100.0     # the only strong POS candidate
     state_logits = torch.zeros(1, 1, 4, 5)
-    assert model._pick_next(head_logits, state_logits, max_pos=192)[0] == HEAD_EOS
-    assert model._pick_next(head_logits, state_logits, max_pos=192, forbid_eos=True)[0] != HEAD_EOS
+    assert model._pick_next(head_logits, state_logits, max_pos=192)[0] == HEAD_POS_BASE + 5
+    # Once that slot is used, the strong candidate is masked and the only token left is BAR.
+    assert model._pick_next(
+        head_logits, state_logits, max_pos=192, used_positions={5}
+    )[0] == HEAD_BAR
 
 
-def test_generate_min_bars_defers_eos():
-    from vc4k.model import HEAD_BAR, HEAD_EOS
+def test_generate_stops_at_the_bar_count():
+    from vc4k.model import HEAD_BAR
     beatmap = parse(CHART)
     schedule = TimingSchedule.from_beatmap(beatmap)
     mel = np.random.RandomState(1).randn(48 * 4 * 2, 80).astype(np.float32)
@@ -173,21 +177,20 @@ def test_generate_min_bars_defers_eos():
     mel_t = torch.tensor(example.mel[None], dtype=torch.float32)
     difficulty = torch.tensor([[0.0]])
 
-    free, _ = model.generate(
-        mel_t, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
+    heads, _ = model.generate(
+        mel_t, difficulty, bars=example.n_bars, meter=example.meter,
         band=16, enc_band=64, bar_slots=example.bar_slots,
     )
-    assert HEAD_EOS in free                                   # the memorised stream stops itself
-    bars_before = free[: free.index(HEAD_EOS)].count(HEAD_BAR)
-    assert bars_before == example.n_bars
+    assert heads == example.head_ids                        # the memorised stream, to its length
+    assert heads.count(HEAD_BAR) == example.n_bars + 1      # content bars + the closing BAR
 
-    forced, _ = model.generate(
-        mel_t, difficulty, max_steps=len(example.head_ids) + 40, meter=example.meter,
+    # Asking for two more bars keeps decoding past the memorised stream and stops there.
+    longer, _ = model.generate(
+        mel_t, difficulty, bars=example.n_bars + 2, meter=example.meter,
         band=16, enc_band=64, bar_slots=example.bar_slots,
-        max_bars=example.n_bars + 2, min_bars=example.n_bars + 2,
     )
-    if HEAD_EOS in forced:                                    # EOS may only appear later now
-        assert forced[: forced.index(HEAD_EOS)].count(HEAD_BAR) >= example.n_bars + 2
+    assert longer[: len(example.head_ids)] == example.head_ids
+    assert longer.count(HEAD_BAR) == example.n_bars + 3
 
 
 def test_class_weights_favour_rare_classes_anchored_on_the_majority():
@@ -236,7 +239,7 @@ def test_evaluate_examples_samples_by_default():
     model.generate = recording_generate
     args = argparse.Namespace(
         device="cpu", band=8, enc_band=32, eval_examples=1,
-        eval_temperature=1.0, eval_top_k=0, eval_seed=0, eval_fixed_length=False,
+        eval_temperature=1.0, eval_top_k=0, eval_seed=0,
     )
     module.evaluate_examples(model, [example], args, count=1)
     assert len(calls) == 1

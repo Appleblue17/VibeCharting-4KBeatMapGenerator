@@ -3,7 +3,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from vc4k.model import VC4KModel, banded_causal_mask
-from vc4k.tokenizer import HEAD_BAR, HEAD_EOS, HEAD_POS_BASE
+from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE
 
 
 def tiny_model():
@@ -37,13 +37,11 @@ def test_encode_downsamples_by_conv_stride():
 def test_generate_starts_with_bar_and_respects_step_limit():
     model = tiny_model()
     mel = torch.randn(1, 32, 80)
-    heads, states = model.generate(mel, torch.zeros(1, 1), max_steps=5, meter=4)
+    heads, states = model.generate(mel, torch.zeros(1, 1), bars=2, max_steps=5, meter=4)
 
     assert heads[0] == HEAD_BAR
     assert len(heads) <= 6
     assert len(states) == len(heads)
-    if HEAD_EOS in heads:
-        assert heads[-1] == HEAD_EOS
 
 
 def test_banded_causal_mask_allows_band_and_summaries():
@@ -75,7 +73,7 @@ def test_generate_with_band():
     model = tiny_model()
     mel = torch.randn(1, 32, 80)
     heads, states = model.generate(
-        mel, torch.zeros(1, 1), max_steps=4, meter=4, band=2, enc_band=2
+        mel, torch.zeros(1, 1), bars=1, max_steps=4, meter=4, band=2, enc_band=2
     )
     assert heads[0] == HEAD_BAR
     assert len(states) == len(heads)
@@ -84,19 +82,19 @@ def test_generate_with_band():
 def test_generate_never_emits_an_empty_pos_row():
     model = tiny_model()
     mel = torch.randn(1, 32, 80)
-    heads, states = model.generate(mel, torch.zeros(1, 1), max_steps=8, meter=4)
+    heads, states = model.generate(mel, torch.zeros(1, 1), bars=1, max_steps=8, meter=4)
     for head, row in zip(heads, states):
-        if HEAD_BAR < head < HEAD_EOS or head >= HEAD_POS_BASE:
+        if head >= HEAD_POS_BASE:
             assert any(row), (head, row)
 
 
-def test_generate_respects_max_bars():
+def test_generate_respects_bars():
     model = tiny_model()
     mel = torch.randn(1, 200, 80)
     heads, _ = model.generate(
-        mel, torch.zeros(1, 1), max_steps=2000, meter=4, band=4, enc_band=8, max_bars=3
+        mel, torch.zeros(1, 1), bars=3, max_steps=2000, meter=4, band=4, enc_band=8
     )
-    assert heads.count(HEAD_BAR) <= 3
+    assert heads.count(HEAD_BAR) == 4            # 3 content bars + the closing BAR
 
 
 def test_convnext_stem_total_stride_and_shape():
@@ -157,10 +155,10 @@ def test_cached_generate_matches_uncached():
     difficulty = torch.zeros(1, 1)
 
     cached = model.generate(
-        mel, difficulty, max_steps=12, meter=4, band=4, enc_band=8, use_cache=True
+        mel, difficulty, bars=2, max_steps=12, meter=4, band=4, enc_band=8, use_cache=True
     )
     uncached = model.generate(
-        mel, difficulty, max_steps=12, meter=4, band=4, enc_band=8, use_cache=False
+        mel, difficulty, bars=2, max_steps=12, meter=4, band=4, enc_band=8, use_cache=False
     )
 
     assert cached[0] == uncached[0]
@@ -174,8 +172,8 @@ def test_cached_generate_matches_uncached_with_full_attention():
     mel = torch.randn(1, 64, 80)
     difficulty = torch.zeros(1, 1)
 
-    cached = model.generate(mel, difficulty, max_steps=10, meter=4, enc_band=8, use_cache=True)
-    uncached = model.generate(mel, difficulty, max_steps=10, meter=4, enc_band=8, use_cache=False)
+    cached = model.generate(mel, difficulty, bars=2, max_steps=10, meter=4, enc_band=8, use_cache=True)
+    uncached = model.generate(mel, difficulty, bars=2, max_steps=10, meter=4, enc_band=8, use_cache=False)
 
     assert cached == uncached
 
@@ -244,7 +242,7 @@ def test_generate_clamps_max_steps_to_the_position_table():
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
                         dropout=0.0, max_tokens=12, max_audio_tokens=64, max_bars=16)
     heads, states = model.generate(torch.randn(1, 64, 80), torch.zeros(1, 1),
-                                   max_steps=10 ** 6, meter=4)
+                                   bars=1000, max_steps=10 ** 6, meter=4)
     assert len(heads) <= 13
     assert len(states) == len(heads)
 

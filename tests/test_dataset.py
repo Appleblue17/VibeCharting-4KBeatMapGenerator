@@ -11,7 +11,7 @@ from vc4k.dataset import (
 )
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule, has_sane_timing
-from vc4k.tokenizer import BAR, EOS, HEAD_BAR, HEAD_EOS, NONE, POS, TAP, encode_tokens, first_bar_of
+from vc4k.tokenizer import BAR, HEAD_BAR, HEAD_POS_BASE, NONE, POS, TAP, encode_tokens, first_bar_of
 
 OSU = """osu file format v14
 
@@ -56,8 +56,8 @@ def test_crop_tokens_fills_empty_bars_with_bar_only():
     schedule = schedule_of(text)
     by_bar = tokens_by_bar(encode_tokens(text, schedule), 0)
     toks = crop_tokens(by_bar, 0, 3)
-    assert [t.kind for t in toks] == [BAR, POS, BAR, BAR, EOS]
-    assert toks[-1].kind == EOS
+    assert [t.kind for t in toks] == [BAR, POS, BAR, BAR, BAR]   # 3 content bars + closing BAR
+    assert [t.kind for t in toks].count(BAR) == 4
 
 
 def test_crop_mel_is_slot_aligned():
@@ -118,7 +118,8 @@ def test_whole_song_example_covers_every_bar():
     assert example.bar_slots == [48 * 4, 48 * 4, 48 * 4]
     assert example.mel.shape == (48 * 4 * 3, 80)
     assert example.head_ids[0] == HEAD_BAR
-    assert example.head_ids[-1] == HEAD_EOS
+    assert example.head_ids[-1] == HEAD_BAR                    # the closing BAR
+    assert example.head_ids.count(HEAD_BAR) == example.n_bars + 1
     assert example.difficulty == 3.5
 
 
@@ -136,7 +137,7 @@ def test_examples_for_chart_shapes_and_roundtrip():
     for e in examples:
         assert e.mel.shape == (48 * 4, 80)
         assert e.head_ids[0] == HEAD_BAR
-        assert e.head_ids[-1] == HEAD_EOS
+        assert e.head_ids.count(HEAD_BAR) == e.n_bars + 1      # content bars + closing BAR
         assert len(e.head_ids) == len(e.state_ids)
     assert examples[0].difficulty == 2.5
     assert examples[0].meter == 4

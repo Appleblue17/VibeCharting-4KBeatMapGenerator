@@ -4,9 +4,7 @@ from vc4k.osu import parse
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import (
     BAR,
-    EOS,
     HEAD_BAR,
-    HEAD_EOS,
     HEAD_POS_BASE,
     HOLD_BODY,
     HOLD_HEAD,
@@ -69,14 +67,14 @@ def states(tokens):
 def test_one_bar_token_per_bar():
     text = OSU_4_4 + "64,192,0,1,0,0:0:0:0:\n192,192,2000,1,0,0:0:0:0:\n"
     tokens = encode_tokens(parse(text))
-    assert kinds(tokens) == [BAR, POS, BAR, POS, EOS]
+    assert kinds(tokens) == [BAR, POS, BAR, POS]
     assert [t.pos for t in rows(tokens)] == [0, 0]
 
 
 def test_chord_is_one_row():
     text = OSU_4_4 + "64,192,0,1,0,0:0:0:0:\n448,192,0,1,0,0:0:0:0:\n"
     tokens = encode_tokens(parse(text))
-    assert kinds(tokens) == [BAR, POS, EOS]
+    assert kinds(tokens) == [BAR, POS]
     assert rows(tokens)[0].states == (TAP, NONE, NONE, TAP)
 
 
@@ -111,12 +109,12 @@ def test_grid_positions_at_48_per_beat():
 def test_meter_three_four():
     text = OSU_3_4 + "64,192,1500,1,0,0:0:0:0:\n"
     tokens = encode_tokens(parse(text))
-    assert kinds(tokens) == [BAR, BAR, POS, EOS]
+    assert kinds(tokens) == [BAR, BAR, POS]
     assert rows(tokens)[0].pos == 0
 
 
-def test_encode_empty_chart_is_eos_only():
-    assert kinds(encode_tokens(parse(OSU_4_4))) == [EOS]
+def test_encode_empty_chart_has_no_tokens():
+    assert kinds(encode_tokens(parse(OSU_4_4))) == []
 
 
 def test_roundtrip_taps():
@@ -146,7 +144,7 @@ def test_roundtrip_hold():
 
 
 def test_decode_ignores_orphan_body():
-    tokens = [Token(BAR), Token(POS, pos=0, states=(HOLD_BODY, NONE, NONE, NONE)), Token(EOS)]
+    tokens = [Token(BAR), Token(POS, pos=0, states=(HOLD_BODY, NONE, NONE, NONE))]
     assert decode_notes(tokens, schedule_of(OSU_4_4)) == []
 
 
@@ -155,7 +153,6 @@ def test_decode_repairs_head_without_tail():
         Token(BAR),
         Token(POS, pos=0, states=(HOLD_HEAD, NONE, NONE, NONE)),
         Token(POS, pos=48, states=(NONE, TAP, NONE, NONE)),
-        Token(EOS),
     ]
     notes = decode_notes(tokens, schedule_of(OSU_4_4))
     held = [n for n in notes if n.column == 0][0]
@@ -167,14 +164,14 @@ def test_to_ids_vocab_and_alignment():
     text = OSU_4_4 + "64,192,0,1,0,0:0:0:0:\n"
     tokens = encode_tokens(parse(text))
     heads, key_states = to_ids(tokens)
-    assert heads == [HEAD_BAR, HEAD_POS_BASE, HEAD_EOS]
+    assert heads == [HEAD_BAR, HEAD_POS_BASE]
     assert key_states[1] == (TAP, NONE, NONE, NONE)
     assert len(heads) == len(tokens) == len(key_states)
     assert vocab_size() > max(heads)
 
 
 def test_to_ids_rejects_out_of_range_pos():
-    tokens = [Token(BAR), Token(POS, pos=R * 20, states=(TAP, NONE, NONE, NONE)), Token(EOS)]
+    tokens = [Token(BAR), Token(POS, pos=R * 20, states=(TAP, NONE, NONE, NONE))]
     with pytest.raises(ValueError):
         to_ids(tokens, max_pos=R * 16)
 

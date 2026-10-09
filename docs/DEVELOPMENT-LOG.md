@@ -902,3 +902,44 @@ now samples by default and five correctness defects are fixed; the rest are reco
   `generate.py` render all complete, including the previously misaligned `1861785_3828048`.
   **122 tests pass.**
 
+## Removing EOS: fixed-length decoding with a closing BAR
+
+**Decision.** The head no longer has an EOS token. `HEAD_BAR = 0`, `HEAD_POS_BASE = 1` (vocab 769
+at `max_pos = 768`). The chart length is the bar count, known at evaluation (the reference) and
+bounded at generation (the song).
+
+**The last bar needs a terminator.** A first cut simply dropped EOS and stopped after `bars` content
+bars. That fails: nothing ends the *final* bar, so a memorised stream `[BAR, POS0, POS24, BAR, POS0]`
+decoded as `[..., POS0, POS24]` - the model kept adding notes. The training target now ends with a
+**closing BAR**, the model learns to emit it, and `generate` appends it and stops, so a decode of
+`bars` content bars yields `bars + 1` BARs with the last one empty. `evaluate.events` and
+`decode_notes` ignore BAR rows, so the terminator is invisible downstream.
+
+**Fixed-length decode.**
+
+- `generate(..., bars=N)` replaces `max_bars`/`min_bars`; `forbid_eos` and `--eval-fixed-length` are
+  gone (fixed length is now the only mode).
+- Each bar's POS mask is the bar's real slot span, and a **used-position mask** forbids repeating a
+  slot inside a bar. Every bar is therefore capped at its span, so the decode always reaches the
+  closing BAR and terminates.
+- `max_steps` defaults to `sum(bar_slots) + bars + 8` (every slot at most once, one BAR per bar) and
+  is clamped to the `dec_pos` table.
+
+**Consequences.**
+
+- Trailing/empty bars are free in both the metric and the renderer, so decoding the song's bar count
+  over the chart's costs ~3-5% more bars (median 3, p90 12 on the local corpus).
+- The length is still **external**: the model predicts neither where a chart ends nor how long it is.
+  A length head is the natural successor; until then generation decodes the song and leans on the
+  empty tail.
+- Duplicate POS rows are now impossible, which was an open modelling item.
+- Old checkpoints no longer load (`head_vocab` 770 -> 769 and every POS id shifts by one); the
+  retrain starts from scratch.
+
+**Validation.** Tests rewritten (`test_generate_stops_at_the_bar_count`,
+`test_pick_next_masks_positions_already_used_in_the_bar`, the `crop_tokens`/tokenizer/dataset/evaluate
+updates); **122 pass**. A CPU smoke (40 charts, 40 steps, d32/l1) trains, samples an F1 of 0.116
+(0.083 under the old schema at the same scale), and renders a whole song: 41 BARs for 40 content
+bars, 250 notes.
+
+

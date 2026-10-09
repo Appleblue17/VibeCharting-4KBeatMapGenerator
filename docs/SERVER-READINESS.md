@@ -53,14 +53,16 @@ and sums to the crop length exactly.
 
 ### Stage 1 - done
 
-- **Tokenizer** (`tokenizer.py`): bar-relative grid, `R = 48` positions/beat, `{BAR, POS, EOS}`
-  head plus 4 per-key state heads; round-trips tempo/meter/triplet charts.
+- **Tokenizer** (`tokenizer.py`): bar-relative grid, `R = 48` positions/beat, `{BAR, POS}` head
+  plus 4 per-key state heads, with a closing `BAR` as the terminator (no EOS); round-trips
+  tempo/meter/triplet charts.
 - **Audio** (`audio.py`): beat-aligned log-Mel, GOCT-exact; `load_mono` falls back to ffmpeg.
 - **Dataset** (`dataset.py`): whole-song and fixed-bar examples, meter-aware `bar_slots`,
   sane-timing filter.
 - **Model** (`model.py`, `attention.py`): configurable ConvNeXt-style stem, **sparse banded
   self-attention** (encoder window + per-bar summaries; decoder causal window + preceding BARs),
-  per-bar summaries, difficulty conditioning, `BAR/POS/EOS` + 4 state heads, incremental KV cache.
+  per-bar summaries, difficulty conditioning, `BAR/POS` + 4 state heads, fixed-length decode,
+  incremental KV cache.
 - **Corpus** (`corpus.py`): live HF WebDataset reader (mania 4K, >= 50 notes, sane timing, zero
   key+slot collisions), `HF_ENDPOINT` support.
 - **Training** (`train.py`, `scripts/train_stage1.py`): whole-song by default (`--crop` for
@@ -78,9 +80,11 @@ and sums to the crop length exactly.
   gaps under sampling: rows/bar ~9-10 vs 12.7 reference, and independent per-column state sampling
   over-produces chords (2.07 vs ~1.5 cells/row). Sample the head hot and the states cooler, or
   sample the joint pattern, and consider scheduled sampling.
-- **EOS is unlearned.** The head never predicts it (EOS->EOS 0%); complete charts rely on the
-  `min_bars`/`max_bars` scaffold. Add a length head or up-weight EOS. Duplicate POS rows are also
-  unconstrained (the metric and the renderer hide them, but they waste steps).
+- **The chart length is external.** EOS is gone; decoding emits a fixed bar count (the chart's at
+  evaluation, the song's at generation). The model predicts neither where a chart ends nor how long
+  it is, so generation over-decodes into the tail (median ~3 bars, ~3% of the chart); a length head
+  is the natural next step. Duplicate POS rows are now impossible (a used-position mask forbids
+  them).
 - Loss balancing is parked. Inverse-frequency state weighting raises teacher-forced recall 0.18 ->
   0.50 and oracle F1 0.15 -> 0.24, but the recovered decodes over-predict 1.8-2.3x and still lose to
   the baseline. See the development log.

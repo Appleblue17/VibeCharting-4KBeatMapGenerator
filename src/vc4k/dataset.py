@@ -18,7 +18,6 @@ from .osu import Beatmap
 from .timing import TimingSchedule
 from .tokenizer import (
     BAR,
-    EOS,
     POS,
     Token,
     encode_tokens,
@@ -58,19 +57,21 @@ def tokens_by_bar(tokens, first_bar: int) -> dict[int, list[Token]]:
             current = [token]
         elif token.kind == POS:
             current.append(token)
-        elif token.kind == EOS:
-            break
     if current:
         by_bar[bar] = current
     return by_bar
 
 
 def crop_tokens(by_bar: dict[int, list[Token]], start_bar: int, n_bars: int) -> list[Token]:
-    """The token stream for bars [start_bar, start_bar + n_bars), ending in EOS."""
+    """Token stream for bars [start_bar, start_bar + n_bars), plus a closing BAR.
+
+    The closing BAR is the terminator now that there is no EOS: it teaches the model to end the
+    last bar, and fixed-length decoding stops once it is emitted.
+    """
     out: list[Token] = []
     for bar in range(start_bar, start_bar + n_bars):
         out.extend(by_bar.get(bar, [Token(BAR)]))
-    out.append(Token(EOS))
+    out.append(Token(BAR))
     return out
 
 

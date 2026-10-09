@@ -3,7 +3,8 @@
 Schema (authoritative spec: docs/LITERATURE-REVIEW.md section 7):
 
 - one decoder step = one grid row;
-- a discrete head emits BAR, POS(p) or EOS;
+- a discrete head emits BAR or POS(p); there is no EOS - decoding is fixed-length, so the chart
+  ends after the known bar count (docs/DEVELOPMENT-LOG.md);
 - exactly one BAR per bar (no index); bar identity in the text stream is the count of
   BAR tokens, and the BAR hidden state is the model's per-bar global memory anchor;
 - a POS row carries four per-key states over {none, tap, hold-head, hold-body,
@@ -37,19 +38,17 @@ STATE_NAMES = ("none", "tap", "hold-head", "hold-body", "hold-tail")
 # (hold head/tail) outrank a tap, which outranks an informational hold-body.
 _STATE_RANK = {NONE: 0, HOLD_BODY: 1, TAP: 2, HOLD_HEAD: 3, HOLD_TAIL: 3}
 
-# Discrete head ids: BAR, EOS, then POS(p) at HEAD_POS_BASE + p.
+# Discrete head ids: BAR, then POS(p) at HEAD_POS_BASE + p.
 HEAD_BAR = 0
-HEAD_EOS = 1
-HEAD_POS_BASE = 2
+HEAD_POS_BASE = 1
 
 BAR = "bar"
 POS = "pos"
-EOS = "eos"
 
 
 @dataclass(frozen=True)
 class Token:
-    """One decoder step: a bar marker, a position row, or end-of-chart."""
+    """One decoder step: a bar marker or a position row."""
 
     kind: str
     pos: int = -1
@@ -145,7 +144,6 @@ def encode_tokens(
         tokens.append(Token(BAR))
         for pos, states in sorted(by_bar.get(bar, [])):
             tokens.append(Token(POS, pos=pos, states=tuple(states)))
-    tokens.append(Token(EOS))
     return tokens
 
 
@@ -203,15 +201,12 @@ def _close(note: Note, beat: float) -> None:
 
 
 def to_ids(tokens, *, max_pos: int = R * 16):
-    """Return (head_ids, key_states) aligned per step; states are zeros for BAR/EOS."""
+    """Return (head_ids, key_states) aligned per step; states are zeros for BAR rows."""
     heads: list[int] = []
     states: list[tuple[int, int, int, int]] = []
     for token in tokens:
         if token.kind == BAR:
             heads.append(HEAD_BAR)
-            states.append((NONE,) * COLUMNS)
-        elif token.kind == EOS:
-            heads.append(HEAD_EOS)
             states.append((NONE,) * COLUMNS)
         else:
             if not 0 <= token.pos < max_pos:
@@ -227,8 +222,6 @@ def from_ids(head_ids, state_ids):
     for head, state in zip(head_ids, state_ids):
         if head == HEAD_BAR:
             tokens.append(Token(BAR))
-        elif head == HEAD_EOS:
-            tokens.append(Token(EOS))
         else:
             tokens.append(Token(POS, pos=head - HEAD_POS_BASE, states=tuple(state)))
     return tokens

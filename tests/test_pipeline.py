@@ -59,6 +59,7 @@ def test_audio_to_chart_pipeline(tmp_path):
     heads, states = model.generate(
         torch.tensor(example.mel[None], dtype=torch.float32),
         torch.tensor([[0.0]]),
+        bars=example.n_bars,
         max_steps=20,
         meter=4,
         band=BAND,

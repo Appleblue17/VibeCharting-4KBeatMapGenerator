@@ -74,14 +74,12 @@ def compute_class_weights(model, examples, args):
         head_weight = class_weights(
             head_counts, power[args.head_weighting], args.max_weight
         ).to(args.device)
-        # BAR and EOS are structural, not part of the imbalanced position distribution. EOS occurs
-        # once per song, so inverse-frequency weighting pushes it to the clip (value 10) and the
-        # decoder learns to terminate immediately - the aggressive ablation collapsed that way.
-        # Keep both at 1 and weight only the POS values.
+        # BAR is structural, not part of the imbalanced position distribution: there is exactly one
+        # per bar, so inverse-frequency weighting would up-weight it against the POS values every
+        # bar introduces. Keep it at 1 and weight only the POS values.
         head_weight[0] = 1.0
-        head_weight[1] = 1.0
-        print("head weights: BAR {:.3f} EOS {:.3f} POS0 {:.3f} POS6 {:.3f} POS12 {:.3f}".format(
-            head_weight[0], head_weight[1], head_weight[HEAD_POS_BASE],
+        print("head weights: BAR {:.3f} POS0 {:.3f} POS6 {:.3f} POS12 {:.3f}".format(
+            head_weight[0], head_weight[HEAD_POS_BASE],
             head_weight[HEAD_POS_BASE + 6], head_weight[HEAD_POS_BASE + 12]))
     if power[args.state_weighting] is not None:
         state_weight = class_weights(
@@ -115,21 +113,18 @@ def evaluate_examples(model, examples, args, count: int | None = None) -> None:
     (see docs/DEVELOPMENT-LOG.md), and an F1 measured on that template is meaningless.
     """
     count = max(1, min(count or args.eval_examples, len(examples)))
-    print("  eval decode: temperature {} top_k {} min_bars {} seed {}".format(
-        args.eval_temperature, args.eval_top_k,
-        "chart" if args.eval_fixed_length else "free", args.eval_seed))
+    print("  eval decode: temperature {} top_k {} bars=chart seed {}".format(
+        args.eval_temperature, args.eval_top_k, args.eval_seed))
     reports = []
     for index, example in enumerate(examples[:count]):
         heads, states = model.generate(
             torch.tensor(example.mel[None], dtype=torch.float32, device=args.device),
             torch.tensor([[example.difficulty]], device=args.device),
-            max_steps=len(example.head_ids) + 8,
+            bars=example.n_bars,
             meter=example.meter,
             band=args.band,
             enc_band=args.enc_band,
             bar_slots=example.bar_slots,
-            max_bars=example.n_bars,
-            min_bars=example.n_bars if args.eval_fixed_length else None,
             temperature=args.eval_temperature,
             top_k=args.eval_top_k,
             seed=args.eval_seed,
@@ -199,8 +194,7 @@ def main() -> int:
                         help="restrict sampled eval decoding to the top-k logits (0 = all)")
     parser.add_argument("--eval-seed", type=int, default=0,
                         help="seed for sampled eval decoding, so the report is reproducible")
-    parser.add_argument("--eval-fixed-length", action="store_true",
-                        help="forbid EOS until the chart's known bar count (see the development log)")
+
     parser.add_argument("--eval-only", action="store_true",
                         help="load --out and only run validation decoding (no training)")
     parser.add_argument("--resume", action="store_true",
