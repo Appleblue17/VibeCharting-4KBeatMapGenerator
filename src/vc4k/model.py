@@ -261,17 +261,32 @@ class VC4KModel(nn.Module):
             else:
                 tokens_per_bar = (R * meter) // self.conv_stride
                 counts = [tokens_per_bar] * (frames // tokens_per_bar)
-            n_bars = len(counts)
-            total = sum(counts)
-            if n_bars >= 1 and total <= frames:
+            # The crop length is round(end * R) - round(start * R), which can be a frame or two
+            # short of sum(bar_slots) because each boundary rounds independently. Clip the tail to
+            # the frames that actually exist rather than dropping *every* summary (which used to
+            # happen for ~8% of charts and removed the decoder's long-range anchor).
+            kept: list[int] = []
+            used = 0
+            for count in counts:
+                take = min(count, frames - used)
+                if take <= 0:
+                    break
+                kept.append(take)
+                used += take
+            n_bars = len(kept)
+            total = used
+            if n_bars >= 1:
                 audio = x[:, :total]
                 summaries = []
                 offset = 0
-                for count in counts:
+                for count in kept:
                     summaries.append(audio[:, offset : offset + count].mean(dim=1))
                     offset += count
                 summaries = torch.stack(summaries, dim=1)
-                summaries = summaries + self.bar_pos(torch.arange(n_bars, device=x.device))
+                bar_ids = torch.arange(n_bars, device=x.device).clamp(
+                    max=self.bar_pos.num_embeddings - 1
+                )
+                summaries = summaries + self.bar_pos(bar_ids)
                 x = torch.cat([audio, summaries], dim=1)
                 if self.attention == "banded":
                     mask = BandSpec(kind="encoder", band=enc_band, audio_len=total, n_bars=n_bars)
@@ -333,6 +348,19 @@ class VC4KModel(nn.Module):
         if not (total > 0.0) or total != total:  # all-masked or NaN -> fall back to argmax
             return int(torch.argmax(logits))
         return int(torch.multinomial(probabilities, 1, generator=generator).squeeze(-1))
+
+    @staticmethod
+    def _meter_for_bar(bar_meters, bars: int, default: int) -> int:
+        """Meter of the bar currently being written, for the POS mask.
+
+        ``bars`` is 1-based (it starts at 1 for the leading BAR), so the current bar index is
+        ``bars - 1``. pos is bar-relative, so a mid-chart meter change must follow the meter of the
+        bar being written (4/4 widening to 7/4 must be able to emit the last three beats of the
+        wider bar).
+        """
+        if not bar_meters:
+            return default
+        return bar_meters[min(max(bars - 1, 0), len(bar_meters) - 1)]
 
     def _pick_next(
         self,
@@ -403,13 +431,18 @@ class VC4KModel(nn.Module):
         (optionally restricted to top_k); temperature 0 is greedy argmax.
 
         Greedy decoding is wrong for this task: the target is multimodal, so per-step argmax follows
-        the marginal mode and collapses onto the coarse grid. Sampling is the default way to draw a
-        plausible chart (see docs/DEVELOPMENT-LOG.md).
+        the marginal mode and collapses onto a deterministic coarse-grid template. Callers that draw
+        a chart must pass temperature > 0; the default 0 (greedy) is kept only for reproducible
+        reference decodes and tests. See docs/DEVELOPMENT-LOG.md.
         """
         generator = None
         if temperature and temperature > 0:
             generator = torch.Generator(device=mel.device)
             generator.manual_seed(0 if seed is None else int(seed))
+        # dec_pos only has max_tokens rows. A caller-supplied cap can exceed it (a long song's
+        # slot count does), and a decoder that repeats positions can reach that cap before
+        # max_bars stops it, so clamp here instead of indexing out of range.
+        max_steps = min(max_steps, self.dec_pos.num_embeddings)
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, max_steps=max_steps, meter=meter, band=band,
@@ -425,6 +458,7 @@ class VC4KModel(nn.Module):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        bar_meters = [slots // R for slots in bar_slots] if bar_slots else None
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
         bars = 1
@@ -435,7 +469,7 @@ class VC4KModel(nn.Module):
                 mel, head_in, state_in, difficulty, memory=memory, band=band
             )
             nxt, best = self._pick_next(
-                head_logits, state_logits, meter,
+                head_logits, state_logits, self._meter_for_bar(bar_meters, bars, meter),
                 forbid_eos=min_bars is not None and bars < min_bars,
                 temperature=temperature, top_k=top_k, generator=generator,
             )
@@ -458,6 +492,7 @@ class VC4KModel(nn.Module):
         device = mel.device
         band = 10**9 if band is None else band
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        bar_meters = [slots // R for slots in bar_slots] if bar_slots else None
         cache = _DecoderKVCache(self.dec, memory)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
@@ -474,7 +509,7 @@ class VC4KModel(nn.Module):
             head_logits = self.head_out(x)
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
             nxt, best = self._pick_next(
-                head_logits, state_logits, meter,
+                head_logits, state_logits, self._meter_for_bar(bar_meters, bars, meter),
                 forbid_eos=min_bars is not None and bars < min_bars,
                 temperature=temperature, top_k=top_k, generator=generator,
             )

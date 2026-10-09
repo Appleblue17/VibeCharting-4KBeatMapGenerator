@@ -207,4 +207,47 @@ def test_forward_with_encoder_summaries():
     )
     assert head_logits.shape == (1, 4, model.head_vocab)
 
+def test_encode_clips_bar_slots_instead_of_dropping_every_summary():
+    # The crop is round(end*R) - round(start*R) frames, which can be one frame short of
+    # sum(bar_slots); that used to fail the total <= frames guard and silently remove every
+    # per-bar summary. The tail is clipped instead, so the summary survives.
+    model = tiny_model()
+    mel = torch.randn(1, 100, 80)
+    frames = model.stem(mel).shape[1]
+    bar_slots = [4 * frames + 8]          # one bar, two stem tokens more than the audio
+    memory = model.encode(mel, torch.zeros(1, 1), enc_band=64, meter=4, bar_slots=bar_slots)
+    assert memory.shape[1] == frames + 1  # audio frames plus the (clipped) bar summary
+
+
+def test_meter_for_bar_follows_the_bar_being_written():
+    model = tiny_model()
+    meters = [4, 7, 3]                    # 4/4, 7/4, 3/4
+    assert model._meter_for_bar(meters, 1, 4) == 4
+    assert model._meter_for_bar(meters, 2, 4) == 7
+    assert model._meter_for_bar(meters, 3, 4) == 3
+    assert model._meter_for_bar(meters, 99, 4) == 3   # clamp past the last known bar
+    assert model._meter_for_bar(None, 2, 4) == 4      # no bar_slots -> the single caller meter
+
+def test_pick_next_masks_positions_beyond_the_meter():
+    model = tiny_model()
+    head = torch.full((1, 1, model.head_vocab), -10.0)
+    head[0, -1, HEAD_POS_BASE + 200] = 100.0          # only legal in a meter >= 5 bar
+    state = torch.zeros(1, 1, 4, 5)
+    assert model._pick_next(head, state, meter=4)[0] == HEAD_BAR   # masked -> falls to BAR
+    assert model._pick_next(head, state, meter=5)[0] == HEAD_POS_BASE + 200
+
+def test_generate_clamps_max_steps_to_the_position_table():
+    from vc4k.train import build_model
+
+    # max_tokens rows fit in dec_pos; a huge max_steps must not index past it.
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, max_tokens=12, max_audio_tokens=64, max_bars=16)
+    heads, states = model.generate(torch.randn(1, 64, 80), torch.zeros(1, 1),
+                                   max_steps=10 ** 6, meter=4)
+    assert len(heads) <= 13
+    assert len(states) == len(heads)
+
+
+
+
 

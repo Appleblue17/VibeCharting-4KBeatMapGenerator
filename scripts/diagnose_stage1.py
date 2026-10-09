@@ -496,9 +496,14 @@ def temperature_sweep(model, examples, args):
 
 
 def difficulty_sweep(model, examples, args):
-    """Generate each chart under forced difficulty values: does the model use the conditioning?"""
+    """Generate each chart under forced difficulty values: does the model use the conditioning?
+
+    Samples at --sweep-temperature: under greedy the decoder ignores the audio and falls back on a
+    fixed template, so a greedy sweep mostly measures that template.
+    """
     values = [float(v) for v in args.difficulty_sweep.split(",") if v.strip()]
-    print("\n--- difficulty conditioning sweep ({} charts) ---".format(len(examples)))
+    print("\n--- difficulty conditioning sweep ({} charts, T={}) ---".format(
+        len(examples), args.sweep_temperature))
     print("  {:>10s}  {:>8s}  {:>12s}  {:>10s}".format(
         "difficulty", "events", "events/chart", "fine(16th+)"))
     for value in values:
@@ -511,6 +516,7 @@ def difficulty_sweep(model, examples, args):
                 mel, difficulty, max_steps=len(example.head_ids) + 8, meter=example.meter,
                 band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
                 max_bars=example.n_bars, min_bars=example.n_bars,
+                temperature=args.sweep_temperature, top_k=args.top_k, seed=args.seed,
             )
             for _, pos, _, _ in events(from_ids(heads, states)):
                 total += 1
@@ -541,6 +547,8 @@ def main() -> int:
     parser.add_argument("--temperature-sweep", default="",
                         help="comma-separated sampling temperatures to compare against greedy, e.g. 0,0.8,1.0")
     parser.add_argument("--top-k", type=int, default=0, help="restrict sampling to the top k tokens")
+    parser.add_argument("--sweep-temperature", type=float, default=1.0,
+                        help="sampling temperature for --difficulty-sweep (greedy there is a template)")
     parser.add_argument("--difficulty-sweep", default="",
                         help="comma-separated difficulty overrides to test conditioning, e.g. 1,3,5,7")
     parser.add_argument("--attention", default="banded", choices=("banded", "dense"))

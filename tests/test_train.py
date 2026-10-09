@@ -211,3 +211,36 @@ def test_batch_loss_accepts_class_weights():
     weighted = batch_loss(model, example, 'cpu', band=8, enc_band=64,
                           head_weight=head_weight, state_weight=state_weight)[0]
     assert float(weighted.detach()) == float(weighted.detach())  # finite, not NaN
+
+def test_evaluate_examples_samples_by_default():
+    """The F1 report must be measured under sampling, not greedy (greedy is a fixed template)."""
+    import argparse
+    import importlib.util
+    from pathlib import Path
+
+    cli = Path(__file__).resolve().parent.parent / "scripts" / "train_stage1.py"
+    spec = importlib.util.spec_from_file_location("train_stage1_cli", cli)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    calls = []
+    original = model.generate
+
+    def recording_generate(*f_args, **kwargs):
+        calls.append(kwargs)
+        return original(*f_args, **kwargs)
+
+    model.generate = recording_generate
+    args = argparse.Namespace(
+        device="cpu", band=8, enc_band=32, eval_examples=1,
+        eval_temperature=1.0, eval_top_k=0, eval_seed=0, eval_fixed_length=False,
+    )
+    module.evaluate_examples(model, [example], args, count=1)
+    assert len(calls) == 1
+    assert calls[0]["temperature"] == 1.0
+    assert calls[0]["top_k"] == 0
+    assert calls[0]["seed"] == 0
+

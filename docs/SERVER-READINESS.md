@@ -17,7 +17,25 @@ flat from ~step 1500. Greedy **micro-F1 0.1087** (7,826 / 20,133 events). The ne
 `scripts/diagnose_stage1.py` gives an oracle-argmax F1 of 0.1334 and shows the decoder emits
 **only quarter and 8th positions** - zero predictions for every off-grid subdivision (16th, 24th,
 32nd, triplets; 41% of reference events). The earlier CPU figure of 0.1750 came from a different,
-much smaller split and is not comparable (see the development log). **109 tests pass.**
+much smaller split and is not comparable (see the development log). **121 tests pass.**
+
+**Update after the pre-retrain code review - do not steer the retrain by the pilot numbers above.**
+
+The pilot predates two findings that change how it should be read.
+
+1. **The decoder lost column identity.** `_state_input` summed one shared state embedding over the
+   four columns, so `[tap, none, none, none]` and `[none, none, none, tap]` were the same input.
+   Restoring column identity (`state_proj`) doubled state recall and lifted micro-F1 0.148 -> 0.205
+   in a controlled ablation. `first.pt` predates the fix and cannot even load (see the log).
+2. **Greedy argmax collapses to a deterministic template.** Every generated bar had exactly 8 rows
+   (the 4 quarter + 4 eighth slots) on every song, fine subdivisions 0%. The pilot F1 therefore
+   measured the template, not the model. Inference and the trainer eval now **sample** by default
+   (`--eval-temperature 1.0`); under sampling the model reaches fine notes and an F1 above the
+   pilot, but over-produces chords and still under-generates rows.
+
+The review also fixed four defects: the encoder silently dropped every bar summary for ~8% of
+charts, the POS mask used the first bar's meter for the whole song, `generate(max_steps=...)` could
+index past the decoder position table, and the diagnostic difficulty sweep was greedy.
 
 ## 2. Stage-by-stage
 
@@ -52,12 +70,14 @@ much smaller split and is not comparable (see the development log). **109 tests 
 
 ### Stage 1 - missing
 
-- **State feedback in the decode loop** (highest priority). Fixed-length decoding is now in place
-  (`generate(min_bars=...)`, `--eval-fixed-length`) and confirmed the diagnosis: it rescues the
-  weighted checkpoints from 0.005 to 0.125 but leaves the baseline unchanged (0.167). The baseline
-  still decodes 16th F1 0.0000 against an oracle-argmax 0.1216 and produces only 66% of the reference
-  rows, so one-step quality does not survive the autoregressive loop. Scheduled sampling, or a
-  second-pass state decode from the head's position sequence, is the next fix.
+- **Decode-loop quality.** The two causes are now known: lost column identity in the state input
+  (fixed) and greedy argmax collapsing to the coarse-grid template (fixed by sampling). Remaining
+  gaps under sampling: rows/bar ~9-10 vs 12.7 reference, and independent per-column state sampling
+  over-produces chords (2.07 vs ~1.5 cells/row). Sample the head hot and the states cooler, or
+  sample the joint pattern, and consider scheduled sampling.
+- **EOS is unlearned.** The head never predicts it (EOS->EOS 0%); complete charts rely on the
+  `min_bars`/`max_bars` scaffold. Add a length head or up-weight EOS. Duplicate POS rows are also
+  unconstrained (the metric and the renderer hide them, but they waste steps).
 - Loss balancing is parked. Inverse-frequency state weighting raises teacher-forced recall 0.18 ->
   0.50 and oracle F1 0.15 -> 0.24, but the recovered decodes over-predict 1.8-2.3x and still lose to
   the baseline. See the development log.

@@ -108,8 +108,16 @@ def save_checkpoint(path: Path, model, optimizer, step: int, config: dict) -> No
 
 
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
-    """Greedily decode validation examples and report per-example and corpus micro-F1."""
+    """Decode validation examples and report per-example and corpus micro-F1.
+
+    Decoding samples by default (--eval-temperature): the chart target is multimodal, so greedy
+    argmax follows the marginal and collapses onto a coarse-grid template regardless of audio
+    (see docs/DEVELOPMENT-LOG.md), and an F1 measured on that template is meaningless.
+    """
     count = max(1, min(count or args.eval_examples, len(examples)))
+    print("  eval decode: temperature {} top_k {} min_bars {} seed {}".format(
+        args.eval_temperature, args.eval_top_k,
+        "chart" if args.eval_fixed_length else "free", args.eval_seed))
     reports = []
     for index, example in enumerate(examples[:count]):
         heads, states = model.generate(
@@ -122,6 +130,9 @@ def evaluate_examples(model, examples, args, count: int | None = None) -> None:
             bar_slots=example.bar_slots,
             max_bars=example.n_bars,
             min_bars=example.n_bars if args.eval_fixed_length else None,
+            temperature=args.eval_temperature,
+            top_k=args.eval_top_k,
+            seed=args.eval_seed,
         )
         report = evaluate_tokens(
             from_ids(heads, states), from_ids(example.head_ids, example.state_ids)
@@ -180,7 +191,14 @@ def main() -> int:
                         help="validation loss cadence (0 = only before/after)")
     parser.add_argument("--val-loss-examples", type=int, default=8)
     parser.add_argument("--eval-examples", type=int, default=1,
-                        help="validation examples to greedily decode after training")
+                        help="validation examples to decode after training")
+    parser.add_argument("--eval-temperature", type=float, default=1.0,
+                        help="sampling temperature when decoding for the F1 report (0 = greedy; "
+                             "greedy collapses to a coarse-grid template, so it is not the default)")
+    parser.add_argument("--eval-top-k", type=int, default=0,
+                        help="restrict sampled eval decoding to the top-k logits (0 = all)")
+    parser.add_argument("--eval-seed", type=int, default=0,
+                        help="seed for sampled eval decoding, so the report is reproducible")
     parser.add_argument("--eval-fixed-length", action="store_true",
                         help="forbid EOS until the chart's known bar count (see the development log)")
     parser.add_argument("--eval-only", action="store_true",

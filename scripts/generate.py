@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Generate a 4K chart for one song with a trained checkpoint.
 
-Whole-song decoding is not implemented yet (generate recomputes the prefix at every step, so a
-full-song decode is quadratic), so this runs the model over consecutive fixed-bar windows, decodes
-each window with the same banded attention used in training, merges the notes, and writes a
-playable .osu (optionally an importable .osz). Replace the windowing with a rolling KV cache once
-that lands.
+The default is one whole-song pass: the mel is fed through the encoder once and the decoder runs
+the incremental KV cache to the end of the chart, so decoding is linear in rows. --crop falls back
+to consecutive fixed-bar windows (each decoded independently), which is faster to smoke-test but
+throws away cross-window context.
+
+Decoding samples by default (--temperature): the chart target is multimodal, so greedy argmax
+follows the marginal and collapses onto a coarse-grid template regardless of the audio.
 
 Usage:
     PYTHONPATH=src .venv/bin/python scripts/generate.py --osu SONG.osu --out out.osu
@@ -49,6 +51,13 @@ def main() -> int:
     parser.add_argument("--osz-dir", default=None, help="also package an importable .osz here")
     parser.add_argument("--attention", default=None, choices=("banded", "dense"),
                         help="override the checkpoint's attention mode")
+    parser.add_argument("--temperature", type=float, default=1.0,
+                        help="sampling temperature (0 = greedy argmax). Greedy collapses to a "
+                             "coarse-grid template, so sampling is the default for inference")
+    parser.add_argument("--top-k", type=int, default=0,
+                        help="restrict sampling to the top-k logits per step (0 = all)")
+    parser.add_argument("--seed", type=int, default=0,
+                        help="seed for sampled decoding, for reproducible output")
     parser.add_argument("--device", default="auto",
                         help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
     args = parser.parse_args()
@@ -115,6 +124,9 @@ def main() -> int:
             enc_band=enc_band,
             bar_slots=bar_slots,
             max_bars=len(bar_slots),
+            temperature=args.temperature,
+            top_k=args.top_k,
+            seed=args.seed,
         )
         collect(from_ids(heads, states), first)
         print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))
@@ -134,6 +146,9 @@ def main() -> int:
                 enc_band=enc_band,
                 bar_slots=bar_slots,
                 max_bars=len(bar_slots),
+                temperature=args.temperature,
+                top_k=args.top_k,
+                seed=args.seed,
             )
             collect(from_ids(heads, states), start)
             print("  bar {:5d}  notes {}".format(start, len(notes)))

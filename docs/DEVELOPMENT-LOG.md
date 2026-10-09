@@ -834,3 +834,59 @@ Consequences:
 Sampling breaks the template: mean rows/bar rises from 8.0 (T=0) to ~9.3 (T=1.0) and ~10.5 (T=1.3),
 and fine subdivisions appear (0% -> 21.8% -> 42.3%). **Inference and evaluation should sample by
 default; the trainer's built-in eval still uses greedy.**
+
+## Code review before the scale retrain: sampling eval + four defects
+
+A full read of `src/vc4k/` and the scripts, immediately after the sampling conclusion. Evaluation
+now samples by default and four correctness defects are fixed; the rest are recorded as open.
+
+### Switched to sampling
+
+- `scripts/train_stage1.py`: `--eval-temperature` (default **1.0**), `--eval-top-k`, `--eval-seed`;
+  the report prints its decode settings. Greedy was silently measuring the 8-slot template.
+- `scripts/generate.py`: `--temperature` (default **1.0**), `--top-k`, `--seed`. Inference must
+  sample; the stale "whole-song decoding is not implemented" docstring is gone.
+- `scripts/diagnose_stage1.py`: `--difficulty-sweep` samples at `--sweep-temperature` (default 1.0).
+
+### Fixed
+
+1. **The encoder dropped every bar summary for ~8% of charts.** `encode()` required
+   `sum(per-bar counts) <= frames`, but the crop length is `round(end*R) - round(start*R)` and each
+   boundary rounds independently, so the crop is often one frame shorter than the integer
+   `sum(bar_slots)`. The guard then failed and the model fell back to **no summaries at all** -
+   deleting the decoder's only global anchor. Measured on the local 189 sane charts: **15 (7.9%)**
+   charts, e.g. `1068198_2236350` (3168 slots vs 3167 frames). The tail is now clipped to the
+   frames that exist instead of aborting.
+2. **The POS mask used the first bar's meter for the whole song.** `_pick_next` masks
+   `HEAD_POS_BASE + R*meter` onwards and both decoders passed the leading bar's meter, so a chart
+   that widens mid-song (4/4 -> 7/4) could never reach the last three beats of the wider bar.
+   Decoding now tracks the bar being written from `bar_slots` (`_meter_for_bar`). 3/189 local
+   charts (1.6%) change meter, 7/189 (3.7%) use a non-4/4 meter somewhere.
+3. **`generate(max_steps=...)` could index past `dec_pos`.** `generate.py` caps at
+   `n_bars + sum(bar_slots)`, which for a long chart is far beyond `max_tokens=16384`, and a decoder
+   that repeats positions can reach the cap before `max_bars` stops it. `generate` now clamps
+   `max_steps` to the position table.
+
+### Left open (modelling, not a crash)
+
+- **EOS is still unlearned.** One EOS against thousands of BAR/POS targets; the head never predicts
+  it (EOS->EOS 0%). Complete charts come from the `min_bars`/`max_bars` scaffolding, not from the
+  model. A length head or an EOS up-weight is the real fix.
+- **Duplicate POS rows are unconstrained.** Nothing forbids emitting the same `(bar, pos)` twice.
+  `evaluate.events` collapses them into a set (so the metric hides it) and `generate.py` de-dupes
+  notes at render, but they still consume the step budget. A used-position mask is cheap.
+- **The length guard still drops long songs.** At `--max-enc-tokens 4096`, 10.6% of local charts are
+  skipped; banded attention makes them cheap, so raise the default for the retrain.
+- **Summary/bar alignment is approximate** (`counts = slots // conv_stride` while boundaries round).
+  Harmless while summaries are only context, since the decoder never indexes a summary by bar; an
+  explicit decoder bar-position embedding would make the mapping exact.
+
+### Re-verified sound
+
+- Banded self-attention equals the dense tensor mask to float rounding (worst 1e-6) with bar
+  summaries and BAR rows present, at encoder bands 0-64 and decoder bands 1-16.
+- Cached and uncached decode return identical streams; tokenizer round-trips and the subdivision
+  metric stay pinned by tests.
+- End-to-end smoke on CPU (40 charts, 40 steps, d32/l1): training, sampled eval, and a whole-song
+  `generate.py` render all complete. **121 tests pass.**
+
