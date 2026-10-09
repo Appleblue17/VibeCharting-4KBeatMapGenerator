@@ -728,3 +728,40 @@ state predictions. That is the next thing to fix.
 
 **Decision.** Adopt fixed-length decoding (never worse, rescues the weighted arms), drop class
 weighting, and attack the state feedback with scheduled sampling or a second-pass state decode.
+
+## Bug fix: the decoder lost column identity (large win)
+
+**Bug.** `forward` and the cached decode path both built the previous row's input as
+`state_emb(state_in).sum(dim=2)`. Summing four shared embeddings is permutation-invariant, so
+`[tap, none, none, none]` and `[none, none, none, tap]` were identical to the decoder - it could
+not see **which column** held the previous note, which is exactly the stream/jack/column information
+needed to choose the next ones. Fixed by concatenating the four per-column embeddings and projecting
+back to `d_model` (`_state_input` + `state_proj`), in both the teacher-forced and KV-cache paths.
+Also dropped bars shorter than one stem token, whose per-bar mean-pool was an empty slice (NaN).
+
+**Re-run.** Same config as the `abl2_none` baseline (limit 400, seed 0, 1200 steps, d_model 160,
+3 layers; trainer eval on 8 songs, diagnostic on 4):
+
+| metric | baseline | fixed |
+|---|---|---|
+| micro-F1 (trainer, 8 songs) | 0.1478 | **0.2048** |
+| greedy F1 (diagnostic, 4 songs) | 0.1671 | **0.2420** |
+| mean per-example F1 | 0.1578 | 0.1972 |
+| oracle-argmax F1 (true prefix) | 0.1715 | 0.2300 |
+| state recall / precision | 0.215 / 0.591 | **0.489 / 0.637** |
+| non-none cells per row (true 1.72) | 0.63 | **1.32** |
+| prob mass on fine POS tokens | 0.370 | 0.364 |
+| top-1 exact 16th position | 0.759 | 0.710 |
+| free-running 16th events | 0 | 0 |
+
+The fix roughly **doubled state recall** and took the per-row note count from 0.63 to 1.32 against a
+true 1.72, so the under-placement was mostly this bug. Difficulty conditioning also became much more
+responsive (events/chart at forced difficulty 1/3/5/7: baseline 286/946/946/1490, fixed
+472/947/1819/3712).
+
+**Still open: fine positions never appear in free-running decode.** Teacher-forced the model gets the
+exact 16th position 71% of the time and puts 0.36 of its position mass on fine slots, yet greedy
+generation still emits only quarter and 8th (0 of 2605 reference fine rows). Because the target is
+multimodal - one audio admits many valid charts - per-step argmax follows the *marginal* mode (the
+coarse grid) even though the conditional given the reference's prefix is fine. That is a **decoding**
+problem (sampling / beam), not a head-capacity problem.
