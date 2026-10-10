@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from vc4k.audio import log_mel_for_song
+from vc4k.config import apply_config
 from vc4k.dataset import examples_for_chart, whole_song_example
 from vc4k.evaluate import evaluate_tokens, format_report, merge_reports
 from vc4k.osu import load
@@ -90,18 +91,29 @@ def compute_class_weights(model, examples, args):
     return head_weight, state_weight
 
 
-def save_checkpoint(path: Path, model, optimizer, step: int, config: dict) -> None:
+def save_checkpoint(
+    path: Path, model, optimizer, step: int, config: dict,
+    head_weight=None, state_weight=None,
+) -> None:
+    """Write a checkpoint, including the class weights the decoder needs for logit adjustment.
+
+    Storing head_weight/state_weight lets generate.py --logit-adjust undo the weighted-CE
+    reweighting at sampling time: softmax(logits - log w) recovers the data distribution (see
+    docs/ISSUE-RECORD.md, appendix).
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "optimizer": optimizer.state_dict(),
-            "step": step,
-            "config": config,
-        },
-        temporary,
-    )
+    payload = {
+        "state_dict": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "step": step,
+        "config": config,
+    }
+    if head_weight is not None:
+        payload["head_weight"] = head_weight.detach().cpu()
+    if state_weight is not None:
+        payload["state_weight"] = state_weight.detach().cpu()
+    torch.save(payload, temporary)
     temporary.replace(path)
 
 
@@ -142,6 +154,8 @@ def evaluate_examples(model, examples, args, count: int | None = None) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default=None,
+                        help="TOML file of defaults (configs/*.toml); explicit CLI flags override it")
     parser.add_argument("--data", default="data/goct_samples")
     parser.add_argument("--cache", default="data/vc4k/mel")
     parser.add_argument("--out", default="data/vc4k/out/stage1.pt")
@@ -181,6 +195,14 @@ def main() -> int:
                         help="inverse-frequency weights for the head cross-entropy")
     parser.add_argument("--state-weighting", default="none", choices=("none", "sqrt", "inv"),
                         help="inverse-frequency weights for the key-state cross-entropy")
+    parser.add_argument("--aux-weight", type=float, default=0.0,
+                        help="weight of the per-bar density auxiliary loss (0 = off; ISSUE-RECORD ISS-15)")
+    parser.add_argument("--difficulty-dropout", type=float, default=0.0,
+                        help="chance of replacing the difficulty scalar with a sentinel while training (ISS-15)")
+    parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help="also add the difficulty bias to every decoder row; "
+                             "--no-difficulty-in-decoder forces the decoder to read it from memory")
     parser.add_argument("--max-weight", type=float, default=10.0,
                         help="clip for inverse-frequency class weights")
     parser.add_argument("--log-every", type=int, default=20)
@@ -204,6 +226,10 @@ def main() -> int:
                         help="continue from --out (model, optimizer and step)")
     parser.add_argument("--crop", action="store_true",
                         help="train on fixed --n-bars crops (default: one whole-chart sequence)")
+    preliminary, _ = parser.parse_known_args()
+    if preliminary.config:
+        apply_config(parser, preliminary.config)
+        print("config", preliminary.config, flush=True)
     args = parser.parse_args()
     args.device = resolve_device(args.device)
     stem_strides = parse_stem_strides(args.stem_strides)
@@ -283,6 +309,7 @@ def main() -> int:
             max_bars=state["bar_pos.weight"].shape[0],
             max_audio_tokens=state["enc_pos.weight"].shape[0],
             max_tokens=state["dec_pos.weight"].shape[0],
+            difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -296,6 +323,7 @@ def main() -> int:
             conv_stride=args.conv_stride, stem_strides=stem_strides,
             dropout=args.dropout, attention=args.attention, max_bars=args.max_bars,
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
+            difficulty_in_decoder=args.difficulty_in_decoder,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
@@ -328,7 +356,7 @@ def main() -> int:
                 print("  step {:6d}  loss {:.4f}  head {:.4f}  state {:.4f}  ({:.0f}s)".format(
                     step, total, head, state, time.time() - began), flush=True)
             if args.save_every and step % args.save_every == 0:
-                save_checkpoint(out, model, opt, step, config)
+                save_checkpoint(out, model, opt, step, config, head_weight, state_weight)
             if args.val_every and step % args.val_every == 0:
                 value = mean_loss(
                     model, validation, band=args.band, enc_band=args.enc_band, device=args.device
@@ -345,13 +373,14 @@ def main() -> int:
             optimizer=optimizer, start_step=start_step, on_step=on_step,
             accum=args.accum, amp=args.amp,
             head_weight=head_weight, state_weight=state_weight,
+            aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
         )
         after = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device
         )
         print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
             history[0], history[-1], before, after))
-        save_checkpoint(out, model, optimizer, args.steps, config)
+        save_checkpoint(out, model, optimizer, args.steps, config, head_weight, state_weight)
         print("saved", out)
 
     if val_examples:

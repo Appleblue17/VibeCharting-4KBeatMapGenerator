@@ -126,6 +126,19 @@ def test_whole_song_example_covers_every_bar():
     assert example.difficulty == 3.5
 
 
+def test_whole_song_example_records_per_bar_activity():
+    text = chart(
+        "64,192,0,1,0,0:0:0:0:\n"          # bar 0: one tap
+        "192,192,0,1,0,0:0:0:0:\n"         # bar 0: same row, second key
+        "320,192,4000,1,0,0:0:0:0:\n"      # bar 2: one tap (bar 1 is empty)
+    )
+    schedule = schedule_of(text)
+    mel = np.zeros((48 * 4 * 4, 80), dtype=np.float32)
+    example = whole_song_example(text, schedule, mel)
+    assert example.n_bars == 4
+    assert example.bar_activity == [2, 0, 1, 0]
+
+
 def test_examples_for_chart_shapes_and_roundtrip():
     text = chart(
         "64,192,0,1,0,0:0:0:0:\n"

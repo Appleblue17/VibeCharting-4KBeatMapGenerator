@@ -48,6 +48,9 @@ def class_weights(
     return weights.clamp(max=max_weight)
 
 
+UNKNOWN_DIFFICULTY = -1.0   # sentinel for "conditioning withheld" (difficulty dropout)
+
+
 def batch_loss(
     model: VC4KModel,
     example: Example,
@@ -56,23 +59,36 @@ def batch_loss(
     enc_band: int | None = None,
     head_weight: torch.Tensor | None = None,
     state_weight: torch.Tensor | None = None,
+    aux_weight: float = 0.0,
+    difficulty_dropout: float = 0.0,
+    generator=None,
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
 
     head_weight and state_weight are optional per-class weight vectors (see class_weights) that
-    counter the majority-class collapse of the two imbalanced heads.
+    counter the majority-class collapse of the two imbalanced heads. aux_weight adds a per-bar
+    density loss: the encoder bar summary must predict log1p(notes in that bar), which pushes note
+    density to follow the audio instead of only the difficulty scalar (ISSUE-RECORD ISS-15).
+    difficulty_dropout replaces the scalar with a sentinel for a random fraction of steps so the
+    model cannot lean on it (ISS-15); it needs a generator and is a no-op without one, so
+    validation is never perturbed.
     """
     mel, difficulty, heads, states = example_to_tensors(example, device)
+    if difficulty_dropout and generator is not None:
+        if float(torch.rand(1, generator=generator)) < difficulty_dropout:
+            difficulty = torch.full_like(difficulty, UNKNOWN_DIFFICULTY)
 
+    memory, summaries = model.encode(
+        mel, difficulty, enc_band=enc_band, meter=example.meter,
+        bar_slots=example.bar_slots, return_bar_summaries=True,
+    )
     head_logits, state_logits = model(
         mel,
         heads[:-1][None],
         states[:-1][None],
         difficulty,
+        memory=memory,
         band=band,
-        enc_band=enc_band,
-        meter=example.meter,
-        bar_slots=example.bar_slots,
     )
     head_logits = head_logits[0]
     state_logits = state_logits[0]
@@ -89,7 +105,17 @@ def batch_loss(
         )
     else:
         state_loss = torch.zeros((), device=device)
-    return head_loss + state_loss, float(head_loss.detach()), float(state_loss.detach())
+    density_loss = torch.zeros((), device=device)
+    if aux_weight and summaries is not None and example.bar_activity:
+        count = min(len(example.bar_activity), summaries.shape[1])
+        if count:
+            log_counts = torch.log1p(
+                torch.tensor(example.bar_activity[:count], dtype=torch.float32, device=device)
+            )
+            predicted = model.bar_count_out(summaries[0, :count]).squeeze(-1)
+            density_loss = F.smooth_l1_loss(predicted, log_counts)
+    total = head_loss + state_loss + aux_weight * density_loss
+    return total, float(head_loss.detach()), float(state_loss.detach())
 
 
 def overfit(
@@ -140,6 +166,7 @@ def build_model(
     max_bars: int = 1024,
     max_audio_tokens: int = 16384,
     max_tokens: int = 16384,
+    difficulty_in_decoder: bool = True,
 ) -> VC4KModel:
     return VC4KModel(
         n_mels=n_mels,
@@ -154,6 +181,7 @@ def build_model(
         max_bars=max_bars,
         max_audio_tokens=max_audio_tokens,
         max_tokens=max_tokens,
+        difficulty_in_decoder=difficulty_in_decoder,
     )
 
 
@@ -174,6 +202,8 @@ def train_steps(
     amp: bool = False,
     head_weight: torch.Tensor | None = None,
     state_weight: torch.Tensor | None = None,
+    aux_weight: float = 0.0,
+    difficulty_dropout: float = 0.0,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
 
@@ -199,6 +229,8 @@ def train_steps(
                 micro_total, micro_head, micro_state = batch_loss(
                     model, examples[index], device, band=band, enc_band=enc_band,
                     head_weight=head_weight, state_weight=state_weight,
+                    aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
+                    generator=generator,
                 )
             scaled = micro_total / accum
             if scaler:

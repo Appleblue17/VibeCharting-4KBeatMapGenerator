@@ -1,0 +1,45 @@
+# Quick validation of the new objective on the debug queue. NOT a quality run.
+#
+#   python scripts/train_stage1.py --config configs/debug.toml
+#
+# Any flag on the command line overrides the file. Keys are argparse dest names; an unknown key is
+# a hard error (vc4k.config.apply_config), so typos cannot be silently ignored.
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/debug_obj.pt"
+
+cached_only = true
+limit = 400
+seed = 0
+# Kept short so the whole job (train + diagnose) fits the 30-minute debug partition. This is a
+# smoke test of the objective, not a quality run.
+steps = 900
+
+d_model = 160
+layers = 3
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 4
+amp = true
+max_enc_tokens = 8192
+
+# --- objective under test (ISSUE-RECORD ISS-08 / ISS-15) ---
+head_weighting = "sqrt"
+state_weighting = "sqrt"
+max_weight = 10.0
+aux_weight = 0.2
+difficulty_dropout = 0.3
+difficulty_in_decoder = false
+
+# --- reporting ---
+log_every = 25
+save_every = 300
+val_every = 300
+val_loss_examples = 8
+eval_examples = 8
+eval_temperature = 1.0

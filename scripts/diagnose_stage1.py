@@ -110,6 +110,7 @@ def load_model(args):
         max_bars=state["bar_pos.weight"].shape[0],
         max_audio_tokens=state["enc_pos.weight"].shape[0],
         max_tokens=state["dec_pos.weight"].shape[0],
+        difficulty_in_decoder=config.get("difficulty_in_decoder", True),
     )
     model.load_state_dict(state)
     model.to(args.device)

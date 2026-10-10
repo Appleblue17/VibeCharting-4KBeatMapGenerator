@@ -206,6 +206,7 @@ class VC4KModel(nn.Module):
         max_bars: int = 1024,
         max_audio_tokens: int = 16384,
         max_tokens: int = 16384,
+        difficulty_in_decoder: bool = True,
     ):
         super().__init__()
         if attention not in ("banded", "dense"):
@@ -234,6 +235,11 @@ class VC4KModel(nn.Module):
         )
         self.head_out = nn.Linear(d_model, head_vocab)
         self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
+        # Auxiliary head: predict log1p(notes in bar) from the bar summary (before bar_pos is
+        # added, so it cannot read the bar index instead of the audio). This forces the encoder
+        # to represent *where the music is active*, which cross-attention can then use.
+        self.bar_count_out = nn.Linear(d_model, 1)
+        self.difficulty_in_decoder = difficulty_in_decoder
 
     def _state_input(self, state_in: torch.Tensor) -> torch.Tensor:
         """Column-resolved embedding of a row's four key states.
@@ -251,6 +257,7 @@ class VC4KModel(nn.Module):
         enc_band: int | None = None,
         meter: int | None = None,
         bar_slots: list[int] | None = None,
+        return_bar_summaries: bool = False,
     ) -> torch.Tensor:
         x = self.stem(mel)
         frames = x.shape[1]
@@ -293,6 +300,7 @@ class VC4KModel(nn.Module):
                     summaries.append(audio[:, offset : offset + count].mean(dim=1))
                     offset += count
                 summaries = torch.stack(summaries, dim=1)
+                raw_summaries = summaries          # before bar_pos: the aux target's input
                 bar_ids = torch.arange(n_bars, device=x.device).clamp(
                     max=self.bar_pos.num_embeddings - 1
                 )
@@ -302,7 +310,10 @@ class VC4KModel(nn.Module):
                     mask = BandSpec(kind="encoder", band=enc_band, audio_len=total, n_bars=n_bars)
                 else:
                     mask = encoder_mask_with_summaries(total, n_bars, enc_band, x.device)
-                return self.enc(x, mask=mask)
+                memory = self.enc(x, mask=mask)
+                if return_bar_summaries:
+                    return memory, raw_summaries
+                return memory
 
         if enc_band:
             if self.attention == "banded":
@@ -311,7 +322,10 @@ class VC4KModel(nn.Module):
                 mask = banded_encoder_mask(frames, enc_band, x.device)
         else:
             mask = None
-        return self.enc(x, mask=mask)
+        memory = self.enc(x, mask=mask)
+        if return_bar_summaries:
+            return memory, None
+        return memory
 
     def forward(
         self,
@@ -331,7 +345,8 @@ class VC4KModel(nn.Module):
         x = self.head_emb(head_in)
         x = x + self._state_input(state_in)
         x = x + self.dec_pos(torch.arange(length, device=x.device))
-        x = x + self.diff(difficulty).unsqueeze(1)
+        if self.difficulty_in_decoder:
+            x = x + self.diff(difficulty).unsqueeze(1)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -384,6 +399,8 @@ class VC4KModel(nn.Module):
         temperature: float = 0.0,
         top_k: int = 0,
         generator=None,
+        head_log=None,
+        state_log=None,
     ):
         """Next token and its per-key states from the last row's logits.
 
@@ -407,6 +424,10 @@ class VC4KModel(nn.Module):
         """
         sampling = bool(temperature and temperature > 0)
         logits = head_logits[0, -1].clone()
+        if head_log is not None:
+            # Logit adjustment: weighted training converges to P(y|x)*w_y, so subtracting log w
+            # recovers P(y|x) for unbiased sampling (docs/ISSUE-RECORD.md, appendix).
+            logits = logits - head_log
         logits[HEAD_POS_BASE + max_pos :] = float("-inf")
         if last_pos >= 0:
             logits[HEAD_POS_BASE : HEAD_POS_BASE + last_pos + 1] = float("-inf")
@@ -421,6 +442,8 @@ class VC4KModel(nn.Module):
         if nxt == HEAD_BAR:
             return nxt, [0] * COLUMNS
         states = state_logits[0, -1].clone()
+        if state_log is not None:
+            states = states - state_log
         for column in range(COLUMNS):
             if column in open_holds:
                 states[column, TAP] = float("-inf")
@@ -458,6 +481,9 @@ class VC4KModel(nn.Module):
         top_k: int = 0,
         seed: int | None = None,
         use_cache: bool = True,
+        head_weight=None,
+        state_weight=None,
+        logit_adjust: bool = False,
     ):
         """Decode exactly `bars` bars. Returns (head_ids, state_ids), starting with the first BAR.
 
@@ -485,17 +511,23 @@ class VC4KModel(nn.Module):
         if temperature and temperature > 0:
             generator = torch.Generator(device=mel.device)
             generator.manual_seed(0 if seed is None else int(seed))
+        head_log = state_log = None
+        if logit_adjust:
+            if head_weight is not None:
+                head_log = torch.log(head_weight.clamp_min(1e-8))
+            if state_weight is not None:
+                state_log = torch.log(state_weight.clamp_min(1e-8))
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, bars=bars, max_steps=max_steps, meter=meter, band=band,
             enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
-            generator=generator,
+            generator=generator, head_log=head_log, state_log=state_log,
         )
 
     @torch.no_grad()
     def _generate_uncached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
-        temperature=0.0, top_k=0, generator=None,
+        temperature=0.0, top_k=0, generator=None, head_log=None, state_log=None,
     ):
         self.eval()
         device = mel.device
@@ -518,6 +550,7 @@ class VC4KModel(nn.Module):
                 self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
                 last_pos=last_pos, open_holds=open_holds,
                 temperature=temperature, top_k=top_k, generator=generator,
+                head_log=head_log, state_log=state_log,
             )
             if nxt == HEAD_BAR:
                 emitted += 1
@@ -542,7 +575,7 @@ class VC4KModel(nn.Module):
     @torch.no_grad()
     def _generate_cached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
-        temperature=0.0, top_k=0, generator=None,
+        temperature=0.0, top_k=0, generator=None, head_log=None, state_log=None,
     ):
         self.eval()
         device = mel.device
@@ -572,6 +605,7 @@ class VC4KModel(nn.Module):
                 self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
                 last_pos=last_pos, open_holds=open_holds,
                 temperature=temperature, top_k=top_k, generator=generator,
+                head_log=head_log, state_log=state_log,
             )
             if nxt == HEAD_BAR:
                 emitted += 1

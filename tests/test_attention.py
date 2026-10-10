@@ -70,6 +70,10 @@ def test_banded_forward_backward_is_finite():
     (head_logits.sum() + state_logits.sum()).backward()
 
     for name, parameter in model.named_parameters():
+        if name.startswith("bar_count_out"):
+            # The auxiliary density head is only used by the aux loss, so a plain forward pass
+            # leaves it untouched. tests/test_train.py covers its gradient.
+            continue
         assert parameter.grad is not None, name
         assert torch.isfinite(parameter.grad).all(), name
 

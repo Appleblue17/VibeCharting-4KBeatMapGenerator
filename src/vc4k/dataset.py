@@ -18,6 +18,7 @@ from .osu import Beatmap
 from .timing import TimingSchedule
 from .tokenizer import (
     BAR,
+    NONE,
     POS,
     Token,
     encode_tokens,
@@ -42,6 +43,7 @@ class Example:
     start_bar: int
     n_bars: int
     bar_slots: list[int] | None = None  # mel slots actually spanned by each bar (see bar_slot_spans)
+    bar_activity: list[int] | None = None  # non-none key states per content bar (aux density target)
 
 
 def tokens_by_bar(tokens, first_bar: int) -> dict[int, list[Token]]:
@@ -115,6 +117,23 @@ def bar_slot_spans(schedule: TimingSchedule, first_bar: int, last_bar: int) -> l
     ]
 
 
+def bar_activity_counts(by_bar: dict[int, list[Token]], first_bar: int, n_bars: int) -> list[int]:
+    """Non-none key states per content bar: the target for the auxiliary density loss.
+
+    One count per bar in [first_bar, first_bar + n_bars); an empty bar is 0. This is the
+    token-level "how much is happening here" signal the encoder is asked to predict, which is
+    what makes note density track the audio instead of only the difficulty scalar.
+    """
+    counts: list[int] = []
+    for bar in range(first_bar, first_bar + n_bars):
+        total = 0
+        for token in by_bar.get(bar, []):
+            if token.kind == POS:
+                total += sum(1 for state in token.states if state != NONE)
+        counts.append(total)
+    return counts
+
+
 def examples_for_chart(
     beatmap: Beatmap,
     schedule: TimingSchedule,
@@ -146,6 +165,7 @@ def examples_for_chart(
                 start_bar=start,
                 n_bars=n_bars,
                 bar_slots=bar_slot_spans(schedule, start, start + n_bars - 1),
+                bar_activity=bar_activity_counts(by_bar, start, n_bars),
             )
         )
     return examples
@@ -184,4 +204,5 @@ def whole_song_example(
         start_bar=first,
         n_bars=n_bars,
         bar_slots=bar_slot_spans(schedule, first, last),
+        bar_activity=bar_activity_counts(by_bar, first, n_bars),
     )

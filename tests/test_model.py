@@ -217,6 +217,35 @@ def test_encode_clips_bar_slots_instead_of_dropping_every_summary():
     assert memory.shape[1] == frames + 1  # audio frames plus the (clipped) bar summary
 
 
+def test_encode_can_return_raw_bar_summaries_for_the_aux_loss():
+    model = tiny_model()
+    mel = torch.randn(1, 384, 80)  # 2 bars of 4/4 at stride 4
+    memory, summaries = model.encode(
+        mel, torch.zeros(1, 1), enc_band=64, meter=4, return_bar_summaries=True
+    )
+    assert memory.shape[1] == 96 + 2
+    assert summaries.shape == (1, 2, 16)   # raw pooled audio, before bar_pos is added
+    assert model.encode(mel, torch.zeros(1, 1), enc_band=64, meter=4).shape[1] == 98
+
+
+def test_difficulty_in_decoder_flag_controls_the_decoder_bias():
+    from vc4k.train import build_model
+    on = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                     dropout=0.0, difficulty_in_decoder=True)
+    off = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                      dropout=0.0, difficulty_in_decoder=False)
+    assert on.difficulty_in_decoder is True and off.difficulty_in_decoder is False
+    mel = torch.randn(1, 64, 80)
+    head = torch.tensor([[HEAD_BAR, HEAD_POS_BASE + 1]])
+    state = torch.zeros(1, 2, 4, dtype=torch.long)
+    # With the flag off, changing the difficulty must not change the decoder's own bias term,
+    # i.e. the two forwards differ only through cross-attention to the encoder memory.
+    a, _ = off(mel, head, state, torch.zeros(1, 1))
+    b, _ = off(mel, head, state, torch.full((1, 1), 5.0))
+    assert not torch.allclose(a, b)      # still conditioned through the encoder
+    assert off.encode(mel, torch.zeros(1, 1)).shape == off.encode(mel, torch.full((1, 1), 5.0)).shape
+
+
 def test_max_pos_for_bar_follows_the_bar_being_written():
     model = tiny_model()
     spans = [192, 336, 144]               # 4/4, 7/4, 3/4

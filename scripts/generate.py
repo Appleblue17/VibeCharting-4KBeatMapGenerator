@@ -58,6 +58,9 @@ def main() -> int:
                         help="restrict sampling to the top-k logits per step (0 = all)")
     parser.add_argument("--seed", type=int, default=0,
                         help="seed for sampled decoding, for reproducible output")
+    parser.add_argument("--logit-adjust", action="store_true",
+                        help="sample from softmax(logits - log w) to undo weighted-CE reweighting "
+                             "(weights come from the checkpoint; see ISSUE-RECORD appendix)")
     parser.add_argument("--device", default="auto",
                         help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
     args = parser.parse_args()
@@ -78,10 +81,18 @@ def main() -> int:
         max_bars=state["bar_pos.weight"].shape[0],
         max_audio_tokens=state["enc_pos.weight"].shape[0],
         max_tokens=state["dec_pos.weight"].shape[0],
+        difficulty_in_decoder=config.get("difficulty_in_decoder", True),
     )
     model.load_state_dict(state)
     model.to(args.device)
     model.eval()
+    # Class weights live in the checkpoint so --logit-adjust can undo the weighted-CE reweighting.
+    head_weight = checkpoint.get("head_weight")
+    state_weight = checkpoint.get("state_weight")
+    if head_weight is not None:
+        head_weight = head_weight.to(args.device)
+    if state_weight is not None:
+        state_weight = state_weight.to(args.device)
     print("loaded", args.ckpt, "({} params, device {})".format(
         sum(p.numel() for p in model.parameters()), args.device))
 
@@ -126,6 +137,9 @@ def main() -> int:
             temperature=args.temperature,
             top_k=args.top_k,
             seed=args.seed,
+            head_weight=head_weight,
+            state_weight=state_weight,
+            logit_adjust=args.logit_adjust,
         )
         collect(from_ids(heads, states), first)
         print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))

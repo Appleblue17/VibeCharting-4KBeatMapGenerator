@@ -167,6 +167,50 @@ def test_pick_next_masks_positions_already_used_in_the_bar():
     )[0] == HEAD_BAR
 
 
+def test_batch_loss_trains_the_auxiliary_density_head():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    assert example.bar_activity is not None
+    loss, _, _ = batch_loss(model, example, "cpu", band=8, enc_band=64, aux_weight=0.5)
+    loss.backward()
+    grad = model.bar_count_out.weight.grad
+    assert grad is not None and torch.isfinite(grad).all()
+
+
+def test_difficulty_dropout_replaces_the_scalar_during_training():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    generator = torch.Generator().manual_seed(0)
+    # drop everything: the loss must stay finite, and the model must accept the sentinel
+    loss, _, _ = batch_loss(model, example, "cpu", band=8, enc_band=64,
+                            difficulty_dropout=1.0, generator=generator)
+    assert torch.isfinite(loss)
+    # no generator -> no dropout, so validation is never perturbed
+    loss_eval, _, _ = batch_loss(model, example, "cpu", band=8, enc_band=64,
+                                 difficulty_dropout=1.0)
+    assert torch.isfinite(loss_eval)
+
+
+def test_generate_logit_adjust_recovers_a_different_distribution():
+    # A tiny model with only two live head classes: weighting the sampling by exp(-log w)
+    # must prefer the class that raw logits under-weight.
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, max_bars=16)
+    head = torch.full((1, 1, model.head_vocab), -10.0)
+    head[0, -1, HEAD_POS_BASE + 5] = 5.0      # raw favourite
+    head[0, -1, HEAD_POS_BASE + 9] = 4.0      # runner-up, not up-weighted
+    weights = torch.ones(model.head_vocab)
+    weights[HEAD_POS_BASE + 5] = 10.0         # over-generated class -> pull its logit down
+    state = torch.zeros(1, 1, 4, 5)
+    raw = model._pick_next(head, state, max_pos=192)[0]
+    adjusted = model._pick_next(head, state, max_pos=192,
+                                head_log=torch.log(weights))[0]
+    assert raw == HEAD_POS_BASE + 5          # raw argmax: the un-adjusted favourite
+    assert adjusted == HEAD_POS_BASE + 9     # subtracting log 10 rebalances it
+
+
 def test_generate_stops_at_the_bar_count():
     from vc4k.model import HEAD_BAR
     beatmap = parse(CHART)

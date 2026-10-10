@@ -1,0 +1,43 @@
+# The full Stage-1 run. Launch with scripts/hpc/formal.sbatch, which only supplies the Slurm
+# resources and the config path.
+#
+#   python scripts/train_stage1.py --config configs/formal.toml
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/formal.pt"
+
+cached_only = true
+# Shuffle and keep every chart: without a limit the validation examples are visited in sorted
+# order, so the "first N" are only a couple of songs (ISSUE-RECORD ISS-12).
+limit = 16400
+seed = 0
+steps = 20000
+
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 8
+amp = true
+max_enc_tokens = 12288
+
+# --- objective (ISSUE-RECORD ISS-08 / ISS-15) ---
+head_weighting = "sqrt"
+state_weighting = "sqrt"
+max_weight = 10.0
+aux_weight = 0.2
+difficulty_dropout = 0.3
+difficulty_in_decoder = false
+
+# --- reporting ---
+log_every = 25
+save_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
