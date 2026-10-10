@@ -271,6 +271,10 @@ def main() -> int:
     parser.add_argument("--head-mode", default="auto", choices=("auto", "factored", "single"),
                         help="output head; 'auto' adopts the checkpoint architecture when resuming "
                              "and uses the factored head for a fresh run")
+    parser.add_argument("--init-from", default=None,
+                        help="initialize weights from this checkpoint but keep a fresh optimizer and "
+                             "step 0 (fine-tune on a larger dataset); --head-mode=auto adopts its "
+                             "architecture and --difficulty-in-decoder its setting")
     parser.add_argument("--crop", action="store_true",
                         help="train on fixed --n-bars crops (default: one whole-chart sequence)")
     preliminary, _ = parser.parse_known_args()
@@ -351,12 +355,19 @@ def main() -> int:
     out = Path(args.out)
     if not args.eval_only and args.resume and out.exists():
         resume_checkpoint = torch.load(out, map_location="cpu")
+    # --init-from warm-starts from a checkpoint but keeps a fresh optimizer and step 0, which is
+    # what fine-tuning on a larger dataset needs (unlike --resume, which continues the same run).
+    init_checkpoint = None
+    if (not args.eval_only and not args.resume and args.init_from
+            and Path(args.init_from).exists()):
+        init_checkpoint = torch.load(args.init_from, map_location="cpu")
+    peek = resume_checkpoint or init_checkpoint
     head_mode = args.head_mode
     if head_mode == "auto":
-        resume_state = (resume_checkpoint or {}).get("state_dict", {})
-        head_mode = "single" if "head_out.weight" in resume_state else "factored"
-    if resume_checkpoint is not None:
-        args.difficulty_in_decoder = bool(resume_checkpoint.get("config", {}).get(
+        peek_state = (peek or {}).get("state_dict", {})
+        head_mode = "single" if "head_out.weight" in peek_state else "factored"
+    if peek is not None:
+        args.difficulty_in_decoder = bool(peek.get("config", {}).get(
             "difficulty_in_decoder", args.difficulty_in_decoder))
 
     if args.eval_only:
@@ -401,6 +412,10 @@ def main() -> int:
         config = vars(args)
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
         start_step = 0
+        if init_checkpoint is not None:
+            load_state(model, init_checkpoint["state_dict"])
+            print("initialized from", args.init_from, "head_mode", head_mode,
+                  "(fresh optimizer, step 0)")
         if resume_checkpoint is not None:
             load_state(model, resume_checkpoint["state_dict"])
             if "optimizer" in resume_checkpoint:
