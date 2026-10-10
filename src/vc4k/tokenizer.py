@@ -26,6 +26,10 @@ from .timing import TimingSchedule
 R = 48  # grid positions per beat
 COLUMNS = 4
 
+# A hold shorter than this is not playable: osu's editor minimum is around 1/8 beat and autoplay
+# drops very short LNs, so decode_notes renders such a head/tail pair as a plain tap at the head.
+MIN_HOLD_MS = 50.0
+
 # Per-key states.
 NONE = 0
 TAP = 1
@@ -172,27 +176,36 @@ def decode_notes(tokens, schedule: TimingSchedule, *, first_bar: int = 0) -> lis
             if state == NONE:
                 continue
             if state == TAP:
+                # A tap inside an open hold on the same key is not representable: the hold
+                # already occupies the column, and osu renders the pair as overlapping notes
+                # that autoplay misses. generate() masks this at sampling time; drop it here too
+                # so decode_notes can never render an illegal chart.
+                if open_holds[column] is not None:
+                    continue
                 notes.append(Note(beat=beat, column=column))
             elif state == HOLD_HEAD:
                 held = open_holds[column]
                 if held is not None:
-                    _close(held, beat)
+                    _close(held, beat, schedule)
                 open_holds[column] = Note(beat=beat, column=column, is_hold=True, end_beat=beat)
                 notes.append(open_holds[column])
             elif state == HOLD_TAIL:
                 held = open_holds[column]
                 if held is not None:
-                    _close(held, beat)
+                    _close(held, beat, schedule)
                     open_holds[column] = None
             # HOLD_BODY is informational: the head/tail pair is authoritative.
     for held in open_holds:
         if held is not None:
-            _close(held, last_beat)
+            _close(held, last_beat, schedule)
     return notes
 
 
-def _close(note: Note, beat: float) -> None:
-    if beat > note.beat:
+def _close(note: Note, beat: float, schedule: TimingSchedule | None = None) -> None:
+    duration_ms = None
+    if schedule is not None:
+        duration_ms = schedule.time_at(beat) - schedule.time_at(note.beat)
+    if beat > note.beat and (duration_ms is None or duration_ms >= MIN_HOLD_MS):
         note.is_hold = True
         note.end_beat = beat
     else:

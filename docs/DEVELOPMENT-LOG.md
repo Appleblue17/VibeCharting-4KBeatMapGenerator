@@ -989,3 +989,50 @@ worthless.
 
 
 
+
+
+## Post-showcase review: decode legality and the training window (2026-10-10)
+
+Six .osz from the formal checkpoint were auditioned. Playing them surfaced two **implementation**
+defects that the aggregate F1 could not see, plus a conditioning problem. Measurements below are
+local CPU decodes of `formal.pt` (greedy reproduces the server exactly: 1219/1324/901 notes).
+
+**Defect 1 - the decode could emit illegal keys, and did.** `_pick_next` sampled the four per-key
+states independently with no mask, so a TAP could land inside an open hold on the same column, and
+POS rows were free to run backwards within a bar (which let a hold head be followed by an earlier
+tail). Measured on the rendered charts: `1211012_T1` had **37** such overlaps and `1089835_T1` had
+**4** - overlapping objects osu autoplay misses. Fix: `_pick_next` now takes `last_pos` and
+`open_holds`, forbids positions at or before the last row of the bar, forbids TAP/HOLD_HEAD on a
+key that is holding, and forbids HOLD_BODY/HOLD_TAIL on a key that is not; `decode_notes` drops a
+tap inside an open hold defensively. **Greedy output is byte-identical before and after** - the
+masks only remove what the model should never have emitted.
+
+**Defect 2 - training and inference spanned different audio.** `whole_song_example` ran from
+`first_bar_of` to `max(by_bar)`, the last bar *holding a note*, while `generate.py` ran to the last
+bar of the *audio*. Trailing bars - usually digital silence after the outro - were outside the
+training distribution, so the model filled them with notes: `1211012_T0` is a flat 4.8 notes/s
+through 14 s of -99 dB silence. Fix: `whole_song_example` now extends to the audio end (with an
+optional `last_bar` override), teaching the empty-bar and closing-BAR pattern. Takes effect on the
+next training run.
+
+**Defect 3 (found while verifying 1) - microscopic holds.** With illegal taps masked, the model
+ended up closing holds on the next grid row: 62% of `1062298_T1`'s holds were 44 ms. `decode_notes`
+now demotes a hold shorter than `MIN_HOLD_MS = 50` to a tap at its head.
+
+**Direct measurement contradicts the previous 'greedy is no longer a template' note.** Greedy over
+four songs: **100%** of notes on the 16th grid, and per song only `pos=0` (1005234: 428 notes,
+IOI 556 ms; 1026168: 500, IOI 333 ms), `{0,24}` (1062298) or mostly `{0,24,36}` (1178017). Fine
+(16th+) is 0/0/19/0% -> **6.1% mean vs 19.6% human**, and greedy under-generates badly (428/500/890
+vs 3703/1759/2356). The earlier 20.3% was a 6-song average; per song the collapse is still there.
+The formal run passed **no `--head-weighting`/`--state-weighting`**, so both heads trained
+unweighted on a position mix of quarter 52% / 8th 28% / 16th 15% / rest ~5%.
+
+**Density is decoupled from the music.** Per-second note count vs audio-RMS correlation: human
+0.712/0.577/0.683, sampled generation 0.007/-0.143/0.471, greedy 0.155/-0.267/0.169. Replacing the
+audio with pure silence changes 65-80% of notes (real-vs-silence F1 0.35 sampled, 0.22 greedy) and
+can drop a chart to 87 notes, so audio is used - it is just a weak modifier next to the difficulty
+scalar, which alone moves output from 405 to 3895 notes at difficulty 1->8. Notes landing in
+digitally-silent seconds: generated 13-120, human **0**.
+
+**Also fixed.** `whole_song_example` bar-count test updated; new tests for the legality mask, the
+state mask, the micro-hold demotion and the audio-span window. 126 pass.

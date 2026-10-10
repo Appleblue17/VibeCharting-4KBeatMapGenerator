@@ -113,13 +113,16 @@ def test_whole_song_example_covers_every_bar():
 
     example = whole_song_example(text, schedule, mel, difficulty=3.5)
 
+    # The example runs to the end of the audio (4 bars here), not just the last bar with a
+    # note (bar 2), so trailing empty bars are part of the training distribution.
     assert example.start_bar == 0
-    assert example.n_bars == 3
-    assert example.bar_slots == [48 * 4, 48 * 4, 48 * 4]
-    assert example.mel.shape == (48 * 4 * 3, 80)
+    assert example.n_bars == 4
+    assert example.bar_slots == [48 * 4, 48 * 4, 48 * 4, 48 * 4]
+    assert example.mel.shape == (48 * 4 * 4, 80)
     assert example.head_ids[0] == HEAD_BAR
     assert example.head_ids[-1] == HEAD_BAR                    # the closing BAR
     assert example.head_ids.count(HEAD_BAR) == example.n_bars + 1
+    assert example.head_ids[-2:] == [HEAD_BAR, HEAD_BAR]       # bar 3 is empty
     assert example.difficulty == 3.5
 
 
@@ -156,7 +159,8 @@ def test_bar_slot_spans_shrink_a_truncated_bar_and_tile_the_crop():
     assert bar_slot_spans(schedule, 0, 1) == [3 * R, 4 * R]
     assert sum(bar_slot_spans(schedule, 0, 1)) == round(schedule.bar_start_beat(2) * R)
 
-    mel = np.zeros((48 * 4 * 2, 80), dtype=np.float32)
+    # 7 beats of audio: exactly bars 0-1 (bar 0 is truncated to 3 beats, bar 1 is 4).
+    mel = np.zeros((7 * R, 80), dtype=np.float32)
     example = whole_song_example(text, schedule, mel)
     assert example.bar_slots == [3 * R, 4 * R]     # not [4 * R, 4 * R]
     assert example.mel.shape[0] == sum(example.bar_slots)

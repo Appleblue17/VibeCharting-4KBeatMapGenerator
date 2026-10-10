@@ -157,14 +157,22 @@ def whole_song_example(
     mel: np.ndarray,
     *,
     difficulty: float = 0.0,
+    last_bar: int | None = None,
 ) -> Example:
-    """One example covering the whole chart (the design's training sequence).
+    """One example covering the whole song (the design's training sequence).
 
     Every row then carries its true prefix; this replaces cropping for the real training run.
+
+    The span runs to the **end of the audio**, not to the last bar that holds a note. Inference
+    does the same (generate.py), so training on the note span alone left a chart's trailing bars
+    - often digital silence after the outro - outside the training distribution and the model
+    filled them with notes. Including them teaches the empty-bar and closing-BAR pattern.
     """
     first = first_bar_of(beatmap, schedule)
     by_bar = tokens_by_bar(encode_tokens(beatmap, schedule), first)
-    last = max(by_bar) if by_bar else first
+    note_last = max(by_bar) if by_bar else first
+    audio_last = schedule.bar_and_beat((len(mel) - 1) / R)[0] if len(mel) else note_last
+    last = max(note_last, audio_last) if last_bar is None else last_bar
     n_bars = last - first + 1
     heads, states = to_ids(crop_tokens(by_bar, first, n_bars))
     return Example(

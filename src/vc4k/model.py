@@ -25,7 +25,17 @@ from .attention import (
     _project,
     _with_heads,
 )
-from .tokenizer import COLUMNS, HEAD_BAR, HEAD_POS_BASE, R
+from .tokenizer import (
+    COLUMNS,
+    HEAD_BAR,
+    HEAD_POS_BASE,
+    HOLD_BODY,
+    HOLD_HEAD,
+    HOLD_TAIL,
+    NONE,
+    R,
+    TAP,
+)
 
 STATE_CLASSES = 5
 MAX_METER = 16
@@ -369,21 +379,37 @@ class VC4KModel(nn.Module):
         state_logits,
         max_pos: int,
         used_positions=None,
+        last_pos: int = -1,
+        open_holds=(),
         temperature: float = 0.0,
         top_k: int = 0,
         generator=None,
     ):
         """Next token and its per-key states from the last row's logits.
 
-        max_pos masks POS tokens past the current bar's real span, so a truncated bar cannot emit a
-        row that decodes into the next one, and used_positions masks positions already emitted in
-        this bar, so a slot is never repeated and the fixed-length decode terminates. temperature > 0
-        samples instead of taking the argmax: the chart target is multimodal (many valid charts per
-        audio), so per-step argmax follows the marginal and collapses onto the coarse grid.
+        Everything illegal is masked at sampling time instead of being repaired afterwards:
+
+        - max_pos drops POS tokens past the current bar's real span, so a truncated bar cannot
+          emit a row that decodes into the next one;
+        - last_pos drops positions at or before the last row of this bar. Training rows are
+          strictly increasing, so replaying a slot or going backwards is out of distribution; a
+          backwards row is what let a hold head be followed by an earlier tail, producing an
+          overlapping object;
+        - used_positions is a second, independent guarantee that a slot never repeats, so the
+          fixed-length decode terminates even if last_pos is not maintained;
+        - open_holds (columns currently inside a hold) forbids TAP and HOLD_HEAD on those columns,
+          and forbids HOLD_BODY/HOLD_TAIL elsewhere, so a tap can never land inside a hold and a
+          hold body/tail can never appear without a head.
+
+        temperature > 0 samples instead of taking the argmax: the chart target is multimodal (many
+        valid charts per audio), so per-step argmax follows the marginal and collapses onto the
+        coarse grid.
         """
         sampling = bool(temperature and temperature > 0)
         logits = head_logits[0, -1].clone()
         logits[HEAD_POS_BASE + max_pos :] = float("-inf")
+        if last_pos >= 0:
+            logits[HEAD_POS_BASE : HEAD_POS_BASE + last_pos + 1] = float("-inf")
         if used_positions:
             used = torch.tensor(sorted(used_positions), device=logits.device) + HEAD_POS_BASE
             logits[used] = float("-inf")
@@ -394,16 +420,24 @@ class VC4KModel(nn.Module):
         )
         if nxt == HEAD_BAR:
             return nxt, [0] * COLUMNS
-        states = state_logits[0, -1]
+        states = state_logits[0, -1].clone()
+        for column in range(COLUMNS):
+            if column in open_holds:
+                states[column, TAP] = float("-inf")
+                states[column, HOLD_HEAD] = float("-inf")
+            else:
+                states[column, HOLD_BODY] = float("-inf")
+                states[column, HOLD_TAIL] = float("-inf")
         if sampling:
             best = [self._sample(states[column], temperature, top_k, generator)
                     for column in range(COLUMNS)]
         else:
             best = [int(v) for v in states.argmax(dim=-1)]
-        # A POS row must carry at least one non-none state (LITERATURE-REVIEW.md 7.3).
+        # A POS row must carry at least one non-none state (LITERATURE-REVIEW.md 7.3). NONE is
+        # masked for every column before the argmax, so the fallback always lands on a legal state.
         if not any(best):
             row = states.clone()
-            row[:, 0] = float("-inf")
+            row[:, NONE] = float("-inf")
             key = int(row.max(dim=-1).values.argmax())
             best[key] = int(row[key].argmax())
         return nxt, best
@@ -471,6 +505,8 @@ class VC4KModel(nn.Module):
         states = [[0] * COLUMNS]
         emitted = 1
         used: set[int] = set()
+        last_pos = -1
+        open_holds: set[int] = set()
         for _ in range(max_steps):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
@@ -480,19 +516,27 @@ class VC4KModel(nn.Module):
             nxt, best = self._pick_next(
                 head_logits, state_logits,
                 self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
+                last_pos=last_pos, open_holds=open_holds,
                 temperature=temperature, top_k=top_k, generator=generator,
             )
             if nxt == HEAD_BAR:
                 emitted += 1
                 used = set()
+                last_pos = -1
                 heads.append(nxt)
                 states.append(best)
                 if emitted > bars:      # the closing BAR: all `bars` content bars are done
                     break
             else:
-                used.add(nxt - HEAD_POS_BASE)
+                last_pos = nxt - HEAD_POS_BASE
+                used.add(last_pos)
                 heads.append(nxt)
                 states.append(best)
+                for column, state in enumerate(best):
+                    if state == HOLD_HEAD:
+                        open_holds.add(column)
+                    elif state == HOLD_TAIL:
+                        open_holds.discard(column)
         return heads, states
 
     @torch.no_grad()
@@ -510,6 +554,8 @@ class VC4KModel(nn.Module):
         states = [[0] * COLUMNS]
         emitted = 1
         used: set[int] = set()
+        last_pos = -1
+        open_holds: set[int] = set()
         for position in range(max_steps):
             previous_head = heads[-1]
             x = self.head_emb(torch.tensor([[previous_head]], device=device))
@@ -524,17 +570,25 @@ class VC4KModel(nn.Module):
             nxt, best = self._pick_next(
                 head_logits, state_logits,
                 self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
+                last_pos=last_pos, open_holds=open_holds,
                 temperature=temperature, top_k=top_k, generator=generator,
             )
             if nxt == HEAD_BAR:
                 emitted += 1
                 used = set()
+                last_pos = -1
                 heads.append(nxt)
                 states.append(best)
                 if emitted > bars:      # the closing BAR: all `bars` content bars are done
                     break
             else:
-                used.add(nxt - HEAD_POS_BASE)
+                last_pos = nxt - HEAD_POS_BASE
+                used.add(last_pos)
                 heads.append(nxt)
                 states.append(best)
+                for column, state in enumerate(best):
+                    if state == HOLD_HEAD:
+                        open_holds.add(column)
+                    elif state == HOLD_TAIL:
+                        open_holds.discard(column)
         return heads, states

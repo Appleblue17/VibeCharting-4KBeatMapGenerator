@@ -3,7 +3,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from vc4k.model import VC4KModel, banded_causal_mask
-from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE
+from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_BODY, HOLD_HEAD, HOLD_TAIL, TAP
 
 
 def tiny_model():
@@ -234,6 +234,30 @@ def test_pick_next_masks_positions_beyond_the_bar_span():
     state = torch.zeros(1, 1, 4, 5)
     assert model._pick_next(head, state, max_pos=192)[0] == HEAD_BAR   # masked -> falls to BAR
     assert model._pick_next(head, state, max_pos=240)[0] == HEAD_POS_BASE + 200
+
+
+def test_pick_next_forbids_positions_at_or_before_the_last_row():
+    model = tiny_model()
+    head = torch.full((1, 1, model.head_vocab), -10.0)
+    head[0, -1, HEAD_BAR] = -5.0                      # BAR stays the best legal token
+    head[0, -1, HEAD_POS_BASE + 4] = 100.0            # but this slot was already written
+    state = torch.zeros(1, 1, 4, 5)
+    assert model._pick_next(head, state, max_pos=192, last_pos=4)[0] == HEAD_BAR
+
+
+def test_pick_next_forbids_illegal_key_states():
+    model = tiny_model()
+    head = torch.full((1, 1, model.head_vocab), -10.0)
+    head[0, -1, HEAD_POS_BASE + 4] = 100.0
+    state = torch.full((1, 1, 4, 5), -10.0)
+    state[0, -1, 0, HOLD_HEAD] = 100.0        # column 0 wants to start a hold
+    state[0, -1, 1, TAP] = 100.0              # column 1 wants a tap
+    # Column 0 is already holding: a tap or a second head there would overlap the open hold.
+    _, best = model._pick_next(head, state, max_pos=192, open_holds={0})
+    assert best[0] != TAP and best[0] != HOLD_HEAD
+    # Column 1 is not holding: a body/tail without a head is meaningless.
+    _, best = model._pick_next(head, state, max_pos=192, open_holds={1})
+    assert best[1] != HOLD_BODY and best[1] != HOLD_TAIL
 
 def test_generate_clamps_max_steps_to_the_position_table():
     from vc4k.train import build_model

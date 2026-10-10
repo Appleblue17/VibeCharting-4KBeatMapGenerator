@@ -160,6 +160,34 @@ def test_decode_repairs_head_without_tail():
     assert held.end_beat == 1.0
 
 
+def test_decode_drops_a_tap_inside_an_open_hold():
+    # [head, tap on the same key, tail] is not a legal chart: osu renders it as overlapping
+    # notes that autoplay misses. generate() masks it; decode_notes must never emit it either.
+    tokens = [
+        Token(BAR),
+        Token(POS, pos=0, states=(HOLD_HEAD, NONE, NONE, NONE)),
+        Token(POS, pos=48, states=(TAP, NONE, NONE, NONE)),
+        Token(POS, pos=96, states=(HOLD_TAIL, NONE, NONE, NONE)),
+    ]
+    notes = decode_notes(tokens, schedule_of(OSU_4_4))
+    assert len(notes) == 1
+    assert notes[0].is_hold is True
+    assert notes[0].end_beat == 2.0
+
+
+def test_decode_demotes_a_microscopic_hold_to_a_tap():
+    # 1/48 beat is ~10 ms here, far below osu's practical minimum; rendering it as a hold would
+    # be unplayable and autoplay drops it, so decode_notes demotes it to a tap at the head.
+    tokens = [
+        Token(BAR),
+        Token(POS, pos=0, states=(HOLD_HEAD, NONE, NONE, NONE)),
+        Token(POS, pos=1, states=(HOLD_TAIL, NONE, NONE, NONE)),
+    ]
+    notes = decode_notes(tokens, schedule_of(OSU_4_4))
+    assert len(notes) == 1
+    assert notes[0].is_hold is False
+
+
 def test_to_ids_vocab_and_alignment():
     text = OSU_4_4 + "64,192,0,1,0,0:0:0:0:\n"
     tokens = encode_tokens(parse(text))
