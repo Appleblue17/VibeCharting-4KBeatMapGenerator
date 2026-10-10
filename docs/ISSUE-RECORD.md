@@ -1,0 +1,413 @@
+# Issues & Solutions Record
+
+> This document is a record of the issues encountered during the development of the project and the solutions implemented to address them. It serves as a reference for future development and maintenance of the project.
+
+Written for two audiences: the next developer (so the same bug is not re-found), and report writing (each entry is
+a self-contained problem -> evidence -> cause -> fix paragraph).
+
+## Status legend
+
+| Status | Meaning |
+|---|---|
+| **Fixed** | Root cause removed; a test or measurement pins it. |
+| **Mitigated** | Symptom removed by a guard, root cause still open. |
+| **Open** | Diagnosed with evidence; fix designed but not landed. |
+| **Retracted** | An earlier conclusion was wrong; record what actually happened. |
+
+## Index
+
+| ID | Area | One-line | Status |
+|---|---|---|---|
+| [ISS-01](#iss-01) | Schema | EOS made chart length a generated token; it failed, so length is now external | Fixed |
+| [ISS-02](#iss-02) | Decoding | Greedy collapses to a coarse-grid metronome | Open |
+| [ISS-03](#iss-03) | Encoder | Encoder silently dropped every per-bar summary for ~8% of charts | Fixed |
+| [ISS-04](#iss-04) | Decoding | POS mask used one meter for the whole song | Fixed |
+| [ISS-05](#iss-05) | Decoding | `generate(max_steps=...)` could index past `dec_pos` | Fixed |
+| [ISS-06](#iss-06) | Training | `compute_class_weights` pinned the wrong index after EOS removal | Fixed |
+| [ISS-07](#iss-07) | Schema | Naive EOS removal left the last bar unterminated | Fixed |
+| [ISS-08](#iss-08) | Training | Unweighted CE collapses both heads to the majority class | Open |
+| [ISS-09](#iss-09) | Decoding | Decoder could emit illegal keys / non-monotonic rows | Fixed |
+| [ISS-10](#iss-10) | Data | Training and inference spanned different audio (trailing silence) | Fixed |
+| [ISS-11](#iss-11) | Training | Weighted-CE ablation was confounded by the EOS contract | Retracted |
+| [ISS-12](#iss-12) | Evaluation | Eval visited examples in sorted order (2-song "0.4490") | Fixed |
+| [ISS-13](#iss-13) | Analysis | "One-step, not the decode" was only half right | Retracted |
+| [ISS-14](#iss-14) | Rendering | Legality mask surfaced microscopic holds | Mitigated |
+| [ISS-15](#iss-15) | Conditioning | Model under-uses audio and over-uses the difficulty scalar | Open |
+| [ISS-16](#iss-16) | Model | Shared state embedding hid per-column identity | Fixed |
+| [ISS-17](#iss-17) | Config | `stem_strides` silently overrides `conv_stride` | Documented |
+| [ISS-18](#iss-18) | Ops | Shell `while read` over a file corrupted sample folder names | Fixed |
+| [ISS-19](#iss-19) | Ops | Shared disk 95% full -> `--cached-only` | Worked around |
+| [ISS-20](#iss-20) | Ops | `rsync.sh` needs an explicit remote spec; venv path | Fixed |
+
+---
+
+<a id="iss-01"></a>
+## ISS-01 - EOS made chart length a generated token, and it failed
+
+**Symptom.** With an `{BAR, POS_p, EOS}` head, models trained with class weighting emitted EOS after 3-35% of the
+bars (premature stop); the unweighted baseline never emitted EOS at all and simply ran to the bar cap.
+
+**Evidence.** Loss-weighting round 2 (jobs 12957062/3/4): baseline EOS-per-song 0/6; state-weighted 4/6; both-weighted
+6/6, with generated bars 62% / 6% / 3% of reference. The follow-up "fixed-length decode test" (job 12957692) masked
+EOS until `n_bars` and recovered the weighted arms 20-180x, confirming EOS was the blocker, not the weighting.
+
+**Root cause.** Chart length is *given*: the audio length and the timing schedule determine it. Modelling it as a
+1-token-per-song stop event makes it the rarest class in the corpus, so (a) any class weighting up-weights it massively
+and the model learns to stop immediately, and (b) unweighted CE never learns to emit it at all. Both failure modes are
+artifacts of putting length into the token stream.
+
+**Resolution.** Remove EOS. The head is `{BAR, POS_p}` only (`HEAD_BAR = 0`, `HEAD_POS_BASE = 1`, vocab 769).
+Training targets append a **closing BAR** (see ISS-07); `generate(bars=N)` emits N content bars and then the closing
+BAR, and stops. Length is supplied externally at inference. Commit `e1da60b`.
+
+**Files.** `src/vc4k/tokenizer.py`, `src/vc4k/dataset.py`, `src/vc4k/model.py`.
+
+---
+
+<a id="iss-02"></a>
+## ISS-02 - Greedy decoding collapses to a coarse-grid metronome
+
+**Symptom.** Greedy output repeats one simple pattern, sometimes for a whole song, and barely tracks the audio.
+
+**Evidence.** Direct per-song measurement of `formal.pt` greedy (deterministic, reproduces the server exactly):
+100% of notes land on the 16th grid, and per song only `pos=0` (1005234: 428 notes, IOI 556 ms; 1026168: 500 notes,
+IOI 333 ms), `{0,24}` (1062298) or mostly `{0,24,36}` (1178017). Fine (16th+) share 0 / 0 / 19 / 0% -> mean
+**6.1% vs 19.6% human**; greedy also under-generates badly (428 / 500 / 890 vs 3703 / 1759 / 2356 notes).
+
+**Root cause.** The chart target is multimodal, so per-step argmax under unweighted CE follows the marginal mode. The
+position mix is quarter 52% / 8th 28% / 16th 15% / rest ~5%, and the formal run passed **no** `--head-weighting` /
+`--state-weighting` (ISS-08).
+
+**Resolution.** Partially mitigated: evaluation and generation sample by default (`--eval-temperature`,
+`--temperature`), because an F1 measured on the template is meaningless. The root cause is open and is the subject of
+ISS-08.
+
+**Correction to an earlier claim (worth keeping).** A clean 6-song re-eval once reported greedy fine 20.3% and
+concluded "greedy is no longer a template, so sampling was never required". The direct per-song numbers above show that
+was a song-set average: the collapse is still present on most songs (0% fine on three of four). Treat per-song
+distributions, not just corpus means.
+
+---
+
+<a id="iss-03"></a>
+## ISS-03 - Encoder silently dropped every per-bar summary for ~8% of charts
+
+**Symptom.** For ~8% of charts the decoder received no BAR summary tokens at all, losing its only long-range anchor.
+
+**Root cause.** The guard `sum(bar counts) <= frames` failed for charts containing a **truncated bar**. The crop
+length is `round(end * R) - round(start * R)`, while bar spans were taken as the nominal `R * meter`; the tokenizer
+convention "every uninherited timing point starts a bar" makes mid-bar points truncate a bar below its nominal meter, so
+the two totals disagreed and the guard dropped *everything*.
+
+**Resolution.** `bar_slot_spans(schedule, first_bar, last_bar)` returns each bar's **real** rounded span (same
+boundaries as `crop_mel`, so the spans tile the crop exactly), and `encode()` clips the tail to the frames that exist
+instead of bailing out. Commits `12c9d0f`, `d078e0c`.
+
+**Files.** `src/vc4k/dataset.py`, `src/vc4k/model.py`.
+
+---
+
+<a id="iss-04"></a>
+## ISS-04 - POS mask used one meter for the whole song
+
+**Symptom.** On a meter change or a truncated bar, a decoded POS row could point past the bar's real end and decode
+into the next bar.
+
+**Root cause.** The mask defaulted to `R * meter_of_bar(first)` for every bar.
+
+**Resolution.** Mask by the current bar's real slot span from `bar_slots` (`_max_pos_for_bar`), clamping past the last
+known bar. Commit `12c9d0f`.
+
+---
+
+<a id="iss-05"></a>
+## ISS-05 - `generate(max_steps=...)` could index past `dec_pos`
+
+**Symptom.** A long song's slot count can exceed the decoder position table size (`max_tokens`), so `dec_pos` would
+be indexed out of range.
+
+**Resolution.** Clamp `max_steps` to `self.dec_pos.num_embeddings` inside `generate()`.
+
+---
+
+<a id="iss-06"></a>
+## ISS-06 - `compute_class_weights` pinned the wrong index after EOS removal
+
+**Symptom.** Would have pinned index 1 to weight 1 and left BAR (index 0) inverse-frequency weighted.
+
+**Root cause.** The old code pinned index 1 because index 0 was EOS. After the schema change index 0 became BAR and
+index 1 became POS0, so the pin was on the wrong token.
+
+**Resolution.** Pin `head_weight[0] = 1.0` (BAR) and weight only the POS values, with the comment updated. Caught by
+review before the formal run; test `tests/test_train.py`.
+
+---
+
+<a id="iss-07"></a>
+## ISS-07 - Naive EOS removal left the last bar unterminated
+
+**Symptom.** After removing EOS, an overfit model appended notes into the final bar: target `[BAR,POS0,POS24,BAR,POS0]`
+decoded as `[...,POS0,POS24]` - the closing row was never emitted, so the last row of the last bar was lost.
+
+**Root cause.** The decoder had no explicit signal that a bar (in particular the final one) was finished once EOS was
+gone.
+
+**Resolution.** `crop_tokens` appends a **closing BAR** to every training target, and `generate()` appends one after
+the N content bars; the closing BAR is what stops the fixed-length decode. Commits `e1da60b`, `26ae935`.
+
+---
+
+<a id="iss-08"></a>
+## ISS-08 - Unweighted cross-entropy collapses both heads to the majority class
+
+**Symptom.** The state head misses most notes and the position head never emits a 16th greedily - the same shape as the
+ISS-02 template, now measured directly.
+
+**Evidence.**
+- Key state "none" is ~62% of the entries on POS rows; state recall was 0.18-0.22 on the early runs (0.55-0.68 later).
+- Coarse positions (<= 8th) are 85-94% of head targets; greedy emitted no 16th+ at all on the under-trained model.
+- The information *is* present one-step: teacher-forced position top-5 fine is 0.97-0.99 and mean P(true fine pos)
+  0.41-0.78. Only the argmax never leaves the majority.
+
+**Root cause.** Per-token cross-entropy under severe class imbalance, with no class weighting: the formal run passed
+no `--head-weighting` / `--state-weighting` (`scripts/hpc/formal.sbatch:18-23`) so both defaults (`none`) applied.
+
+**Resolution. Open.** Design (see the appendix for the derivation): train with `sqrt` inverse-frequency weights
+(`w_y = (pi_max / pi_y)^0.5`, clipped, BAR pinned to 1), then correct at inference with logit adjustment; optionally
+factorise the position head as `P(offset in beat) * P(beat | offset)` so the rare subdivisions are not diluted across
+769 classes. The earlier ablation that seemed to rule this out was confounded - see ISS-11.
+
+---
+
+<a id="iss-09"></a>
+## ISS-09 - Decoder could emit illegal keys and non-monotonic rows
+
+**Symptom.** Played charts contained overlapping objects: a tap strictly inside an open hold on the same column, which
+osu autoplay misses.
+
+**Evidence.** `1211012_2573485_T1.0` had **37** overlaps and `1089835_2278485_T1.0` had **4**; every one was a tap
+inside an open hold.
+
+**Root cause.** Two independent holes:
+1. `_pick_next` sampled the four per-key states **independently**, with no state-transition mask, so a key that was
+   already holding could still be given a TAP (or a second HOLD_HEAD).
+2. POS rows were free to run **backwards** inside a bar (only duplicates were masked), so a hold head could be followed
+   by an *earlier* tail; `decode_notes` then closed it into the past and the resulting objects overlapped.
+
+**Resolution.** `_pick_next` now takes `last_pos` and `open_holds` and masks: positions at or before the last row of
+the bar; TAP/HOLD_HEAD on a key that is holding; HOLD_BODY/HOLD_TAIL on a key that is not. `decode_notes` also drops a
+tap inside an open hold defensively, so no token stream can render an illegal chart. Commit `dd8b534`.
+
+**Verification.** Overlaps 37 -> 0 and 4 -> 0. Critically, **greedy output is byte-identical before and after** the
+masks (1219 / 1324 / 901 notes, 0 LN): the masks only remove what the model should never have emitted, and they change
+sampled output only because the model's sampled distribution is chaotic - a single masked step cascades.
+
+---
+
+<a id="iss-10"></a>
+## ISS-10 - Training and inference spanned different audio
+
+**Symptom.** Generated charts keep full density through the outro, including digital silence, all the way to the end of
+the audio file.
+
+**Evidence.** `1211012_2573485_T0` is a flat 4.8 notes/s for 250 s, including 14 s at -99 dB (true digital silence).
+Generated charts place 13-120 notes inside digitally-silent seconds; human charts place **0**. Note count tracks audio
+energy at r = 0.71 / 0.58 / 0.68 for humans but 0.01 / -0.14 / 0.47 for the model.
+
+**Root cause.** `whole_song_example` ran from `first_bar_of` to `max(by_bar)`, i.e. the last bar **holding a note**,
+while `generate.py` runs to the last bar of the **audio**. Trailing bars - usually silence after the chart ends - were
+outside the training distribution, and there is no length or rest head.
+
+**Resolution.** `whole_song_example` now extends to the audio end (`schedule.bar_and_beat((len(mel) - 1) / R)`, with
+an optional `last_bar` override), so empty bars and the closing BAR are trained. Commit `dd8b534`. Takes effect on
+the next training run; the inference side already used the audio span, so no code change was needed there.
+
+**Files.** `src/vc4k/dataset.py`, `tests/test_dataset.py`.
+
+---
+
+<a id="iss-11"></a>
+## ISS-11 - Weighted-CE ablation was confounded by the EOS contract (retracted conclusion)
+
+**Symptom.** Round-2 weighting looked catastrophic: micro-F1 0.0044 (state sqrt) and 0.0106 (both sqrt) vs 0.1478
+baseline.
+
+**What actually happened.** Weighting *did* fix the one-step collapse (state recall 0.18 -> 0.50, oracle F1 0.15 ->
+0.24, fine subdivisions reappeared) but destroyed free-running generation because the weighted models emitted EOS after
+3-35% of bars. The decode then trusted EOS for length. The `inv` arm additionally hit a code bug: EOS was not pinned
+to weight 1 yet, so inverse-frequency weighting gave the rarest token the maximum weight and the model learned to stop
+immediately.
+
+**Resolution.** The EOS/decode contract that produced the failure no longer exists (ISS-01), so the conclusion
+"weighting destroys decode" is **retracted**. The original note in the development log said "loss weighting parked";
+the honest statement is "parked behind the decode contract". Re-run the weighting ablation on the fixed-length schema.
+
+---
+
+<a id="iss-12"></a>
+## ISS-12 - Evaluation visited examples in sorted order
+
+**Symptom.** The formal run's trainer reported micro-F1 **0.4490**, far above every earlier measurement.
+
+**Root cause.** The run passed no `--limit`, so validation examples were visited in **sorted** order. The first 12 val
+charts were only **2 songs** (`1002446` x5, `1005234` x7), not 12 diverse charts. The pilot shuffled
+(`--limit 5000 --seed 0`), so 0.1087 vs 0.4490 was never apples-to-apples.
+
+**Resolution.** Always pass `--limit 16400 --seed 0` for evaluation and training: it shuffles while keeping every
+chart. Clean re-eval on 6 diverse val songs (61-159 bars): optimistic micro-F1 **0.2878** greedy / **0.2291** sampled.
+
+---
+
+<a id="iss-13"></a>
+## ISS-13 - "One-step, not the decode" was only half right
+
+**Original claim.** Oracle-argmax F1 0.3125 vs free-running greedy 0.2878 (~8% relative), so the decode loop is not the
+bottleneck and per-step accuracy is.
+
+**Correction.** That is true for the aggregate event F1, but **not** for the finest subdivisions: 24th / 32nd / triplet
+are present one-step (F1 0.114 / 0.101 / 0.081) and decode to ~0. So the loop *does* destroy the tail of the rhythmic
+distribution. The useful reframing: the aggregate is limited by per-step accuracy (target the conditional, ISS-08), and
+the tail additionally needs the decode to be constrained rather than free.
+
+---
+
+<a id="iss-14"></a>
+## ISS-14 - Legality mask surfaced microscopic holds
+
+**Symptom.** After ISS-09 masked illegal taps inside holds, 62% of `1062298_T1`'s holds were **44 ms** (one grid slot
+at that tempo).
+
+**Root cause.** The model wanted to tap inside a hold; with the tap masked it took the next-best state, HOLD_TAIL, on
+the very next row, producing a legal but unplayable micro-LN. The model's hold duration is the real problem; the mask
+merely converted one illegal object into another.
+
+**Resolution (mitigation).** `decode_notes` demotes a hold shorter than `MIN_HOLD_MS = 50` to a tap at its head
+(commit `dd8b534`). That removed the 44 ms cluster: short holds 1574 -> 433, which is in line with the human rate of
+holds under 100 ms. The model-side fix (hold-duration supervision / a minimum-length constraint in the state mask) is
+open.
+
+---
+
+<a id="iss-15"></a>
+## ISS-15 - The model under-uses audio and over-uses the difficulty scalar
+
+**Symptom.** Charts do not follow the music; they read as a difficulty-appropriate pattern that is only loosely
+related to the audio.
+
+**Evidence.**
+- Per-second note count vs audio-RMS correlation: human **0.71 / 0.58 / 0.68**, model **0.01 / -0.14 / 0.47**
+  (sampled), 0.16 / -0.27 / 0.17 (greedy).
+- Difficulty 1 -> 8 moves output from **405 -> 3895 notes** on identical audio.
+- Replacing the audio with pure digital silence changes 65-80% of notes (real-vs-silence F1 0.35 sampled, 0.22
+  greedy), and can drop a chart to 87 notes - so audio *is* used, it is just a weak modifier.
+
+**Root cause (not an implementation bug).** Difficulty is not concatenated with the audio; it is a constant additive
+bias added to every audio token and every decoder row (`x = ... + Linear(1 -> d)(difficulty)`). A 1-D scalar that
+essentially *is* notes-per-second explains most of the variance in density, while the audio's contribution to the
+conditional is high-dimensional, many-to-one across mappers, and therefore low-signal relative to the entropy floor.
+Per-token CE is minimised by the difficulty-conditional marginal, which is largely audio-independent. So "ignoring the
+audio" is the CE-optimal thing to do here - the objective does not reward onset alignment.
+
+**Resolution. Open.** Plan: an auxiliary per-bar activity/density loss (predict `log1p(notes in bar)` from the
+existing bar summary); difficulty dropout so audio must carry the signal; add the difficulty bias to the encoder only;
+and reweight the head (ISS-08).
+
+---
+
+<a id="iss-16"></a>
+## ISS-16 - Shared state embedding hid per-column identity
+
+**Symptom.** The decoder could not distinguish `[tap,none,none,none]` from `[none,none,none,tap]`: summing one shared
+per-state embedding over the columns made the two rows identical, hiding exactly the column / jack / stream structure
+the model needs.
+
+**Resolution.** `state_proj` concatenates the four per-column embeddings and projects back to `d_model`. State
+recall rose sharply (0.215 -> 0.489 -> 0.55 on comparable runs). `tests/test_train.py::test_state_input_preserves_column_identity`.
+
+---
+
+<a id="iss-17"></a>
+## ISS-17 - `stem_strides` silently overrides `conv_stride`
+
+**Detail.** In `ConvStem`, when `strides` is set the total stride is their product and the `conv_stride` argument is
+ignored. This is intentional (ConvNeXt-style stem) but easy to trip over: `--conv-stride 8 --stem-strides 1,2,2,2`
+happens to agree (8), while `--conv-stride 8 --stem-strides 4,2,2` would give 16. `train_stage1.py` recomputes
+`args.conv_stride` as the product, so the `max_enc_tokens` guard stays correct. Kept as documentation rather than
+removed, to avoid changing checkpoint compatibility.
+
+---
+
+<a id="iss-18"></a>
+## ISS-18 - Shell `while read` over a file corrupted sample folder names
+
+**Symptom.** A generation job read the second showcase folder as `8_2224393` and passed an empty `--osu`, failing with
+`IsADirectoryError: [Errno 21] Is a directory: '.'`.
+
+**Root cause.** The list was piped through `while read -r F ... done < file` with unquoted expansion; the loop split
+fields and mangled names.
+
+**Resolution.** Copy the explicit `for F in name1 name2; do ...` list into the sbatch (job 12964447) and quote every
+path. A recurrent source of "the tool is broken" reports that turn out to be the shell.
+
+---
+
+<a id="iss-19"></a>
+## ISS-19 - Shared disk 95% full
+
+**Symptom.** Generating log-Mel for all 16,400 charts would not fit on the shared filesystem.
+
+**Resolution.** `--cached-only` (train / evaluate only charts whose mel is already in the cache, writing no new mel)
+added to `train_stage1.py` and `diagnose_stage1.py`. The formal run then used 9,608 examples (7,702 train / 1,906
+val) from 9,619 cached charts with 6,781 uncached skipped. Commit `3d8979e`. If the corpus is ever expanded, regenerate
+the cache deliberately rather than dropping `--cached-only`.
+
+---
+
+<a id="iss-20"></a>
+## ISS-20 - `rsync.sh` needs an explicit remote spec
+
+**Detail.** `scripts/hpc/rsync.sh` requires a full `user@host:path` because the target lives in the git-ignored
+`.secret` and the wrapper only supplies the ssh key. The repo's venv is `~/vc4k/.venv`, **not**
+`~/vc4k/repo/.venv` - sbatch files must `source "$HOME/vc4k/.venv/bin/activate"`.
+
+---
+
+## Appendix - Class weighting and logit adjustment
+
+Notation: `P(y|x)` is the true conditional, `p_theta(y|x)` the model, `w_y > 0` per-class weights, `pi_y` the class
+marginal.
+
+**Unweighted CE** minimises `R = E_x[-sum_y P(y|x) log p_theta(y|x)]`, whose unique minimiser is `p_theta = P`.
+
+**Weighted CE** minimises `R_w = E_x[-sum_y P(y|x) w_y log p_theta(y|x)]`. For fixed `x`, minimising over the simplex
+with a Lagrange multiplier `lambda`:
+
+```
+d/dp_y [ -sum P(y|x) w_y log p_y + lambda( sum p_y - 1 ) ] = 0
+  =>  p_y  proportional to  P(y|x) w_y
+  =>  p_theta*(y|x) = P(y|x) w_y / Z(x),     Z(x) = sum_y P(y|x) w_y
+```
+
+Consequences:
+
+1. **Weighting reweights the target; it adds no information.** The argmax under weighted CE is `argmax_y P(y|x) w_y`
+   -- a prior-shifted decision rule. With inverse-frequency weights `w_y proportional to 1 / pi_y` it becomes the
+   "balanced" posterior `proportional to P(y|x) / pi_y`, i.e. the Bayes rule for a uniform class prior.
+2. **It encodes a different cost.** Unweighted CE's argmax minimises expected 0-1 loss under the data prior; weighted
+   CE's argmax minimises 0-1 loss where a miss on class `y` costs `proportional to 1 / w_y`. Since a chart is judged
+   on playability, per-token 0-1 under the data prior is the wrong cost.
+3. **Inference-time correction (logit adjustment).** Since `log p_theta = log P + log w_y - log Z(x)`,
+   ```
+   P(y|x) = softmax( z_y - log w_y )          z = network logits
+          = ( p_theta(y|x) / w_y ) / sum_y ( p_theta(y|x) / w_y )
+   ```
+   so dividing the probability by `w_y` and renormalising (equivalently, subtracting `log w` before the softmax)
+   recovers the data distribution exactly; `Z(x)` cancels. This is why a weighted-trained model does **not** have to
+   over-generate rare classes at sampling time.
+   Caveat: the *restored* argmax is `argmax P` (the ordinary mode), while the *balanced* argmax is `argmax P w`. Use
+   raw logits for low-temperature/argmax output and `softmax(z - log w)` for unbiased sampling.
+4. **Variance.** The gradient is `-w_y grad log p_theta(y|x)`, so rare classes take larger steps. `sqrt` weighting
+   plus a clip (`--max-weight`) is the variance-reduced compromise; `inv` weighting is the most aggressive and is
+   what collapsed earlier (see ISS-11).
+5. **Relation to focal loss.** Focal `(1-p)^gamma` focuses on *hard* examples; class weighting focuses on *rare*
+   classes. They address different halves of the imbalance and can be combined.
