@@ -51,11 +51,12 @@ def test_decoder_banded_matches_dense_with_bar_union():
 
     with torch.no_grad():
         model.attention = "banded"
-        head_b, state_b = model(mel, head, state, difficulty, band=1, enc_band=3, meter=4)
+        struct_b, pos_b, state_b = model(mel, head, state, difficulty, band=1, enc_band=3, meter=4)
         model.attention = "dense"
-        head_d, state_d = model(mel, head, state, difficulty, band=1, enc_band=3, meter=4)
+        struct_d, pos_d, state_d = model(mel, head, state, difficulty, band=1, enc_band=3, meter=4)
 
-    assert torch.allclose(head_b, head_d, atol=1e-5), (head_b - head_d).abs().max()
+    assert torch.allclose(struct_b, struct_d, atol=1e-5), (struct_b - struct_d).abs().max()
+    assert torch.allclose(pos_b, pos_d, atol=1e-5), (pos_b - pos_d).abs().max()
     assert torch.allclose(state_b, state_d, atol=1e-5), (state_b - state_d).abs().max()
 
 
@@ -66,8 +67,8 @@ def test_banded_forward_backward_is_finite():
     head, state = sample_batch()
     difficulty = torch.zeros(1, 1)
 
-    head_logits, state_logits = model(mel, head, state, difficulty, band=2, enc_band=3, meter=4)
-    (head_logits.sum() + state_logits.sum()).backward()
+    struct_logits, pos_logits, state_logits = model(mel, head, state, difficulty, band=2, enc_band=3, meter=4)
+    (struct_logits.sum() + pos_logits.sum() + state_logits.sum()).backward()
 
     for name, parameter in model.named_parameters():
         if name.startswith("bar_count_out"):

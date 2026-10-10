@@ -233,7 +233,12 @@ class VC4KModel(nn.Module):
         self.dec = DecoderStack(
             [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout) for _ in range(dec_layers)]
         )
-        self.head_out = nn.Linear(d_model, head_vocab)
+        # Factored output head. A single 769-way softmax lets the class-weighted position
+        # objective drown the one BAR class (ISSUE-RECORD ISS-08), so the structural decision and
+        # the position decision are separate: struct_out is a 2-way BAR-vs-POS head (left
+        # unweighted) and pos_out is the position distribution used only on POS rows.
+        self.struct_out = nn.Linear(d_model, 2)
+        self.pos_out = nn.Linear(d_model, max_pos)
         self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
         # Auxiliary head: predict log1p(notes in bar) from the bar summary (before bar_pos is
         # added, so it cannot read the bar index instead of the audio). This forces the encoder
@@ -354,9 +359,29 @@ class VC4KModel(nn.Module):
         else:
             causal = banded_causal_mask(head_in, band)
         x = self.dec(x, memory, tgt_mask=causal)
-        head_logits = self.head_out(x)
+        struct_logits = self.struct_out(x)
+        pos_logits = self.pos_out(x)
         state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
-        return head_logits, state_logits
+        return struct_logits, pos_logits, state_logits
+
+    @staticmethod
+    def head_log_probs(struct_logits, pos_logits, struct_log=None, pos_log=None):
+        """Joint log p over [BAR, POS_0, ..., POS_{max_pos-1}] from the factored head.
+
+        log p(BAR)   = log softmax(struct)[0]
+        log p(POS_p) = log softmax(struct)[1] + log softmax(pos)[p]
+
+        struct_log / pos_log apply inference-time logit adjustment (subtract log w) to each factor
+        separately. That separation is the point: the position weights never touch the structural
+        decision, so a balanced position objective cannot make the model under-advance (ISS-08).
+        """
+        if struct_log is not None:
+            struct_logits = struct_logits - struct_log
+        if pos_log is not None:
+            pos_logits = pos_logits - pos_log
+        struct = F.log_softmax(struct_logits, dim=-1)
+        pos = F.log_softmax(pos_logits, dim=-1)
+        return torch.cat([struct[..., 0:1], struct[..., 1:2] + pos], dim=-1)
 
     @staticmethod
     def _sample(logits: torch.Tensor, temperature: float, top_k: int, generator) -> int:
@@ -481,7 +506,8 @@ class VC4KModel(nn.Module):
         top_k: int = 0,
         seed: int | None = None,
         use_cache: bool = True,
-        head_weight=None,
+        struct_weight=None,
+        pos_weight=None,
         state_weight=None,
         logit_adjust: bool = False,
     ):
@@ -511,23 +537,25 @@ class VC4KModel(nn.Module):
         if temperature and temperature > 0:
             generator = torch.Generator(device=mel.device)
             generator.manual_seed(0 if seed is None else int(seed))
-        head_log = state_log = None
+        struct_log = pos_log = state_log = None
         if logit_adjust:
-            if head_weight is not None:
-                head_log = torch.log(head_weight.clamp_min(1e-8))
+            if struct_weight is not None:
+                struct_log = torch.log(struct_weight.clamp_min(1e-8))
+            if pos_weight is not None:
+                pos_log = torch.log(pos_weight.clamp_min(1e-8))
             if state_weight is not None:
                 state_log = torch.log(state_weight.clamp_min(1e-8))
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, bars=bars, max_steps=max_steps, meter=meter, band=band,
             enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
-            generator=generator, head_log=head_log, state_log=state_log,
+            generator=generator, struct_log=struct_log, pos_log=pos_log, state_log=state_log,
         )
 
     @torch.no_grad()
     def _generate_uncached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
-        temperature=0.0, top_k=0, generator=None, head_log=None, state_log=None,
+        temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
     ):
         self.eval()
         device = mel.device
@@ -542,15 +570,18 @@ class VC4KModel(nn.Module):
         for _ in range(max_steps):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
-            head_logits, state_logits = self.forward(
+            struct_logits, pos_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band
+            )
+            head_logits = self.head_log_probs(
+                struct_logits, pos_logits, struct_log=struct_log, pos_log=pos_log
             )
             nxt, best = self._pick_next(
                 head_logits, state_logits,
                 self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
                 last_pos=last_pos, open_holds=open_holds,
                 temperature=temperature, top_k=top_k, generator=generator,
-                head_log=head_log, state_log=state_log,
+                state_log=state_log,
             )
             if nxt == HEAD_BAR:
                 emitted += 1
@@ -575,7 +606,7 @@ class VC4KModel(nn.Module):
     @torch.no_grad()
     def _generate_cached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
-        temperature=0.0, top_k=0, generator=None, head_log=None, state_log=None,
+        temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
     ):
         self.eval()
         device = mel.device
@@ -598,14 +629,16 @@ class VC4KModel(nn.Module):
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)
-            head_logits = self.head_out(x)
+            head_logits = self.head_log_probs(
+                self.struct_out(x), self.pos_out(x), struct_log=struct_log, pos_log=pos_log
+            )
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
             nxt, best = self._pick_next(
                 head_logits, state_logits,
                 self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
                 last_pos=last_pos, open_holds=open_holds,
                 temperature=temperature, top_k=top_k, generator=generator,
-                head_log=head_log, state_log=state_log,
+                state_log=state_log,
             )
             if nxt == HEAD_BAR:
                 emitted += 1

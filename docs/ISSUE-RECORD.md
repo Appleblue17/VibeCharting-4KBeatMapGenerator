@@ -198,9 +198,65 @@ causes, both structural rather than mathematical:
    48th / 64th / 96th / 128th rows (165 / 168 / 55 / 40 predicted) against a reference of **0** for each, while
    under-producing quarter (1165 vs 2770) and 16th (267 vs 1440).
 
-**Next.** Keep the weighting but (a) weight BAR consistently with POS instead of pinning it to 1, and (b) factor
-the position head into `subdivision/offset x beat` so the balanced objective applies to the rhythmic vocabulary
-rather than to 769 mostly-empty classes. Re-run the same debug config for an apples-to-apples comparison.
+**Second attempt: the factored head (implemented).** The pin was *not* the cause - removing it is a no-op,
+because BAR is the most frequent head token, so `class_weights` already gives it weight 1.000 (measured on 205
+charts / 236,365 head tokens: BAR 26,851 = 11.4%, natural sqrt weight 1.000; POS0 24,542 -> 1.046). The real
+asymmetry is one BAR class at weight ~1 against 769 POS classes each up-weighted.
+
+The head is now factored:
+
+- `struct_out`: a 2-way BAR-vs-POS head, **deliberately unweighted** (weighting a structural decision is not a
+  class-imbalance problem).
+- `pos_out`: the position distribution, used only on POS rows, weighted at the **subdivision** level - every
+  position with the same position-within-beat shares one weight (`compute_class_weights`), so the balanced
+  objective applies to quarter/8th/16th/24th/32nd/triplet instead of 769 mostly-empty raw positions.
+- `VC4KModel.head_log_probs(struct_logits, pos_logits)` recombines them into the joint
+  `log p(BAR) = log softmax(struct)[0]`, `log p(POS_p) = log softmax(struct)[1] + log softmax(pos)[p]`, and
+  applies inference-time logit adjustment **per factor**. Generation and every diagnose metric keep their
+  previous meaning.
+- Checkpoints now carry `pos_weight` (768) and `state_weight`; `struct_weight` is None by design.
+
+Smoke test: `structural split: BAR 546 POS 5407`; `pos weights by subdivision: 16th=1.502 24th=10.000
+32nd=1.746 48th=10.000 8th=1.069 quarter=1.000 triplet-8th=3.123`. 136 tests pass. Debug job 12966486 runs the
+same configs/debug.toml (steps 900, d160/L3) for an apples-to-apples comparison against job 12966289.
+
+### Second debug result (job 12966486) - structural regression mostly recovered, decode still broken
+
+| metric (teacher-forced, 3 charts, 900 steps) | baseline (unweighted, single head) | test #1 (single head, per-position w) | test #2 (factored, subdivision w) |
+|---|---|---|---|
+| BAR accuracy | 0.852 | 0.693 | **0.814** |
+| failed to advance (BAR target -> POS) | 13.6% | 31.0% | **18.0%** |
+| POS accuracy | 0.752 | 0.736 | 0.731 |
+| state recall | 0.544 | 0.575 | **0.597** |
+| fine (16th+) top-1 position | 0.606 | 0.666 | 0.602 |
+| oracle-argmax F1 | 0.2576 | 0.2439 | 0.2553 |
+| generated head tokens / reference | - | 52% | **39%** |
+| rows/bar (reference 12.59) | 8.39 | - | **4.36** |
+| fixed-length greedy F1 | 0.4218 | 0.0761 | 0.0712 |
+| sampled micro-F1 | 0.2142 | 0.0333 | (same order) |
+
+**What improved.** The unweighted structural head removed most of the BAR damage: accuracy 0.693 -> 0.814 and
+failed-to-advance 31% -> 18%, with one-step overall back at baseline (oracle 0.2553 vs 0.2576) and the best state
+recall of the three (0.597). The subdivision weighting also stopped the exotic scatter: predicted 48th / 96th /
+128th fell from 165 / 55 / 40 to 6 / 33 / 4.
+
+**What did not.** Free-running generation is still far below the baseline: rows/bar 4.36 vs reference 12.59
+(baseline 8.39), generated head tokens 39% of reference, greedy F1 0.0712 vs 0.4218. Predicted subdivisions still
+skew the wrong way in the wrong places (64th 261 vs ref 3, 32nd 147 vs 332, 24th 57 vs 223, while 16th is 2 vs
+1440 and quarter 522 vs 2770).
+
+**Diagnosis of the remaining decode failure (new).** Decoding the BAR-vs-POS role from the **joint** argmax compares
+`P(BAR)` against `max_p P(POS_p)`. Because the position factor is spread over 768 classes, whenever the position head
+is uncertain - which is exactly what happens once the decoder is fed its own output - `max_p P(POS_p)` shrinks and
+BAR wins the joint, so the decoder advances early and under-generates. Teacher-forced, the same model looks fine
+(18% failed-to-advance); that gap is the exposure bias. The factorisation is only half-exploited at decode: the role
+decision should use the **structural marginal** `P(POS) = sum_p P(POS_p)`, i.e. compare `log softmax(struct)[0]`
+against `log softmax(struct)[1] + logsumexp(pos over the legal positions)`, and only then sample a position.
+
+**Confound to clear.** Test #2 differs from the baseline in five ways at once (weighting, aux loss, difficulty
+dropout, encoder-only difficulty, audio-span window), so the 0.42 -> 0.07 decode collapse cannot be attributed to
+the head. An ablation matrix at a fixed scale is required: {no weighting, subdivision weighting} x {aux 0/0.2} x
+{difficulty dropout 0/0.3}, all on the factored head, plus the structural-marginal decode above.
 
 ---
 

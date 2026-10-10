@@ -86,11 +86,15 @@ def main() -> int:
     model.load_state_dict(state)
     model.to(args.device)
     model.eval()
-    # Class weights live in the checkpoint so --logit-adjust can undo the weighted-CE reweighting.
-    head_weight = checkpoint.get("head_weight")
+    # Class weights live in the checkpoint so --logit-adjust can undo the weighted-CE reweighting
+    # factor by factor (structural / position / key state).
+    struct_weight = checkpoint.get("struct_weight")
+    pos_weight = checkpoint.get("pos_weight")
     state_weight = checkpoint.get("state_weight")
-    if head_weight is not None:
-        head_weight = head_weight.to(args.device)
+    if struct_weight is not None:
+        struct_weight = struct_weight.to(args.device)
+    if pos_weight is not None:
+        pos_weight = pos_weight.to(args.device)
     if state_weight is not None:
         state_weight = state_weight.to(args.device)
     print("loaded", args.ckpt, "({} params, device {})".format(
@@ -137,7 +141,8 @@ def main() -> int:
             temperature=args.temperature,
             top_k=args.top_k,
             seed=args.seed,
-            head_weight=head_weight,
+            struct_weight=struct_weight,
+            pos_weight=pos_weight,
             state_weight=state_weight,
             logit_adjust=args.logit_adjust,
         )

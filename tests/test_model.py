@@ -18,12 +18,13 @@ def test_forward_shapes_and_backward():
     state_in = torch.randint(0, 5, (2, 12, 4))
     difficulty = torch.rand(2, 1)
 
-    head_logits, state_logits = model(mel, head_in, state_in, difficulty)
+    struct_logits, pos_logits, state_logits = model(mel, head_in, state_in, difficulty)
 
-    assert head_logits.shape == (2, 12, model.head_vocab)
+    assert struct_logits.shape == (2, 12, 2)
+    assert pos_logits.shape == (2, 12, model.max_pos)
     assert state_logits.shape == (2, 12, 4, 5)
 
-    (head_logits.sum() + state_logits.sum()).backward()
+    (struct_logits.sum() + pos_logits.sum() + state_logits.sum()).backward()
     assert any(p.grad is not None for p in model.parameters())
 
 
@@ -61,11 +62,12 @@ def test_forward_with_band_and_encoder_band():
     head_in = torch.tensor([[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_POS_BASE + 2, HEAD_BAR, HEAD_POS_BASE + 3]])
     state_in = torch.zeros(1, 5, 4, dtype=torch.long)
 
-    head_logits, state_logits = model(
+    struct_logits, pos_logits, state_logits = model(
         mel, head_in, state_in, torch.zeros(1, 1), band=2, enc_band=2
     )
 
-    assert head_logits.shape == (1, 5, model.head_vocab)
+    assert struct_logits.shape == (1, 5, 2)
+    assert pos_logits.shape == (1, 5, model.max_pos)
     assert state_logits.shape == (1, 5, 4, 5)
 
 
@@ -141,10 +143,11 @@ def test_banded_attention_matches_full_attention_output():
     difficulty = torch.zeros(1, 1)
 
     with torch.no_grad():
-        full, _ = model(mel, head, state, difficulty, band=None, enc_band=None)
-        banded, _ = model(mel, head, state, difficulty, band=1000, enc_band=1000)
+        full_s, full_p, _ = model(mel, head, state, difficulty, band=None, enc_band=None)
+        banded_s, banded_p, _ = model(mel, head, state, difficulty, band=1000, enc_band=1000)
 
-    assert torch.allclose(full, banded, atol=1e-5)
+    assert torch.allclose(full_s, banded_s, atol=1e-5)
+    assert torch.allclose(full_p, banded_p, atol=1e-5)
 
 
 def test_cached_generate_matches_uncached():
@@ -200,10 +203,27 @@ def test_forward_with_encoder_summaries():
     mel = torch.randn(1, 384, 80)
     head_in = torch.tensor([[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_BAR, HEAD_POS_BASE + 2]])
     state_in = torch.zeros(1, 4, 4, dtype=torch.long)
-    head_logits, _ = model(
+    struct_logits, pos_logits, _ = model(
         mel, head_in, state_in, torch.zeros(1, 1), band=8, enc_band=64, meter=4
     )
-    assert head_logits.shape == (1, 4, model.head_vocab)
+    assert struct_logits.shape == (1, 4, 2)
+    assert pos_logits.shape == (1, 4, model.max_pos)
+
+
+def test_head_log_probs_is_a_normalised_joint_distribution():
+    model = tiny_model()
+    struct = torch.zeros(1, 1, 2)
+    struct[0, 0, 1] = 2.0                      # POS favoured structurally
+    pos = torch.full((1, 1, model.max_pos), -10.0)
+    pos[0, 0, 7] = 3.0
+    logp = model.head_log_probs(struct, pos)
+    assert logp.shape == (1, 1, model.head_vocab)
+    assert float(torch.logsumexp(logp, dim=-1)) == pytest.approx(0.0, abs=1e-5)
+    assert int(logp.argmax(-1)) == HEAD_POS_BASE + 7
+    # Logit adjustment is applied per factor: pulling POS down by 50 nats flips the argmax to BAR,
+    # which is what stops a balanced position objective from distorting the structural decision.
+    adjusted = model.head_log_probs(struct, pos, struct_log=torch.tensor([0.0, 50.0]))
+    assert int(adjusted.argmax(-1)) == HEAD_BAR
 
 def test_encode_clips_bar_slots_instead_of_dropping_every_summary():
     # The crop is round(end*R) - round(start*R) frames, which can be one frame short of
@@ -240,9 +260,10 @@ def test_difficulty_in_decoder_flag_controls_the_decoder_bias():
     state = torch.zeros(1, 2, 4, dtype=torch.long)
     # With the flag off, changing the difficulty must not change the decoder's own bias term,
     # i.e. the two forwards differ only through cross-attention to the encoder memory.
-    a, _ = off(mel, head, state, torch.zeros(1, 1))
-    b, _ = off(mel, head, state, torch.full((1, 1), 5.0))
-    assert not torch.allclose(a, b)      # still conditioned through the encoder
+    a_s, a_p, _ = off(mel, head, state, torch.zeros(1, 1))
+    b_s, b_p, _ = off(mel, head, state, torch.full((1, 1), 5.0))
+    # Still conditioned through the encoder even without the decoder-side bias term.
+    assert not torch.allclose(a_s, b_s) or not torch.allclose(a_p, b_p)
     assert off.encode(mel, torch.zeros(1, 1)).shape == off.encode(mel, torch.full((1, 1), 5.0)).shape
 
 

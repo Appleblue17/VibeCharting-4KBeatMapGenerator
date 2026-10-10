@@ -28,7 +28,7 @@ import torch
 from vc4k.audio import log_mel_for_song
 from vc4k.config import apply_config
 from vc4k.dataset import examples_for_chart, whole_song_example
-from vc4k.evaluate import evaluate_tokens, format_report, merge_reports
+from vc4k.evaluate import evaluate_tokens, format_report, merge_reports, subdivision_of
 from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.model import STATE_CLASSES
@@ -48,58 +48,78 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
 
 
 def compute_class_weights(model, examples, args):
-    """Inverse-frequency head/state weights counted on the training examples.
+    """Inverse-frequency weights for the factored position head and the state head.
 
-    Both heads are severely imbalanced: "none" is ~62% of the key-state entries on POS rows and the
-    coarse (<= 8th) positions are ~85-95% of head targets, so unweighted cross-entropy collapses to
-    the majority class (see docs/DEVELOPMENT-LOG.md). Returns (head_weight, state_weight), either of
-    which is None when its --*-weighting is "none".
+    The position head is weighted at the **subdivision** level: every position with the same
+    position-within-beat shares one weight. That rebalances the rhythmic vocabulary -
+    quarter/8th/16th/24th/32nd/triplet - instead of spreading mass over 769 mostly-empty raw
+    positions, which is what produced 48th/64th/128th rows against a reference of 0 (ISSUE-RECORD
+    ISS-08). The structural head is left **unweighted** on purpose: weighting it is exactly what
+    made the single BAR class lose to the up-weighted POS classes.
+
+    Returns (struct_weight, pos_weight, state_weight); each is None when its --*-weighting is
+    "none". struct_weight is always None today and is returned only for a uniform call signature.
     """
     power = {"none": None, "sqrt": 0.5, "inv": 1.0}
     if power[args.head_weighting] is None and power[args.state_weighting] is None:
-        return None, None
-    head_counts = torch.zeros(model.head_vocab)
+        return None, None, None
+    struct_counts = torch.zeros(2)
+    pos_counts = torch.zeros(model.max_pos)
     state_counts = torch.zeros(STATE_CLASSES)
     for example in examples:
         heads = torch.tensor(example.head_ids[1:], dtype=torch.long)
         if heads.numel():
-            head_counts += torch.bincount(heads, minlength=model.head_vocab).float()
+            is_pos = heads >= HEAD_POS_BASE
+            struct_counts[1] += float(is_pos.sum())
+            struct_counts[0] += float((~is_pos).sum())
+            pos_counts += torch.bincount(
+                heads[is_pos] - HEAD_POS_BASE, minlength=model.max_pos
+            ).float()
         states = torch.tensor(example.state_ids[1:], dtype=torch.long)
         position = heads >= HEAD_POS_BASE
         if bool(position.any()):
             state_counts += torch.bincount(
                 states[position].reshape(-1), minlength=STATE_CLASSES
             ).float()
-    head_weight = state_weight = None
+    pos_weight = state_weight = None
     if power[args.head_weighting] is not None:
-        head_weight = class_weights(
-            head_counts, power[args.head_weighting], args.max_weight
-        ).to(args.device)
-        # BAR is structural, not part of the imbalanced position distribution: there is exactly one
-        # per bar, so inverse-frequency weighting would up-weight it against the POS values every
-        # bar introduces. Keep it at 1 and weight only the POS values.
-        head_weight[0] = 1.0
-        print("head weights: BAR {:.3f} POS0 {:.3f} POS6 {:.3f} POS12 {:.3f}".format(
-            head_weight[0], head_weight[HEAD_POS_BASE],
-            head_weight[HEAD_POS_BASE + 6], head_weight[HEAD_POS_BASE + 12]))
+        subdivisions = [subdivision_of(pos) for pos in range(model.max_pos)]
+        names = sorted(set(subdivisions))
+        per_subdivision = torch.tensor([
+            sum(float(pos_counts[pos]) for pos in range(model.max_pos)
+                if subdivisions[pos] == name)
+            for name in names
+        ])
+        weights = class_weights(per_subdivision, power[args.head_weighting], args.max_weight)
+        index = {name: i for i, name in enumerate(names)}
+        pos_weight = torch.tensor(
+            [float(weights[index[subdivisions[pos]]]) for pos in range(model.max_pos)],
+            device=args.device,
+        )
+        print("structural split: BAR {:.0f} POS {:.0f} (structural head left unweighted)".format(
+            struct_counts[0], struct_counts[1]))
+        print("pos weights by subdivision:", " ".join(
+            "{}={:.3f}".format(name, float(weights[index[name]]))
+            for name in names if name in ("quarter", "8th", "16th", "24th", "32nd",
+                                         "triplet-8th", "48th")))
     if power[args.state_weighting] is not None:
         state_weight = class_weights(
             state_counts, power[args.state_weighting], args.max_weight
         ).to(args.device)
         print("state weights (none,tap,head,body,tail):",
               " ".join("{:.3f}".format(value) for value in state_weight.tolist()))
-    return head_weight, state_weight
+    return None, pos_weight, state_weight
 
 
 def save_checkpoint(
     path: Path, model, optimizer, step: int, config: dict,
-    head_weight=None, state_weight=None,
+    struct_weight=None, pos_weight=None, state_weight=None,
 ) -> None:
     """Write a checkpoint, including the class weights the decoder needs for logit adjustment.
 
-    Storing head_weight/state_weight lets generate.py --logit-adjust undo the weighted-CE
-    reweighting at sampling time: softmax(logits - log w) recovers the data distribution (see
-    docs/ISSUE-RECORD.md, appendix).
+    Storing the weights lets generate.py --logit-adjust undo the weighted-CE reweighting factor by
+    factor: softmax(struct_logits - log w_struct) and softmax(pos_logits - log w_pos) recover the
+    data distribution (docs/ISSUE-RECORD.md, appendix).
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -109,8 +129,10 @@ def save_checkpoint(
         "step": step,
         "config": config,
     }
-    if head_weight is not None:
-        payload["head_weight"] = head_weight.detach().cpu()
+    if struct_weight is not None:
+        payload["struct_weight"] = struct_weight.detach().cpu()
+    if pos_weight is not None:
+        payload["pos_weight"] = pos_weight.detach().cpu()
     if state_weight is not None:
         payload["state_weight"] = state_weight.detach().cpu()
     torch.save(payload, temporary)
@@ -356,14 +378,14 @@ def main() -> int:
                 print("  step {:6d}  loss {:.4f}  head {:.4f}  state {:.4f}  ({:.0f}s)".format(
                     step, total, head, state, time.time() - began), flush=True)
             if args.save_every and step % args.save_every == 0:
-                save_checkpoint(out, model, opt, step, config, head_weight, state_weight)
+                save_checkpoint(out, model, opt, step, config, struct_weight, pos_weight, state_weight)
             if args.val_every and step % args.val_every == 0:
                 value = mean_loss(
                     model, validation, band=args.band, enc_band=args.enc_band, device=args.device
                 )
                 print("  step {:6d}  val loss {:.4f}".format(step, value), flush=True)
 
-        head_weight, state_weight = compute_class_weights(model, train_examples, args)
+        struct_weight, pos_weight, state_weight = compute_class_weights(model, train_examples, args)
         before = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device
         )
@@ -372,7 +394,8 @@ def main() -> int:
             band=args.band, enc_band=args.enc_band, seed=args.seed, device=args.device,
             optimizer=optimizer, start_step=start_step, on_step=on_step,
             accum=args.accum, amp=args.amp,
-            head_weight=head_weight, state_weight=state_weight,
+            struct_weight=struct_weight, pos_weight=pos_weight,
+            state_weight=state_weight,
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
         )
         after = mean_loss(
@@ -380,7 +403,7 @@ def main() -> int:
         )
         print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
             history[0], history[-1], before, after))
-        save_checkpoint(out, model, optimizer, args.steps, config, head_weight, state_weight)
+        save_checkpoint(out, model, optimizer, args.steps, config, struct_weight, pos_weight, state_weight)
         print("saved", out)
 
     if val_examples:

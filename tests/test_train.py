@@ -253,10 +253,10 @@ def test_batch_loss_accepts_class_weights():
     example = tiny_example()
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
                         dropout=0.0, n_mels=example.mel.shape[1])
-    head_weight = torch.ones(model.head_vocab)
+    pos_weight = torch.ones(model.max_pos)
     state_weight = torch.ones(5)
     weighted = batch_loss(model, example, 'cpu', band=8, enc_band=64,
-                          head_weight=head_weight, state_weight=state_weight)[0]
+                          pos_weight=pos_weight, state_weight=state_weight)[0]
     assert float(weighted.detach()) == float(weighted.detach())  # finite, not NaN
 
 def test_evaluate_examples_samples_by_default():

@@ -57,7 +57,8 @@ def batch_loss(
     device: str = "cpu",
     band: int | None = None,
     enc_band: int | None = None,
-    head_weight: torch.Tensor | None = None,
+    struct_weight: torch.Tensor | None = None,
+    pos_weight: torch.Tensor | None = None,
     state_weight: torch.Tensor | None = None,
     aux_weight: float = 0.0,
     difficulty_dropout: float = 0.0,
@@ -65,8 +66,10 @@ def batch_loss(
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
 
-    head_weight and state_weight are optional per-class weight vectors (see class_weights) that
-    counter the majority-class collapse of the two imbalanced heads. aux_weight adds a per-bar
+    pos_weight and state_weight are optional per-class weight vectors (see class_weights) that
+    counter the majority-class collapse of the position and key-state heads. The structural head is
+    deliberately left unweighted so the balanced position objective cannot distort whether the
+    decoder advances to the next bar (ISSUE-RECORD ISS-08). aux_weight adds a per-bar
     density loss: the encoder bar summary must predict log1p(notes in that bar), which pushes note
     density to follow the audio instead of only the difficulty scalar (ISSUE-RECORD ISS-15).
     difficulty_dropout replaces the scalar with a sentinel for a random fraction of steps so the
@@ -82,7 +85,7 @@ def batch_loss(
         mel, difficulty, enc_band=enc_band, meter=example.meter,
         bar_slots=example.bar_slots, return_bar_summaries=True,
     )
-    head_logits, state_logits = model(
+    struct_logits, pos_logits, state_logits = model(
         mel,
         heads[:-1][None],
         states[:-1][None],
@@ -90,13 +93,23 @@ def batch_loss(
         memory=memory,
         band=band,
     )
-    head_logits = head_logits[0]
+    struct_logits = struct_logits[0]
+    pos_logits = pos_logits[0]
     state_logits = state_logits[0]
     head_target = heads[1:]
     state_target = states[1:]
 
-    head_loss = F.cross_entropy(head_logits, head_target, weight=head_weight)
     is_pos = head_target >= HEAD_POS_BASE
+    # Factored head: the structural decision is its own (unweighted) 2-way problem; the position
+    # distribution is only defined on POS rows and carries the weighted rhythmic objective.
+    struct_loss = F.cross_entropy(struct_logits, is_pos.long(), weight=struct_weight)
+    if bool(is_pos.any()):
+        pos_loss = F.cross_entropy(
+            pos_logits[is_pos], head_target[is_pos] - HEAD_POS_BASE, weight=pos_weight
+        )
+    else:
+        pos_loss = torch.zeros((), device=device)
+    head_loss = struct_loss + pos_loss
     if bool(is_pos.any()):
         state_loss = F.cross_entropy(
             state_logits[is_pos].reshape(-1, STATE_CLASSES),
@@ -200,7 +213,8 @@ def train_steps(
     on_step=None,
     accum: int = 1,
     amp: bool = False,
-    head_weight: torch.Tensor | None = None,
+    struct_weight: torch.Tensor | None = None,
+    pos_weight: torch.Tensor | None = None,
     state_weight: torch.Tensor | None = None,
     aux_weight: float = 0.0,
     difficulty_dropout: float = 0.0,
@@ -228,7 +242,8 @@ def train_steps(
             with torch.autocast(device_type=device_type, enabled=amp):
                 micro_total, micro_head, micro_state = batch_loss(
                     model, examples[index], device, band=band, enc_band=enc_band,
-                    head_weight=head_weight, state_weight=state_weight,
+                    struct_weight=struct_weight, pos_weight=pos_weight,
+                    state_weight=state_weight,
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
                     generator=generator,
                 )

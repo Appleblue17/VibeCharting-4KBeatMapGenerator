@@ -130,12 +130,14 @@ def diagnose_example(model, example, args):
     states = torch.tensor(example.state_ids, device=args.device)
 
     with torch.no_grad():
-        head_logits, state_logits = model(
+        struct_logits, pos_logits, state_logits = model(
             mel, heads[:-1][None], states[:-1][None], difficulty,
             band=args.band, enc_band=args.enc_band, meter=example.meter,
             bar_slots=example.bar_slots,
         )
-        logits = head_logits[0]
+        # Recombine the factored head into the joint distribution over [BAR, POS_p] so every
+        # downstream metric keeps its previous meaning.
+        logits = model.head_log_probs(struct_logits, pos_logits)[0]
         state_logits = state_logits[0]
         if state_logits.dim() == 2:
             state_logits = state_logits.reshape(len(logits), 4, STATE_CLASSES)
