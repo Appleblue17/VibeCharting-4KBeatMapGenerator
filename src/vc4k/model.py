@@ -280,6 +280,20 @@ class VC4KModel(nn.Module):
         parts = [self.state_emb(state_in[..., column]) for column in range(COLUMNS)]
         return self.state_proj(torch.cat(parts, dim=-1))
 
+    def _decoder_input(self, head, state, difficulty, position):
+        """Embed one decoder input step, shared by forward() and the cached decode.
+
+        The cached loop builds its input tensor one step at a time while forward() takes the
+        whole prefix, so the terms must be added in exactly one place or the two paths drift
+        apart. They did: the cached path kept the decoder-side difficulty bias after it became
+        optional, which decoded every encoder-only checkpoint out of distribution
+        (ISSUE-RECORD ISS-22).
+        """
+        x = self.head_emb(head) + self._state_input(state) + self.dec_pos(position)
+        if self.difficulty_in_decoder:
+            x = x + self.diff(difficulty).unsqueeze(1)
+        return x
+
     def encode(
         self,
         mel: torch.Tensor,
@@ -372,11 +386,9 @@ class VC4KModel(nn.Module):
         if memory is None:
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         batch, length = head_in.shape
-        x = self.head_emb(head_in)
-        x = x + self._state_input(state_in)
-        x = x + self.dec_pos(torch.arange(length, device=x.device))
-        if self.difficulty_in_decoder:
-            x = x + self.diff(difficulty).unsqueeze(1)
+        x = self._decoder_input(
+            head_in, state_in, difficulty, torch.arange(length, device=head_in.device)
+        )
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -753,14 +765,12 @@ class VC4KModel(nn.Module):
         open_holds: set[int] = set()
         for position in range(max_steps):
             previous_head = heads[-1]
-            x = self.head_emb(torch.tensor([[previous_head]], device=device))
-            x = x + self._state_input(torch.tensor([[states[-1]]], device=device))
-            x = x + self.dec_pos(torch.tensor([position], device=device))
-            # Mirror forward(): the decoder-side difficulty bias is optional, so the hand-built
-            # cached input must honour the same flag or an encoder-only model is decoded with a
-            # conditioning term it never trained on.
-            if self.difficulty_in_decoder:
-                x = x + self.diff(difficulty).unsqueeze(1)
+            x = self._decoder_input(
+                torch.tensor([[previous_head]], device=device),
+                torch.tensor([[states[-1]]], device=device),
+                difficulty,
+                torch.tensor([position], device=device),
+            )
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)
