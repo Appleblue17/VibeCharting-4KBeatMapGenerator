@@ -172,10 +172,35 @@ ISS-02 template, now measured directly.
 **Root cause.** Per-token cross-entropy under severe class imbalance, with no class weighting: the formal run passed
 no `--head-weighting` / `--state-weighting` (`scripts/hpc/formal.sbatch:18-23`) so both defaults (`none`) applied.
 
-**Resolution. Open.** Design (see the appendix for the derivation): train with `sqrt` inverse-frequency weights
-(`w_y = (pi_max / pi_y)^0.5`, clipped, BAR pinned to 1), then correct at inference with logit adjustment; optionally
-factorise the position head as `P(offset in beat) * P(beat | offset)` so the rare subdivisions are not diluted across
-769 classes. The earlier ablation that seemed to rule this out was confounded - see ISS-11.
+**Resolution. Open, and now partly measured.** Design (see the appendix for the derivation): train with `sqrt`
+inverse-frequency weights (`w_y = (pi_max / pi_y)^0.5`, clipped), then correct at inference with logit adjustment;
+and factorise the position head as `P(offset in beat) * P(beat | offset)` so the rare subdivisions are not diluted
+across 769 classes. The earlier ablation that seemed to rule this out was confounded - see ISS-11.
+
+**First debug result (job 12966289, configs/debug.toml, 900 steps, d160/L3, 319 train examples).** The weighting
+does exactly what the theory predicts **one-step**, at the same scale as the schema-test baseline (job 12959517):
+
+| metric (teacher-forced / one-step) | baseline | weighted |
+|---|---|---|
+| fine (16th+) top-1 position | 0.606 | **0.666** |
+| state recall | 0.544 | **0.575** |
+| BAR head accuracy | 0.852 | **0.693** |
+| overall head accuracy | 0.758 | 0.731 |
+
+but **free-running generation regressed badly**: sampled micro-F1 0.0333 (baseline 0.2142), 5,126 of 17,839
+reference events (29%), and 31% of BAR targets predicted as POS ("failed to advance"; baseline 13.6%). Two
+causes, both structural rather than mathematical:
+
+1. **BAR was pinned to weight 1 while all 769 POS classes were up-weighted** (POS6 weight 6.08). Since weighted
+   training converges to `p_theta proportional to P * w`, the head systematically under-predicts the structural
+   token, which is what the 0.85 -> 0.69 BAR accuracy and the 31% advance failures are.
+2. **`sqrt` weighting over raw positions spreads mass onto positions the corpus never uses.** The run emitted
+   48th / 64th / 96th / 128th rows (165 / 168 / 55 / 40 predicted) against a reference of **0** for each, while
+   under-producing quarter (1165 vs 2770) and 16th (267 vs 1440).
+
+**Next.** Keep the weighting but (a) weight BAR consistently with POS instead of pinning it to 1, and (b) factor
+the position head into `subdivision/offset x beat` so the balanced objective applies to the rhythmic vocabulary
+rather than to 769 mostly-empty classes. Re-run the same debug config for an apples-to-apples comparison.
 
 ---
 
@@ -308,9 +333,19 @@ conditional is high-dimensional, many-to-one across mappers, and therefore low-s
 Per-token CE is minimised by the difficulty-conditional marginal, which is largely audio-independent. So "ignoring the
 audio" is the CE-optimal thing to do here - the objective does not reward onset alignment.
 
-**Resolution. Open.** Plan: an auxiliary per-bar activity/density loss (predict `log1p(notes in bar)` from the
-existing bar summary); difficulty dropout so audio must carry the signal; add the difficulty bias to the encoder only;
-and reweight the head (ISS-08).
+**Resolution. Open, first attempt not yet effective.** Plan: an auxiliary per-bar activity/density loss (predict
+`log1p(notes in bar)` from the existing bar summary); difficulty dropout so audio must carry the signal; add the
+difficulty bias to the encoder only; and reweight the head (ISS-08). All four shipped (`--aux-weight`,
+`--difficulty-dropout`, `--no-difficulty-in-decoder`, `--head-weighting`/`--state-weighting`; configs/debug.toml)
+and were exercised by job 12966289. Result on 1005234 (241 s): density-energy correlation **-0.32** (human 0.71,
+formal model 0.01), difficulty sweep still non-monotone (1041 / 511 / 514 / 845 events at 1/3/5/7 vs the formal
+model's 363 / 1307 / 2430 / 2982), and only 412 notes against the human 3703. `--logit-adjust` helped marginally
+(-0.32 -> -0.24; notes in digital silence 12 -> 5).
+
+**Read this with care.** The run is confounded: it under-generated to 29% of reference, which by itself destroys any
+density correlation, and it uses the head weighting that regression-tested badly in ISS-08. The auxiliary loss and
+difficulty dropout need an isolated ablation (aux on/off, dropout on/off) on top of a decode that is not already
+broken, and a longer/larger run. Do not conclude the density loss does not work yet.
 
 ---
 
