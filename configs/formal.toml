@@ -5,7 +5,8 @@
 
 data = "data/vc4k/samples"
 cache = "data/vc4k/mel"
-out = "data/vc4k/out/formal.pt"
+# New name: never overwrite the current best checkpoint (single-head, 20k steps, onset 0.7785).
+out = "data/vc4k/out/formal2.pt"
 
 cached_only = true
 # Shuffle and keep every chart: without a limit the validation examples are visited in sorted
@@ -36,6 +37,8 @@ state_weighting = "none"
 max_weight = 10.0
 aux_weight = 0.2
 difficulty_dropout = 0.3
+# Under A/B (configs/abl_formal_did_on|off.toml): all old models used true, all corrected arms used
+# false. Set this to the winner before launch.
 difficulty_in_decoder = false
 
 # --- reporting ---
@@ -45,3 +48,4 @@ val_every = 500
 val_loss_examples = 8
 eval_examples = 12
 eval_temperature = 1.0
+eval_temperatures = "0,1.0"   # report event-F1 and onset-F1 at greedy and sampled (ISS-21)

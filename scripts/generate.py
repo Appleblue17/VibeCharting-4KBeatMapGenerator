@@ -62,9 +62,11 @@ def main() -> int:
     parser.add_argument("--role-decode", default="marginal", choices=("marginal", "joint"),
                         help="how the factored head picks BAR vs POS: marginal (decide the role from "
                              "p(s), then the position) or joint (argmax the joint token distribution)")
-    parser.add_argument("--logit-adjust", action="store_true",
+    parser.add_argument("--logit-adjust", action=argparse.BooleanOptionalAction, default=None,
                         help="sample from softmax(logits - log w) to undo weighted-CE reweighting "
-                             "(weights come from the checkpoint; see ISSUE-RECORD appendix)")
+                             "(weights come from the checkpoint; ISSUE-RECORD appendix). Default: on "
+                             "whenever the checkpoint stores weights, off otherwise; --no-logit-adjust "
+                             "forces raw logits")
     parser.add_argument("--device", default="auto",
                         help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
     args = parser.parse_args()
@@ -102,6 +104,14 @@ def main() -> int:
         pos_weight = pos_weight.to(args.device)
     if state_weight is not None:
         state_weight = state_weight.to(args.device)
+    # Auto-enable the correction for a weighted-trained checkpoint (ISSUE-RECORD appendix): raw
+    # weighted logits over-draw rare subdivisions at sampling time, which cost ~0.12-0.19 onset-F1
+    # in the ISS-22 ablation. Unweighted checkpoints are unaffected and need no flag.
+    has_weights = any(w is not None for w in (struct_weight, pos_weight, state_weight))
+    logit_adjust = has_weights if args.logit_adjust is None else args.logit_adjust
+    if logit_adjust and not has_weights:
+        print("note: --logit-adjust set but the checkpoint stores no weights; using raw logits")
+        logit_adjust = False
     print("loaded", args.ckpt, "({} params, device {})".format(
         sum(p.numel() for p in model.parameters()), args.device))
 
@@ -149,7 +159,7 @@ def main() -> int:
             struct_weight=struct_weight,
             pos_weight=pos_weight,
             state_weight=state_weight,
-            logit_adjust=args.logit_adjust,
+            logit_adjust=logit_adjust,
             role_decode=args.role_decode,
         )
         collect(from_ids(heads, states), first)
@@ -172,6 +182,10 @@ def main() -> int:
                 temperature=args.temperature,
                 top_k=args.top_k,
                 seed=args.seed,
+                struct_weight=struct_weight,
+                pos_weight=pos_weight,
+                state_weight=state_weight,
+                logit_adjust=logit_adjust,
             )
             collect(from_ids(heads, states), start)
             print("  bar {:5d}  notes {}".format(start, len(notes)))

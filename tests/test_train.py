@@ -289,5 +289,12 @@ def test_evaluate_examples_samples_by_default():
     assert len(calls) == 1
     assert calls[0]["temperature"] == 1.0
     assert calls[0]["top_k"] == 0
+
+    # --eval-temperatures sweeps the report over several temperatures (greedy and sampled): the two
+    # metrics disagree, and ISS-22/ISS-21 are both about picking a decode rule by one number.
+    calls.clear()
+    args.eval_temperatures = [0.0, 1.0]
+    module.evaluate_examples(model, [example], args, count=1)
+    assert [call["temperature"] for call in calls] == [0.0, 1.0]
     assert calls[0]["seed"] == 0
 

@@ -1,0 +1,39 @@
+# Pre-flight A/B: the exact next-formal objective at debug scale, differing only in the decoder-side
+# difficulty bias. The corrected ablation never isolated this axis (all arms used false, all old models
+# true). 600 steps, 319 train charts, factored head, unweighted, aux 0.2, dropout 0.3, audio span.
+# Run with scripts/hpc/ablation3.sbatch, one arm at a time.
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/abl_formal_off.pt"
+
+cached_only = true
+limit = 400
+seed = 0
+steps = 600
+
+d_model = 160
+layers = 3
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 4
+amp = true
+max_enc_tokens = 8192
+
+max_weight = 10.0
+difficulty_in_decoder = false
+
+log_every = 100
+save_every = 300
+val_every = 300
+val_loss_examples = 8
+eval_examples = 8
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"
+head_weighting = "none"
+state_weighting = "none"
+aux_weight = 0.2
+difficulty_dropout = 0.3

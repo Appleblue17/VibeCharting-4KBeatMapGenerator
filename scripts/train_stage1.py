@@ -29,6 +29,7 @@ from vc4k.audio import log_mel_for_song
 from vc4k.config import apply_config
 from vc4k.dataset import examples_for_chart, whole_song_example
 from vc4k.evaluate import evaluate_tokens, format_report, merge_reports, subdivision_of
+from vc4k.rhythm import merge_onset_reports, onset_report, onset_slots
 from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.model import STATE_CLASSES
@@ -141,38 +142,52 @@ def save_checkpoint(
 
 
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
-    """Decode validation examples and report per-example and corpus micro-F1.
+    """Decode validation examples at every --eval-temperatures value and report both metrics.
 
-    Decoding samples by default (--eval-temperature): the chart target is multimodal, so greedy
-    argmax follows the marginal and collapses onto a coarse-grid template regardless of audio
-    (see docs/DEVELOPMENT-LOG.md), and an F1 measured on that template is meaningless.
+    Decoding samples by default: the chart target is multimodal, so greedy argmax follows the
+    marginal and collapses onto a coarse-grid template (docs/DEVELOPMENT-LOG.md). Both metrics are
+    printed because they disagree (ISSUE-RECORD ISS-21): the event metric keys (bar, pos, column,
+    kind) against one reference chart, while the row-onset metric compares only the grid slots where
+    rows occur. Temperature 0 (greedy) stays in the sweep so the collapse remains visible.
     """
     count = max(1, min(count or args.eval_examples, len(examples)))
-    print("  eval decode: temperature {} top_k {} bars=chart seed {}".format(
-        args.eval_temperature, args.eval_top_k, args.eval_seed))
-    reports = []
-    for index, example in enumerate(examples[:count]):
-        heads, states = model.generate(
-            torch.tensor(example.mel[None], dtype=torch.float32, device=args.device),
-            torch.tensor([[example.difficulty]], device=args.device),
-            bars=example.n_bars,
-            meter=example.meter,
-            band=args.band,
-            enc_band=args.enc_band,
-            bar_slots=example.bar_slots,
-            temperature=args.eval_temperature,
-            top_k=args.eval_top_k,
-            seed=args.eval_seed,
-        )
-        report = evaluate_tokens(
-            from_ids(heads, states), from_ids(example.head_ids, example.state_ids)
-        )
-        reports.append(report)
-        print("  eval {:2d}/{}  F1 {:.4f}  (pred {} / ref {})".format(
-            index + 1, count, report.overall, report.n_predicted, report.n_reference))
-    merged = merge_reports(reports)
-    print("mean per-example F1 {:.4f}".format(sum(r.overall for r in reports) / len(reports)))
-    print(format_report(merged))
+    temperatures = getattr(args, "eval_temperatures", None) or [args.eval_temperature]
+    for temperature in temperatures:
+        print("  eval decode: temperature {} top_k {} bars=chart seed {}".format(
+            temperature, args.eval_top_k, args.eval_seed))
+        reports, onsets = [], []
+        for index, example in enumerate(examples[:count]):
+            heads, states = model.generate(
+                torch.tensor(example.mel[None], dtype=torch.float32, device=args.device),
+                torch.tensor([[example.difficulty]], device=args.device),
+                bars=example.n_bars,
+                meter=example.meter,
+                band=args.band,
+                enc_band=args.enc_band,
+                bar_slots=example.bar_slots,
+                temperature=temperature,
+                top_k=args.eval_top_k,
+                seed=args.eval_seed,
+            )
+            tokens = from_ids(heads, states)
+            reference = from_ids(example.head_ids, example.state_ids)
+            report = evaluate_tokens(tokens, reference)
+            reports.append(report)
+            onsets.append(onset_report(
+                onset_slots(tokens, example.bar_slots),
+                onset_slots(reference, example.bar_slots),
+            ))
+            print("  eval {:2d}/{}  T {:.2f}  event F1 {:.4f}  onset F1 {:.4f}  (pred {} / ref {})".format(
+                index + 1, count, temperature, report.overall, onsets[-1]["f1"],
+                report.n_predicted, report.n_reference))
+        merged = merge_reports(reports)
+        merged_onsets = merge_onset_reports(onsets)
+        print("T {:.2f}  mean per-example event F1 {:.4f}".format(
+            temperature, sum(r.overall for r in reports) / len(reports)))
+        print(format_report(merged))
+        print("T {:.2f}  onset F1 {:.4f}  precision {:.4f}  recall {:.4f}  rows {}/{}".format(
+            temperature, merged_onsets["f1"], merged_onsets["precision"], merged_onsets["recall"],
+            merged_onsets["predicted"], merged_onsets["reference"]))
 
 
 def main() -> int:
@@ -245,11 +260,17 @@ def main() -> int:
                         help="restrict sampled eval decoding to the top-k logits (0 = all)")
     parser.add_argument("--eval-seed", type=int, default=0,
                         help="seed for sampled eval decoding, so the report is reproducible")
+    parser.add_argument("--eval-temperatures", default=None,
+                        help="comma-separated temperatures for the post-training report, e.g. '0,1.0' "
+                             "(default: just --eval-temperature; greedy 0 keeps the collapse visible)")
 
     parser.add_argument("--eval-only", action="store_true",
                         help="load --out and only run validation decoding (no training)")
     parser.add_argument("--resume", action="store_true",
                         help="continue from --out (model, optimizer and step)")
+    parser.add_argument("--head-mode", default="auto", choices=("auto", "factored", "single"),
+                        help="output head; 'auto' adopts the checkpoint architecture when resuming "
+                             "and uses the factored head for a fresh run")
     parser.add_argument("--crop", action="store_true",
                         help="train on fixed --n-bars crops (default: one whole-chart sequence)")
     preliminary, _ = parser.parse_known_args()
@@ -257,6 +278,9 @@ def main() -> int:
         apply_config(parser, preliminary.config)
         print("config", preliminary.config, flush=True)
     args = parser.parse_args()
+    args.eval_temperatures = [
+        float(value) for value in str(args.eval_temperatures or "").split(",") if value.strip()
+    ]
     args.device = resolve_device(args.device)
     stem_strides = parse_stem_strides(args.stem_strides)
     if stem_strides:
@@ -320,6 +344,21 @@ def main() -> int:
     print("train examples {}  val examples {}  ({} held-out songs, {} over length limit, {} uncached)".format(
         len(train_examples), len(val_examples), len(val_sets), skipped_long, skipped_uncached))
 
+    # A resume must rebuild the checkpoint's architecture, not the CLI's: a single-head checkpoint
+    # cannot load into the factored model, and the decoder-side difficulty flag changes semantics.
+    # Peek at --out once and reuse it for the load below.
+    resume_checkpoint = None
+    out = Path(args.out)
+    if not args.eval_only and args.resume and out.exists():
+        resume_checkpoint = torch.load(out, map_location="cpu")
+    head_mode = args.head_mode
+    if head_mode == "auto":
+        resume_state = (resume_checkpoint or {}).get("state_dict", {})
+        head_mode = "single" if "head_out.weight" in resume_state else "factored"
+    if resume_checkpoint is not None:
+        args.difficulty_in_decoder = bool(resume_checkpoint.get("config", {}).get(
+            "difficulty_in_decoder", args.difficulty_in_decoder))
+
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
         config = checkpoint.get("config", {})
@@ -352,23 +391,22 @@ def main() -> int:
             dropout=args.dropout, attention=args.attention, max_bars=args.max_bars,
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
             difficulty_in_decoder=args.difficulty_in_decoder,
+            head_mode=head_mode,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
 
-        out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         log_path = out.with_suffix(".log.jsonl")
         config = vars(args)
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
         start_step = 0
-        if args.resume and out.exists():
-            checkpoint = torch.load(out, map_location="cpu")
-            load_state(model, checkpoint["state_dict"])
-            if "optimizer" in checkpoint:
-                optimizer.load_state_dict(checkpoint["optimizer"])
-            start_step = checkpoint.get("step", 0)
-            print("resumed from", out, "at step", start_step)
+        if resume_checkpoint is not None:
+            load_state(model, resume_checkpoint["state_dict"])
+            if "optimizer" in resume_checkpoint:
+                optimizer.load_state_dict(resume_checkpoint["optimizer"])
+            start_step = resume_checkpoint.get("step", 0)
+            print("resumed from", out, "at step", start_step, "head_mode", head_mode)
         else:
             log_path.write_text("", encoding="utf-8")
 
