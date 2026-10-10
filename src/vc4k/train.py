@@ -180,6 +180,7 @@ def build_model(
     max_audio_tokens: int = 16384,
     max_tokens: int = 16384,
     difficulty_in_decoder: bool = True,
+    head_mode: str = "factored",
 ) -> VC4KModel:
     return VC4KModel(
         n_mels=n_mels,
@@ -195,6 +196,7 @@ def build_model(
         max_audio_tokens=max_audio_tokens,
         max_tokens=max_tokens,
         difficulty_in_decoder=difficulty_in_decoder,
+        head_mode=head_mode,
     )
 
 

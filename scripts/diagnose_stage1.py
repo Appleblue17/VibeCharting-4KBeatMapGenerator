@@ -42,6 +42,7 @@ from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_k
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.rhythm import merge_onset_reports, onset_report, onset_slots
 from vc4k.tokenizer import BAR, HEAD_POS_BASE, NONE, POS, R, from_ids
+from vc4k.model import load_state
 from vc4k.train import build_model, resolve_device
 
 # An 8th note is pos % 24 == 0 (48 positions/beat: quarter=0, 8th=24). Anything else is 16th or
@@ -113,8 +114,9 @@ def load_model(args):
         max_audio_tokens=state["enc_pos.weight"].shape[0],
         max_tokens=state["dec_pos.weight"].shape[0],
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
+        head_mode="single" if "head_out.weight" in state else "factored",
     )
-    model.load_state_dict(state)
+    load_state(model, state)
     model.to(args.device)
     model.eval()
     args.band = config.get("band", args.band)

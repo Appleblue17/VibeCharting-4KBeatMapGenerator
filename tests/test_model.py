@@ -210,6 +210,33 @@ def test_forward_with_encoder_summaries():
     assert pos_logits.shape == (1, 4, model.max_pos)
 
 
+def test_single_head_mode_reconstructs_the_joint_exactly():
+    model = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                      conv_stride=4, dropout=0.0, head_mode="single")
+    assert "head_out.weight" in model.state_dict()
+    assert "struct_out.weight" not in model.state_dict()
+    x = torch.randn(1, 4, 16)
+    with torch.no_grad():
+        joint = model.head_out(x)
+        struct, pos = model._head_logits(x)
+    rebuilt = model.head_log_probs(struct[0], pos[0])
+    assert torch.allclose(rebuilt, torch.log_softmax(joint[0], dim=-1), atol=1e-5)
+
+
+def test_load_state_tolerates_a_missing_aux_head_but_not_other_keys():
+    from vc4k.model import load_state
+    kwargs = dict(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                  conv_stride=4, dropout=0.0)
+    donor = VC4KModel(**kwargs)
+    state = {k: v for k, v in donor.state_dict().items() if not k.startswith("bar_count_out")}
+    target = VC4KModel(**kwargs)
+    load_state(target, state)                      # the training-only aux head may be absent
+    broken = dict(state)
+    broken.pop("head_emb.weight")
+    with pytest.raises(RuntimeError):
+        load_state(target, broken)
+
+
 def test_head_log_probs_is_a_normalised_joint_distribution():
     model = tiny_model()
     struct = torch.zeros(1, 1, 2)

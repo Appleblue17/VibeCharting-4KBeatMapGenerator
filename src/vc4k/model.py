@@ -189,6 +189,24 @@ def encoder_mask_with_summaries(audio_len: int, n_bars: int, band: int, device) 
     return mask
 
 
+def load_state(model, state) -> None:
+    """Load a checkpoint state dict, tolerating the training-only auxiliary density head.
+
+    Checkpoints written before the aux head existed have no bar_count_out weights. That head is only
+    used by the training loss (and only when aux_weight > 0), so its absence is safe. Any other
+    missing or unexpected key is a real mismatch and raises.
+    """
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    allowed = {"bar_count_out.weight", "bar_count_out.bias"}
+    leftover = sorted(set(missing) - allowed)
+    if leftover or unexpected:
+        raise RuntimeError(
+            "checkpoint does not match the model: missing={} unexpected={}".format(
+                leftover, sorted(unexpected)
+            )
+        )
+
+
 class VC4KModel(nn.Module):
     def __init__(
         self,
@@ -207,6 +225,7 @@ class VC4KModel(nn.Module):
         max_audio_tokens: int = 16384,
         max_tokens: int = 16384,
         difficulty_in_decoder: bool = True,
+        head_mode: str = "factored",
     ):
         super().__init__()
         if attention not in ("banded", "dense"):
@@ -233,12 +252,18 @@ class VC4KModel(nn.Module):
         self.dec = DecoderStack(
             [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout) for _ in range(dec_layers)]
         )
-        # Factored output head. A single 769-way softmax lets the class-weighted position
-        # objective drown the one BAR class (ISSUE-RECORD ISS-08), so the structural decision and
-        # the position decision are separate: struct_out is a 2-way BAR-vs-POS head (left
-        # unweighted) and pos_out is the position distribution used only on POS rows.
-        self.struct_out = nn.Linear(d_model, 2)
-        self.pos_out = nn.Linear(d_model, max_pos)
+        # Output head. Factored mode (default) splits the structural decision from the position
+        # decision so the class-weighted position objective cannot drown the one BAR class
+        # (ISSUE-RECORD ISS-08). Single mode is the pre-factoring architecture - one 769-way joint
+        # softmax - kept so old checkpoints load and so the head itself can be ablated.
+        if head_mode not in ("factored", "single"):
+            raise ValueError("head_mode must be 'factored' or 'single'")
+        self.head_mode = head_mode
+        if head_mode == "single":
+            self.head_out = nn.Linear(d_model, head_vocab)
+        else:
+            self.struct_out = nn.Linear(d_model, 2)
+            self.pos_out = nn.Linear(d_model, max_pos)
         self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
         # Auxiliary head: predict log1p(notes in bar) from the bar summary (before bar_pos is
         # added, so it cannot read the bar index instead of the audio). This forces the encoder
@@ -359,10 +384,25 @@ class VC4KModel(nn.Module):
         else:
             causal = banded_causal_mask(head_in, band)
         x = self.dec(x, memory, tgt_mask=causal)
-        struct_logits = self.struct_out(x)
-        pos_logits = self.pos_out(x)
+        struct_logits, pos_logits = self._head_logits(x)
         state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
         return struct_logits, pos_logits, state_logits
+
+    def _head_logits(self, x: torch.Tensor):
+        """(structural, position) logits for decoder hidden states.
+
+        Factored mode returns the two heads directly. Single mode *derives* them from the one joint
+        head: struct = [joint[BAR], logsumexp(joint[POS...])] and pos = joint[POS...]. The derivation
+        is exact - head_log_probs rebuilds the same joint log-probabilities, and the factored loss
+        (structural CE + position CE on POS rows) equals the joint 769-way CE term for term.
+        """
+        if self.head_mode == "single":
+            joint = self.head_out(x)
+            struct = torch.stack(
+                [joint[..., 0], torch.logsumexp(joint[..., 1:], dim=-1)], dim=-1
+            )
+            return struct, joint[..., 1:]
+        return self.struct_out(x), self.pos_out(x)
 
     @staticmethod
     def head_factors(struct_logits, pos_logits, struct_log=None, pos_log=None):
@@ -720,8 +760,7 @@ class VC4KModel(nn.Module):
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)
-            struct_logits = self.struct_out(x)
-            pos_logits = self.pos_out(x)
+            struct_logits, pos_logits = self._head_logits(x)
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
             if role_decode == "marginal":
                 struct_lp, pos_lp = self.head_factors(

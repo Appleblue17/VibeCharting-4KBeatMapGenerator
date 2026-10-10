@@ -30,6 +30,7 @@ from vc4k.osz import package_osz
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import R, decode_notes, first_bar_of, from_ids
 from vc4k.samples import find_audio, parse_stem_strides, read_difficulty
+from vc4k.model import load_state
 from vc4k.train import build_model, resolve_device
 
 
@@ -85,8 +86,9 @@ def main() -> int:
         max_audio_tokens=state["enc_pos.weight"].shape[0],
         max_tokens=state["dec_pos.weight"].shape[0],
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
+        head_mode="single" if "head_out.weight" in state else "factored",
     )
-    model.load_state_dict(state)
+    load_state(model, state)
     model.to(args.device)
     model.eval()
     # Class weights live in the checkpoint so --logit-adjust can undo the weighted-CE reweighting

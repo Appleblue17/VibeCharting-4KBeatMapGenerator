@@ -34,6 +34,7 @@ from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.model import STATE_CLASSES
 from vc4k.tokenizer import HEAD_POS_BASE, from_ids
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
+from vc4k.model import load_state
 from vc4k.train import build_model, class_weights, mean_loss, resolve_device, train_steps
 
 
@@ -336,11 +337,12 @@ def main() -> int:
             max_audio_tokens=state["enc_pos.weight"].shape[0],
             max_tokens=state["dec_pos.weight"].shape[0],
             difficulty_in_decoder=config.get("difficulty_in_decoder", True),
+            head_mode="single" if "head_out.weight" in state else "factored",
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
-        model.load_state_dict(state)
+        load_state(model, state)
         model.to(args.device)
         print("loaded", args.out)
     else:
@@ -362,7 +364,7 @@ def main() -> int:
         start_step = 0
         if args.resume and out.exists():
             checkpoint = torch.load(out, map_location="cpu")
-            model.load_state_dict(checkpoint["state_dict"])
+            load_state(model, checkpoint["state_dict"])
             if "optimizer" in checkpoint:
                 optimizer.load_state_dict(checkpoint["optimizer"])
             start_step = checkpoint.get("step", 0)
