@@ -952,4 +952,40 @@ Greedy still favours 8 rows/bar (mean 8.39 vs reference 13.16) but is no longer 
 (0.42 -> 0.31). Difficulty conditioning is strong (440/1161/2773/3503 events at 1/3/5/7). The
 remaining gap is row/16th recall, not the schema.
 
+## Formal run (job 12959772) and the honest evaluation
+
+**Config.** EOS-less schema on every chart with a cached mel (7,702 train / 1,906 val, 9,608
+examples, 993 held-out songs) for 20,000 steps, d256/4L, amp/accum 8, lr 3e-4, max-enc 12,288.
+COMPLETED in 10:38:52, MaxRSS 66.2 GB (inside the 120 GB reservation). val loss 10.9008 -> 0.8748,
+flat from ~step 17,000.
+
+**A methodology bug made the built-in number too good.** The run passed no `--limit`, so examples
+are visited in **sorted** order; the first 12 val charts are only **2 songs** (`1002446` x5,
+`1005234` x7), not 12. The trainer reported micro-F1 **0.4490**, which is a 2-song number. A shuffle
+gives 11 distinct songs. The pilot shuffled (`--limit 5000 --seed 0`), so its 0.1087 was never
+comparable to this. Fix: `--limit 16400 --seed 0` shuffles while keeping every chart.
+
+**Clean re-eval** (6 diverse songs, 61-159 bars, `--limit 16400 --seed 0`): greedy micro-F1
+**0.2878**, sampled (T=1.0) **0.2291** - ~2.6x the pilot. tf acc 0.8288; position top-1 fine 0.7887 /
+16th 0.8425, top-5 fine 0.9826; state recall 0.6791 / precision 0.7163 (3.2x the pilot's 0.215);
+BAR->BAR 84.9%, POS->POS 99.5%, POS->BAR 0.47%; rows/bar 10.63 vs 14.21; head tokens 77% of
+reference with 100% of the BARs.
+
+**Two results reverse earlier conclusions.**
+
+1. **Greedy is no longer a template.** It emits 20.3% fine (was 0.0% on the under-trained model), so
+   the "evaluation must sample" rule was an artefact of the collapse, not of the task. Sampling now
+   *loses* reference-F1 (0.2878 -> 0.2291) by over-predicting (2,801 vs 2,559 events/chart) while
+   matching the fine mix (39.4% vs 39.3%). The F1 optimum is a moderate temperature; sampling stays
+   the right *generation* default.
+2. **The remaining screen is one-step, not the decode.** Oracle-argmax F1 is 0.3125 with 24th/32nd/
+   triplets at 0.114/0.101/0.081, but the decoded F1 for those three is ~0 and the decode emits only
+   75-77% of the reference rows. The finest subdivisions are present in the conditional and lost in
+   the loop - the same shape as the original collapse, now confined to the tail of the distribution.
+
+**Remaining levers, in order.** (1) row/16th recall (75-77%); (2) 24th/32nd/triplet decode;
+(3) BAR->POS 15% "fails to advance"; (4) capacity/data, since val loss is flat and more steps are
+worthless.
+
+
 
