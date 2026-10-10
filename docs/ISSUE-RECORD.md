@@ -286,6 +286,41 @@ a reference of about 12. The under-generation is therefore not a decode-rule art
 becoming under-confident in free-running (rows/bar r implies p(s=POS) = r/(r+1), about 0.81 generated vs 0.93
 reference). Keep the marginal decode as a small strictly-correct improvement; the training objective remains the
 suspect, which is what the ablation tests.
+### Ablation result (four 600-step arms on the factored head)
+
+Each arm changes exactly one objective axis from the control; architecture, data, steps and decode are identical.
+All four are job 12966xxx on the debug partition, 319 train / 78 val charts, 3 val charts diagnosed.
+
+| arm | tf acc | BAR | state recall | state prec | fine top-1 | 16th | oracle F1 | greedy F1 | T=1.0 F1 | rows/chart |
+|---|---|---|---|---|---|---|---|---|---|---|
+| old baseline (single head, 1200 st, joint decode, note-span) | 0.758 | 0.852 | 0.544 | 0.619 | 0.606 | 0.754 | 0.2576 | 0.4218 | 0.2142 | - |
+| A control (no weighting/aux/dropout) | 0.727 | 0.769 | 0.592 | 0.593 | 0.486 | 0.633 | 0.3041 | 0.1118 | 0.0904 | 506 |
+| B weighting only | 0.730 | 0.745 | 0.745 | 0.569 | 0.583 | 0.682 | 0.2653 | 0.0815 | 0.0401 | 575 |
+| C aux only | 0.736 | 0.769 | 0.572 | 0.599 | 0.520 | 0.668 | 0.2871 | 0.1117 | 0.0978 | 556 |
+| D dropout only | 0.734 | 0.799 | 0.485 | 0.623 | 0.532 | 0.677 | 0.2616 | 0.1032 | 0.0898 | 497 |
+| all three together (900 st, job 12966486) | 0.736 | 0.814 | 0.597 | 0.608 | 0.602 | - | 0.2553 | 0.0712 | 0.0308 | 564 |
+
+Main effects relative to arm A:
+
+- **weighting**: recall +0.153, precision -0.024, fine top-1 +0.097, oracle -0.039, greedy -0.030, T=1.0 -0.050.
+  It does what the theory says one-step, then over-corrects (cells/row 1.59 -> 2.08; 16th predicted 19 vs
+  reference 1440 while 64th is 226 vs 3), which the F1 penalises.
+- **aux density loss**: recall -0.020, precision +0.006, fine top-1 +0.034, oracle -0.017, greedy -0.000,
+  T=1.0 +0.007, rows +50. The only arm with no downside: small gains, no over-prediction.
+- **difficulty dropout**: recall -0.107, precision +0.030, fine top-1 +0.046, oracle -0.043, greedy -0.009.
+  It makes the model conservative (cells/row 1.59 -> 1.24) and does not fix the difficulty sweep, which stays
+  non-monotone in density while fine-percent rises with difficulty.
+
+Three conclusions, in order of confidence:
+
+1. **The objective knobs do not fix free-running generation.** Rows/chart is 497-575 in every arm against a
+   reference of ~2296 per chart worth of events; the deficit is upstream of all three.
+2. **The factored head improves one-step but not the decode.** Its oracle F1 is the best of the older arms
+   (0.304 vs the single-head baseline's 0.258), yet rows/bar is 4.40 vs the baseline's 8.39.
+3. **The old baseline comparison is confounded on three axes** - single vs factored head, joint vs marginal
+   decode, and note-span vs audio-span window. The 0.42 -> 0.11 greedy drop cannot be assigned to any one of
+   them from these runs. Isolating them is the next experiment, starting with the window (one flag) and the head
+   (a single-head fallback flag).
 
 ---
 

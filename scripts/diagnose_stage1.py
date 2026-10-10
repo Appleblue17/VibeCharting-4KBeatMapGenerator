@@ -40,6 +40,7 @@ from vc4k.model import STATE_CLASSES
 from vc4k.osu import load
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.timing import TimingSchedule, has_sane_timing
+from vc4k.rhythm import merge_onset_reports, onset_report, onset_slots
 from vc4k.tokenizer import BAR, HEAD_POS_BASE, NONE, POS, R, from_ids
 from vc4k.train import build_model, resolve_device
 
@@ -83,7 +84,8 @@ def build_examples(args, split: str, count: int):
             if not args.crop and len(mel) // args.conv_stride > args.max_enc_tokens:
                 continue
             example = whole_song_example(
-                beatmap, schedule, mel, difficulty=read_difficulty(folder)
+                beatmap, schedule, mel, difficulty=read_difficulty(folder),
+                window=args.window,
             )
         except Exception as error:  # noqa: BLE001 - mirror the trainer's skip-on-error
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
@@ -223,6 +225,15 @@ def diagnose_example(model, example, args):
     )
     greedy_pred = from_ids(generated_heads, generated_states)
     greedy_report = evaluate_tokens(greedy_pred, reference)
+    greedy_onset = onset_report(
+        onset_slots(greedy_pred, example.bar_slots),
+        onset_slots(reference, example.bar_slots),
+    )
+    greedy_onset_tol = onset_report(
+        onset_slots(greedy_pred, example.bar_slots),
+        onset_slots(reference, example.bar_slots),
+        tolerance=1,
+    )
 
     generated_ids = [int(h) for h in generated_heads]
     reference_ids = [int(h) for h in example.head_ids]
@@ -252,6 +263,7 @@ def diagnose_example(model, example, args):
         "confusion": confusion,
         "gen_rows": rows_per_bar(generated_ids), "ref_rows": rows_per_bar(reference_ids),
         "tf_report": tf_report, "greedy_report": greedy_report,
+        "greedy_onset": greedy_onset, "greedy_onset_tol": greedy_onset_tol,
         "greedy_pred": greedy_pred, "reference": reference, "generation": generation,
     }
 
@@ -264,6 +276,7 @@ def run_split(model, args, split: str):
         print("no examples found")
         return
     accuracies, tf_reports, greedy_reports = [], [], []
+    greedy_onsets, greedy_onsets_tol = [], []
     class_accuracies = {"BAR": [], "POS": []}
     position_sum = Counter()
     position_count = Counter()
@@ -301,6 +314,8 @@ def run_split(model, args, split: str):
         generation_total.update(result["generation"])
         tf_reports.append(result["tf_report"])
         greedy_reports.append(result["greedy_report"])
+        greedy_onsets.append(result["greedy_onset"])
+        greedy_onsets_tol.append(result["greedy_onset_tol"])
         for _, pos, _, _ in events(result["greedy_pred"]):
             predicted_subdiv[subdivision_of(pos)] += 1
         for _, pos, _, _ in events(result["reference"]):
@@ -389,6 +404,14 @@ def run_split(model, args, split: str):
     print("  empty bars: reference {}   generated {}".format(
         ref_rows_hist.get(0, 0), gen_rows_hist.get(0, 0)))
 
+    onset = merge_onset_reports(greedy_onsets)
+    onset_tol = merge_onset_reports(greedy_onsets_tol)
+    print("\n--- row-onset metrics, greedy vs reference (columns and key kind ignored) ---")
+    print("  onset precision {:.4f}  recall {:.4f}  F1 {:.4f}   rows generated/reference {} / {}  (ratio {:.2f})".format(
+        onset["precision"], onset["recall"], onset["f1"],
+        onset["predicted"], onset["reference"], onset["count_ratio"]))
+    print("  onset F1 within 1 slot (1/48 beat): {:.4f}".format(onset_tol["f1"]))
+
     print("\n--- oracle-argmax F1 (true prefix) ---")
     print(format_report(merge_reports(tf_reports)))
     print("\n--- fixed-length greedy F1 ({} bars) ---".format(
@@ -418,10 +441,12 @@ def temperature_sweep(model, examples, args):
     print("\n--- temperature sweep ({} charts, top_k={}) ---".format(len(examples), args.top_k))
     print("  reference: {:.1f} events/chart, fine(16th+) {:.1f}%".format(
         total_reference / len(examples), 100 * fine_reference / max(1, total_reference)))
-    print("  {:>5s}  {:>9s}  {:>12s}  {:>11s}  {:>10s}  {:>11s}".format(
-        "T", "micro-F1", "events/chart", "fine(16th+)", "cells/row", "rows/chart"))
+    print("  {:>5s}  {:>9s}  {:>12s}  {:>11s}  {:>10s}  {:>11s}  {:>9s}  {:>9s}  {:>9s}".format(
+        "T", "micro-F1", "events/chart", "fine(16th+)", "cells/row", "rows/chart",
+        "onset P", "onset R", "onset F1"))
     for value in values:
         reports = []
+        onset_reports = []
         total_events = 0
         fine_events = 0
         cells = 0
@@ -436,6 +461,10 @@ def temperature_sweep(model, examples, args):
             )
             tokens = from_ids(heads, states)
             reports.append(evaluate_tokens(tokens, reference))
+            onset_reports.append(onset_report(
+                onset_slots(tokens, example.bar_slots),
+                onset_slots(reference, example.bar_slots),
+            ))
             for token in tokens:
                 if token.kind == POS:
                     count = sum(1 for state in token.states if state != NONE)
@@ -445,10 +474,12 @@ def temperature_sweep(model, examples, args):
                     if subdivision_of(token.pos) not in ("quarter", "8th"):
                         fine_events += count
         merged = merge_reports(reports)
-        print("  {:>5.2f}  {:>9.4f}  {:>12.1f}  {:>10.1f}%  {:>10.2f}  {:>9.2f}".format(
+        merged_onset = merge_onset_reports(onset_reports)
+        print("  {:>5.2f}  {:>9.4f}  {:>12.1f}  {:>10.1f}%  {:>10.2f}  {:>9.2f}  {:>9.4f}  {:>9.4f}  {:>9.4f}".format(
             value, merged.overall, total_events / len(examples),
             100 * fine_events / max(1, total_events), cells / max(1, rows),
-            rows / len(examples)))
+            rows / len(examples), merged_onset["precision"], merged_onset["recall"],
+            merged_onset["f1"]))
 
 
 def difficulty_sweep(model, examples, args):
@@ -485,6 +516,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", default="data/vc4k/samples")
     parser.add_argument("--cache", default="data/vc4k/mel")
+    parser.add_argument("--window", default="audio", choices=("audio", "notes"),
+                        help="must match the checkpoint's training window")
     parser.add_argument("--out", default="data/vc4k/out/first.pt")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--cached-only", action="store_true",

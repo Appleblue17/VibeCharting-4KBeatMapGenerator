@@ -1,0 +1,38 @@
+# Window-isolation arm: identical to arm A control (no weighting/aux/dropout, factored head) except the
+# whole-song training span is the note span instead of the audio span. Isolates the ISS-10 window change.
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/abl_window_notes.pt"
+
+cached_only = true
+limit = 400
+seed = 0
+steps = 600
+
+d_model = 160
+layers = 3
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 4
+amp = true
+max_enc_tokens = 8192
+
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.0
+difficulty_dropout = 0.0
+difficulty_in_decoder = false
+window = "notes"
+
+log_every = 100
+save_every = 300
+val_every = 300
+val_loss_examples = 8
+eval_examples = 8
+eval_temperature = 1.0

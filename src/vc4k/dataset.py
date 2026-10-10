@@ -178,6 +178,7 @@ def whole_song_example(
     *,
     difficulty: float = 0.0,
     last_bar: int | None = None,
+    window: str = "audio",
 ) -> Example:
     """One example covering the whole song (the design's training sequence).
 
@@ -187,12 +188,22 @@ def whole_song_example(
     does the same (generate.py), so training on the note span alone left a chart's trailing bars
     - often digital silence after the outro - outside the training distribution and the model
     filled them with notes. Including them teaches the empty-bar and closing-BAR pattern.
+
+    window="notes" restores the old note-span behaviour. It exists only as an ablation control: the two
+    spans differ for every chart with a trailing outro, so a comparison across them isolates that change.
     """
     first = first_bar_of(beatmap, schedule)
     by_bar = tokens_by_bar(encode_tokens(beatmap, schedule), first)
     note_last = max(by_bar) if by_bar else first
     audio_last = schedule.bar_and_beat((len(mel) - 1) / R)[0] if len(mel) else note_last
-    last = max(note_last, audio_last) if last_bar is None else last_bar
+    if last_bar is not None:
+        last = last_bar
+    elif window == "audio":
+        last = max(note_last, audio_last)
+    elif window == "notes":
+        last = note_last
+    else:
+        raise ValueError("window must be 'audio' or 'notes'")
     n_bars = last - first + 1
     heads, states = to_ids(crop_tokens(by_bar, first, n_bars))
     return Example(

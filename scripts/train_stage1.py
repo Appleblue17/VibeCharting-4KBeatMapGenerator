@@ -207,6 +207,9 @@ def main() -> int:
     parser.add_argument("--cached-only", action="store_true",
                         help="skip charts whose mel is not already cached instead of generating "
                              "it, so a run uses the existing mel cache without writing more")
+    parser.add_argument("--window", default="audio", choices=("audio", "notes"),
+                        help="whole-song training span: 'audio' (to the end of the audio, default) or "
+                             "'notes' (to the last bar with a note; ablation control only)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto",
                         help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
@@ -301,7 +304,8 @@ def main() -> int:
                 )
             else:
                 examples = [whole_song_example(
-                    beatmap, schedule, mel, difficulty=read_difficulty(folder)
+                    beatmap, schedule, mel, difficulty=read_difficulty(folder),
+                    window=args.window,
                 )]
         except Exception as error:
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))

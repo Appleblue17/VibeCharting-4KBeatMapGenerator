@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from vc4k.audio import R
 from vc4k.dataset import (
@@ -137,6 +138,19 @@ def test_whole_song_example_records_per_bar_activity():
     example = whole_song_example(text, schedule, mel)
     assert example.n_bars == 4
     assert example.bar_activity == [2, 0, 1, 0]
+
+
+def test_whole_song_example_window_controls_the_span():
+    text = chart("64,192,0,1,0,0:0:0:0:\n")
+    schedule = schedule_of(text)
+    mel = np.zeros((48 * 4 * 4, 80), dtype=np.float32)   # four bars of audio
+    audio = whole_song_example(text, schedule, mel, window="audio")
+    notes = whole_song_example(text, schedule, mel, window="notes")
+    assert audio.n_bars == 4          # to the end of the audio
+    assert notes.n_bars == 1          # to the last bar that holds a note
+    assert notes.mel.shape[0] == 48 * 4
+    with pytest.raises(ValueError):
+        whole_song_example(text, schedule, mel, window="nonsense")
 
 
 def test_examples_for_chart_shapes_and_roundtrip():
