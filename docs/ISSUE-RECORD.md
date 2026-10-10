@@ -40,6 +40,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-20](#iss-20) | Ops | `rsync.sh` needs an explicit remote spec; venv path | Fixed |
 | [ISS-21](#iss-21) | Evaluation | event-F1 understates rhythm; add a row-onset metric | Fixed |
 | [ISS-22](#iss-22) | Decoding | Cached decoder ignored `difficulty_in_decoder`; distorted every encoder-only model | Fixed |
+| [ISS-23](#iss-23) | Objective | Audio onset alignment is not rewarded; auxiliary designed, postponed | Open |
 
 ---
 
@@ -665,6 +666,33 @@ is single-head with a 769-way `head_weight`; the per-factor adjustment has no we
 terms are added, so the cached path cannot drift from `forward()` again. The bug survived because
 `_generate_cached` had duplicated that construction and the cached-vs-uncached regression test only covered the
 default (`did=True`) model, which is why 145 tests passed throughout.
+
+<a id="iss-23"></a>
+## ISS-23 - Audio onset alignment is not rewarded by the objective (designed, postponed)
+
+**Motivation (ISS-15).** The model's note density barely tracks the audio: per-second note count vs audio-RMS
+correlation is 0.01 / -0.14 / 0.47 for the model against 0.71 / 0.58 / 0.68 for humans, and replacing the
+audio with digital silence changes 65-80% of the notes. Per-token CE is minimised by the difficulty-
+conditional marginal, which is largely audio-independent, so nothing in the current loss
+(`struct CE + pos CE + state CE + aux density`) rewards *where in the audio* a row lands - the aux term only
+asks the encoder to predict notes-per-bar.
+
+**Proposed auxiliary.** Add an onset-alignment term that ties the decoder's row output to the audio's local
+onset/energy structure, e.g. a per-slot onset head on the encoder (predicting a locally normalised
+onset-strength envelope) whose loss is a correlation/BCE term clipped so it cannot dominate the token loss;
+or an alignment term between the per-bar POS-row mass and the bar's onset energy. This is the finer-grained
+successor to the bar-density aux, which only produced small gains (ISS-08 / ISS-22 tables).
+
+**Caveat - the obvious target is noisy.** The offline probe `data/vc4k/probe/onset_align.py` (librosa onset
+envelope) found *lower* mean onset strength at human notes than at uniformly random times (ratio 0.75-0.83,
+13.7-14.9% of notes above the random mean) on three charts. The uniform-time control is biased toward loud
+sections, but the result also shows a naive envelope does not separate human rows from chance, so any
+auxiliary must normalise locally (per-bar or per-phrase) and be validated on the row-onset metric, not on the
+auxiliary loss itself.
+
+**Status.** Designed, not implemented; deliberately **postponed to after the next formal run** so that run's
+objective stays the validated one. If it lands it becomes its own ablation arm (an aux-weight sweep) scored
+with `scripts/onset_compare.py`.
 
 ---
 ## Appendix - Class weighting and logit adjustment
