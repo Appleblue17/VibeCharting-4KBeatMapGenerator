@@ -1,5 +1,5 @@
-# The full Stage-1 run. Launch with scripts/hpc/formal.sbatch, which only supplies the Slurm
-# resources and the config path.
+# The full Stage-1 run (fresh, factored head). Launch with scripts/hpc/formal2.sbatch, which only
+# supplies the Slurm resources; this config is the single source of truth.
 #
 #   python scripts/train_stage1.py --config configs/formal.toml
 
