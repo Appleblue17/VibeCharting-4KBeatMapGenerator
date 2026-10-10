@@ -38,6 +38,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-18](#iss-18) | Ops | Shell `while read` over a file corrupted sample folder names | Fixed |
 | [ISS-19](#iss-19) | Ops | Shared disk 95% full -> `--cached-only` | Worked around |
 | [ISS-20](#iss-20) | Ops | `rsync.sh` needs an explicit remote spec; venv path | Fixed |
+| [ISS-21](#iss-21) | Evaluation | event-F1 understates rhythm; add a row-onset metric | Fixed |
 
 ---
 
@@ -527,6 +528,51 @@ the cache deliberately rather than dropping `--cached-only`.
 
 ---
 
+<a id="iss-21"></a>
+## ISS-21 - Event-level F1 understates rhythm (row-onset metric added)
+
+**Symptom.** Every model scores 0.11-0.28 on the event metric while producing charts that, played back, get
+most of the rhythm right.
+
+**Root cause (of the metric, not the model).** evaluate.py keys an event by (bar, pos, column, kind) against ONE
+reference chart. For a many-to-one target that (a) charges every valid alternative chart as false positives,
+(b) mixes placement error with rhythm error, and (c) is dominated by the common subdivisions (quarter is ~52% of
+events), so a quarter-note metronome already scores ~0.29.
+
+**Resolution.** vc4k.rhythm compares only ROW ONSETS - the global grid slot of each POS row, columns and key kind
+ignored - and reports precision (over-prediction), recall (under-generation), F1 and the raw count ratio, at
+tolerance 0 and 1 slot. Wired into diagnose_stage1.py (greedy and the temperature sweep) and scripts/onset_compare.py.
+
+**Measured: 8 diverse val charts (one per beatmapset), local CPU inference, each model on its own training window.**
+
+| model | T | event-F1 | onset-F1 | onset-P | onset-R | rows gen/ref |
+|---|---|---|---|---|---|---|
+| baseline schema_fixed (single head, notes, 1200 st) | 0.0 | 0.2064 | 0.7598 | 0.8637 | 0.6782 | 5158/6569 |
+| baseline | 1.0 | 0.2076 | 0.6867 | 0.6806 | 0.6930 | 6688/6569 |
+| latest obj_debug2 (factored head, audio, 900 st) | 0.0 | 0.1150 | 0.4827 | 0.6138 | 0.3978 | 4257/6569 |
+| latest | 1.0 | 0.0322 | 0.2613 | 0.3806 | 0.1990 | 3434/6569 |
+| formal formal.pt (single head, notes, 20000 st) | 0.0 | 0.2786 | 0.7785 | 0.8165 | 0.7438 | 5984/6569 |
+| formal | 1.0 | 0.1390 | 0.6388 | 0.5798 | 0.7112 | 8058/6569 |
+
+**Conclusions.**
+
+1. Onset-F1 is **2.7-4.9x** event-F1 for every model: the models get most of the rhythm right and the event
+   metric does not show it. The concern that event-F1 misrepresents performance is confirmed.
+2. **The ranking does not reverse**: formal (0.7785) > baseline (0.7598) >> latest (0.4827) at T=0. The new
+   pipeline really is weaker at rhythm, not merely "different but valid".
+3. **Under-generation is real but not universal.** On 8 diverse songs the baseline already under-produces rows
+   (recall 0.6782, ratio 0.79), the formal model is near-balanced (0.7438, 0.91) and the latest new-pipeline
+   model is severe (0.3978, 0.65). Sampling raises the baseline/formal row ratio (1.02, 1.23) but makes the
+   latest worse (0.52).
+4. Event-F1 and onset-F1 agree on the ordering, so the earlier ablation conclusions are not invalidated by the
+   metric change - but the absolute quality of the rhythm is far better than event-F1 suggested.
+
+**Caveat.** latest vs formal confounds the pipeline change with scale (900 vs 20000 steps, 319 vs 7702 charts).
+The clean pipeline pair is baseline vs latest, and it still favours the old pipeline. The obvious follow-up is to
+score the ablation arms (A/B/C/D and the window arm) with onset_compare.py - local inference, no submission - so
+the head, the window and the objective are separated under the better metric.
+
+---
 ## Appendix - Class weighting and logit adjustment
 
 Notation: `P(y|x)` is the true conditional, `p_theta(y|x)` the model, `w_y > 0` per-class weights, `pi_y` the class
