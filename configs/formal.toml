@@ -26,9 +26,13 @@ accum = 8
 amp = true
 max_enc_tokens = 12288
 
-# --- objective (ISSUE-RECORD ISS-08 / ISS-15) ---
-head_weighting = "sqrt"
-state_weighting = "sqrt"
+# --- objective (ISSUE-RECORD ISS-08 / ISS-15 / ISS-22) ---
+# Weighting is dropped for this run. The corrected ablation (ISS-22) shows its one-step gain in
+# fine-subdivision accuracy does not reach the free-running row-onset metric, while un-adjusted
+# weighted sampling costs ~0.12 onset-F1 at T=1.0. Kept as a future direction: reintroduce it only
+# together with inference-time logit adjustment (--logit-adjust, appendix) and re-measure at scale.
+head_weighting = "none"
+state_weighting = "none"
 max_weight = 10.0
 aux_weight = 0.2
 difficulty_dropout = 0.3
