@@ -37,9 +37,10 @@ state_weighting = "none"
 max_weight = 10.0
 aux_weight = 0.2
 difficulty_dropout = 0.3
-# Under A/B (configs/abl_formal_did_on|off.toml): all old models used true, all corrected arms used
-# false. Set this to the winner before launch.
-difficulty_in_decoder = false
+# A/B (configs/abl_formal_did_on|off.toml, 8 diverse charts, 600 steps): true 0.6431 vs false 0.5721
+# at T=0, and 0.6599 vs 0.6692 at T=1.0 - true wins greedy by 0.071 and ties sampling, so the decoder
+# keeps the difficulty bias. (All old models used true; all corrected ablation arms used false.)
+difficulty_in_decoder = true
 
 # --- reporting ---
 log_every = 25

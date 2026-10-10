@@ -480,6 +480,13 @@ density correlation, and it uses the head weighting that regression-tested badly
 difficulty dropout need an isolated ablation (aux on/off, dropout on/off) on top of a decode that is not already
 broken, and a longer/larger run. Do not conclude the density loss does not work yet.
 
+**Decoder difficulty-bias A/B (pre-flight, 8 diverse charts, 600 steps, unweighted + aux + dropout).** The
+corrected ablation never isolated `difficulty_in_decoder`: every old model used true, every ablation arm used
+false. Running the exact next-formal objective with only that flag changed gives onset-F1 **true 0.6431 /
+false 0.5721 at T=0**, and **0.6599 / 0.6692 at T=1.0**. The decoder-side difficulty bias wins greedy by
+0.071 and is within noise under sampling, so the next run keeps it on (`configs/formal.toml`). Jobs 12967318
+(on) and 12967358 (off); the plain no-knob control scored 0.6523 / 0.6417 on the same charts.
+
 ---
 
 <a id="iss-16"></a>
