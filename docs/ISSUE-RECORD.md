@@ -39,6 +39,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-19](#iss-19) | Ops | Shared disk 95% full -> `--cached-only` | Worked around |
 | [ISS-20](#iss-20) | Ops | `rsync.sh` needs an explicit remote spec; venv path | Fixed |
 | [ISS-21](#iss-21) | Evaluation | event-F1 understates rhythm; add a row-onset metric | Fixed |
+| [ISS-22](#iss-22) | Decoding | Cached decoder ignored `difficulty_in_decoder`; distorted every encoder-only model | Fixed |
 
 ---
 
@@ -571,6 +572,91 @@ tolerance 0 and 1 slot. Wired into diagnose_stage1.py (greedy and the temperatur
 The clean pipeline pair is baseline vs latest, and it still favours the old pipeline. The obvious follow-up is to
 score the ablation arms (A/B/C/D and the window arm) with onset_compare.py - local inference, no submission - so
 the head, the window and the objective are separated under the better metric.
+
+**Correction (ISS-22).** The `latest` rows above were measured with a decoder bug: the cached path applied a
+`difficulty_in_decoder` bias the model never trained with. Re-decoded correctly, `obj_debug2` scores onset-F1
+**0.7225** at T=0 (not 0.4827) on 6 diverse charts, against baseline 0.7457. Conclusion 2 below - "the new
+pipeline really is weaker at rhythm" - overstates a decode artefact; the real remaining regression is at
+sampling temperature, and it is concentrated in the weighted models. See ISS-22 for the corrected table.
+
+---
+<a id="iss-22"></a>
+## ISS-22 - Cached decoder ignored the difficulty-in-decoder flag
+
+**Symptom.** After the weighting/aux/dropout objective landed, free-running generation looked far worse than
+the one-step metrics: `obj_debug2` (factored head, 900 steps) scored onset-F1 0.4827 while the old single-head
+baseline scored 0.7598 (ISS-21), even though its teacher-forced numbers were healthy (BAR 0.814, fine top-1
+0.602). The gap looked like a modelling regression in the new pipeline.
+
+**Root cause.** `VC4KModel._generate_cached` builds each decoder step's input tensor by hand instead of calling
+`forward()`. When the optional decoder-side difficulty bias was introduced (`difficulty_in_decoder`, 278c1cf,
+ISS-15), only `forward()` was guarded; the cached path kept `x = x + self.diff(difficulty)`. `generate()` uses
+the cache by default, so **every checkpoint trained with `--no-difficulty-in-decoder`** - the objective
+ablation (A/B/C/D), the window arm and both `obj_debug` runs - was decoded with a conditioning term it never
+saw. The flag-on models (schema_fixed, formal) were untouched, so the damage looked like it came from the new
+pipeline, and the ablation compared corrupted new models against an uncorrupted old one.
+
+**Evidence.** 3 diverse val charts, local CPU, cached (`use_cache=True`, the default) vs uncached:
+
+| model | T | decode | onset-F1 | onset-P | onset-R | rows gen/ref |
+|---|---|---|---|---|---|---|
+| obj_debug2 (did=False) | 0.0 | cached (bug) | 0.4782 | 0.6114 | 0.3926 | 1899/2957 |
+| obj_debug2 | 0.0 | uncached | **0.7130** | 0.6986 | 0.7281 | 3082/2957 |
+| obj_debug2 | 1.0 | cached (bug) | 0.2600 | 0.3856 | 0.1961 | 1504/2957 |
+| obj_debug2 | 1.0 | uncached | **0.4953** | 0.5512 | 0.4498 | 2413/2957 |
+| baseline (did=True) | 0.0 | cached | 0.7811 | 0.8272 | 0.7399 | 2645/2957 |
+| baseline | 0.0 | uncached | 0.7811 | 0.8272 | 0.7399 | 2645/2957 |
+
+The stray bias added an "advance to the next bar" pressure, so the buggy decode emitted ~40% fewer rows than
+the reference: the apparent under-generation was largely this. The baseline is bit-identical either way,
+which confirms the cache path is otherwise exact.
+
+**Fix.** Guard the cached input with `self.difficulty_in_decoder` (968c6f8) and add
+`test_cached_generate_respects_an_encoder_only_difficulty`. 145 tests pass.
+
+**Corrected objective ablation.** 6 diverse val charts, one per beatmapset (reference 4813 rows), local CPU,
+fixed code. onset-F1 at T=0 and T=1.0, and T=1.0 with `--logit-adjust`:
+
+| model | head | steps | knobs | window | T=0 | T=1.0 | T=1.0 + logit-adjust |
+|---|---|---|---|---|---|---|---|
+| formal | single | 20000 | - | notes | 0.7935 | 0.5954 | - |
+| baseline schema_fixed | single | 1200 | - | notes | 0.7457 | 0.6596 | - |
+| obj_debug2 | factored | 900 | w+aux+dd | audio | 0.7225 | 0.4802 | **0.6438** |
+| obj_debug | single | 900 | w+aux+dd | audio | 0.6548 | 0.4441 | - |
+| B_weight | factored | 600 | weight | audio | 0.6446 | 0.5182 | **0.6431** |
+| A_control | factored | 600 | - | audio | 0.6420 | 0.6388 | 0.6388 |
+| C_aux | factored | 600 | aux | audio | 0.6329 | 0.6525 | 0.6525 |
+| W_notes | factored | 600 | - | notes | 0.6221 | 0.6581 | - |
+| D_dropout | factored | 600 | dropout | audio | 0.6021 | 0.6709 | - |
+
+(`obj_debug` is single-head with a 769-way `head_weight`; the per-factor adjustment has no weights for it, so
+its adjusted column is not defined.)
+
+**Conclusions.**
+
+1. **The "collapse" was the bug.** With the fix, baseline 0.7457 vs obj_debug2 0.7225 at T=0 - a gap of 0.023,
+   not 0.27. The new pipeline is close to the old one, and the ISS-21 conclusion that it "really is weaker at
+   rhythm" was an artefact.
+2. **The remaining regression is sampling, not greedy, and it is exactly the un-corrected weighting.** Every
+   unweighted arm holds ~0.64-0.67 at T=1.0, while the weighted models fall to 0.44-0.52. Subtracting `log w`
+   before the softmax (`--logit-adjust`) restores B_weight 0.5182 -> 0.6431 and obj_debug2 0.4802 -> 0.6438,
+   matching the unweighted arms to within noise. Greedy is unaffected because the argmax of `P * w` can still
+   be `argmax P`; the temperature sweep exposes the miscalibration. The appendix predicted this; the
+   measurement now closes it.
+3. **The buggy arm conclusions do not survive.** Under the fixed + adjusted measurement, dropout is the best
+   T=1.0 arm (0.6709), then note-span (0.6581 vs audio 0.6388) and aux (0.6525), while under greedy the
+   ordering is audio-before-notes and dropout last. The earlier "drop difficulty dropout" call was a decode
+   artefact.
+4. **Under-generation is an arm property, not a universal failure.** At T=0 the unweighted arms emit
+   2575-3055 rows against 4813 (ratio 0.53-0.63), the baseline 3804 (0.79), and `obj_debug` over-generates
+   (7723, 1.60). Logit-adjusted sampling brings the weighted models to 3671-3708 rows (0.76-0.77): row count
+   and recall move together.
+5. **Event-F1 remains unusable for selection.** The sparse under-generating arms score *higher* event-F1
+   (A_control 0.3617) than the much better baseline (0.1918), another instance of ISS-21.
+
+**Process lesson.** `_generate_cached` duplicates `forward()`'s input construction, so every later change to
+the decoder input must be mirrored there. The cached-vs-uncached regression test only covered the default
+(`did=True`) model, which is why 145 tests passed throughout.
 
 ---
 ## Appendix - Class weighting and logit adjustment

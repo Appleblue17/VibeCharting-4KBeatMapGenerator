@@ -60,7 +60,9 @@ def load_model(path):
     # Checkpoints after the --window flag record it; the call site can also force one, because the
     # two older runs (schema_fixed, formal) predate both the flag and the audio-span fix.
     window = config.get("window", "audio")
-    return model, config, window, head_mode
+    weights = {name: checkpoint.get(name) for name in
+               ("struct_weight", "pos_weight", "state_weight")}
+    return model, config, window, head_mode, weights
 
 
 def val_folders(width, limit, seed):
@@ -91,6 +93,9 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--band", type=int, default=16)
     parser.add_argument("--enc-band", type=int, default=64)
+    parser.add_argument("--logit-adjust", action="store_true",
+                        help="sample from softmax(logits - log w) using the weights stored in the "
+                             "checkpoint, so a weighted-trained position head samples from P(y|x)")
     args = parser.parse_args()
 
     temperatures = [float(v) for v in args.temperatures.split(",") if v.strip()]
@@ -123,7 +128,7 @@ def main() -> int:
             name, path, forced_window = parts
         else:
             raise SystemExit("checkpoint must be name=path or name=path=window, got " + spec)
-        model, config, window, head = load_model(path)
+        model, config, window, head, weights = load_model(path)
         if forced_window:
             window = forced_window
         print("\n{}  {}  window={}  head={}  charts={}".format(
@@ -141,6 +146,8 @@ def main() -> int:
                     mel_t, difficulty, bars=example.n_bars, meter=example.meter,
                     band=args.band, enc_band=args.enc_band, bar_slots=example.bar_slots,
                     temperature=temperature, seed=args.seed,
+                    struct_weight=weights["struct_weight"], pos_weight=weights["pos_weight"],
+                    state_weight=weights["state_weight"], logit_adjust=args.logit_adjust,
                 )
                 tokens = from_ids(heads, states)
                 event_reports.append(evaluate_tokens(tokens, reference))

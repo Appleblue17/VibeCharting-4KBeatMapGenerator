@@ -181,6 +181,26 @@ def test_cached_generate_matches_uncached_with_full_attention():
     assert cached == uncached
 
 
+def test_cached_generate_respects_an_encoder_only_difficulty():
+    # Regression (ISS-22): the cached decoder builds its input tensor by hand, so it must mirror
+    # forward()'s difficulty_in_decoder guard. Otherwise an encoder-only model is decoded with a
+    # decoder-side bias it never trained on, which distorted free-running generation.
+    torch.manual_seed(3)
+    model = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                      conv_stride=4, dropout=0.0, difficulty_in_decoder=False)
+    model.eval()
+    mel = torch.randn(1, 64, 80)
+    difficulty = torch.full((1, 1), 5.0)
+
+    cached = model.generate(mel, difficulty, bars=2, max_steps=10, meter=4,
+                            band=4, enc_band=8, use_cache=True)
+    uncached = model.generate(mel, difficulty, bars=2, max_steps=10, meter=4,
+                              band=4, enc_band=8, use_cache=False)
+
+    assert cached[0] == uncached[0]
+    assert cached[1] == uncached[1]
+
+
 def test_encoder_adds_one_summary_token_per_bar():
     model = tiny_model()
     mel = torch.randn(1, 384, 80)  # 2 bars of 4/4; stride 4 -> 96 audio tokens

@@ -756,7 +756,11 @@ class VC4KModel(nn.Module):
             x = self.head_emb(torch.tensor([[previous_head]], device=device))
             x = x + self._state_input(torch.tensor([[states[-1]]], device=device))
             x = x + self.dec_pos(torch.tensor([position], device=device))
-            x = x + self.diff(difficulty).unsqueeze(1)
+            # Mirror forward(): the decoder-side difficulty bias is optional, so the hand-built
+            # cached input must honour the same flag or an encoder-only model is decoded with a
+            # conditioning term it never trained on.
+            if self.difficulty_in_decoder:
+                x = x + self.diff(difficulty).unsqueeze(1)
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)
