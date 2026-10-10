@@ -58,6 +58,9 @@ def main() -> int:
                         help="restrict sampling to the top-k logits per step (0 = all)")
     parser.add_argument("--seed", type=int, default=0,
                         help="seed for sampled decoding, for reproducible output")
+    parser.add_argument("--role-decode", default="marginal", choices=("marginal", "joint"),
+                        help="how the factored head picks BAR vs POS: marginal (decide the role from "
+                             "p(s), then the position) or joint (argmax the joint token distribution)")
     parser.add_argument("--logit-adjust", action="store_true",
                         help="sample from softmax(logits - log w) to undo weighted-CE reweighting "
                              "(weights come from the checkpoint; see ISSUE-RECORD appendix)")
@@ -145,6 +148,7 @@ def main() -> int:
             pos_weight=pos_weight,
             state_weight=state_weight,
             logit_adjust=args.logit_adjust,
+            role_decode=args.role_decode,
         )
         collect(from_ids(heads, states), first)
         print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))

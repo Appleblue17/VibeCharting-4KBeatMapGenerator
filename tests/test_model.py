@@ -267,6 +267,27 @@ def test_difficulty_in_decoder_flag_controls_the_decoder_bias():
     assert off.encode(mel, torch.zeros(1, 1)).shape == off.encode(mel, torch.full((1, 1), 5.0)).shape
 
 
+def test_marginal_role_decode_differs_from_joint_when_the_position_head_is_flat():
+    model = tiny_model()
+    struct_logits = torch.log(torch.tensor([0.3, 0.7])).view(1, 1, 2)
+    pos_logits = torch.zeros(1, 1, model.max_pos)          # uniform position head
+    state_logits = torch.zeros(1, 1, 4, 5)
+    struct_lp, pos_lp = model.head_factors(struct_logits, pos_logits)
+
+    # Joint argmax asks "is BAR more likely than the single best POS_p?". With max_pos uniform
+    # positions every P(POS_p) ~ 0.7/max_pos, far below P(BAR)=0.3, so it picks BAR even though
+    # P(POS) = 0.7. That is the bias the marginal decode removes.
+    joint = model.head_log_probs(struct_logits, pos_logits)
+    assert int(joint.argmax(-1)) == HEAD_BAR
+
+    # Marginalising the position out gives P(POS) = 0.7, so the role decision is POS.
+    nxt, _ = model._pick_next_marginal(
+        struct_lp[0, -1], pos_lp[0, -1], state_logits,
+        max_pos=model.max_pos, temperature=0.0,
+    )
+    assert nxt >= HEAD_POS_BASE
+
+
 def test_max_pos_for_bar_follows_the_bar_being_written():
     model = tiny_model()
     spans = [192, 336, 144]               # 4/4, 7/4, 3/4

@@ -365,11 +365,8 @@ class VC4KModel(nn.Module):
         return struct_logits, pos_logits, state_logits
 
     @staticmethod
-    def head_log_probs(struct_logits, pos_logits, struct_log=None, pos_log=None):
-        """Joint log p over [BAR, POS_0, ..., POS_{max_pos-1}] from the factored head.
-
-        log p(BAR)   = log softmax(struct)[0]
-        log p(POS_p) = log softmax(struct)[1] + log softmax(pos)[p]
+    def head_factors(struct_logits, pos_logits, struct_log=None, pos_log=None):
+        """Normalised log-factors (log p(s), log p(p)) of the factored head.
 
         struct_log / pos_log apply inference-time logit adjustment (subtract log w) to each factor
         separately. That separation is the point: the position weights never touch the structural
@@ -379,8 +376,20 @@ class VC4KModel(nn.Module):
             struct_logits = struct_logits - struct_log
         if pos_log is not None:
             pos_logits = pos_logits - pos_log
-        struct = F.log_softmax(struct_logits, dim=-1)
-        pos = F.log_softmax(pos_logits, dim=-1)
+        return F.log_softmax(struct_logits, dim=-1), F.log_softmax(pos_logits, dim=-1)
+
+    @classmethod
+    def head_log_probs(cls, struct_logits, pos_logits, struct_log=None, pos_log=None):
+        """Joint log p over [BAR, POS_0, ..., POS_{max_pos-1}] from the factored head.
+
+        log p(BAR)   = log p(s=BAR)
+        log p(POS_p) = log p(s=POS) + log p(p)
+
+        Used by the joint decode and the diagnostics. _pick_next_marginal works from the factors
+        directly, because the role decision must marginalise the position out rather than maximise
+        over it: a joint argmax is biased against the 768-way POS factor.
+        """
+        struct, pos = cls.head_factors(struct_logits, pos_logits, struct_log, pos_log)
         return torch.cat([struct[..., 0:1], struct[..., 1:2] + pos], dim=-1)
 
     @staticmethod
@@ -466,6 +475,14 @@ class VC4KModel(nn.Module):
         )
         if nxt == HEAD_BAR:
             return nxt, [0] * COLUMNS
+        return nxt, self._pick_states(
+            state_logits, open_holds, sampling, temperature, top_k, generator, state_log
+        )
+
+    def _pick_states(
+        self, state_logits, open_holds, sampling, temperature, top_k, generator, state_log=None
+    ):
+        """Per-key states for one POS row, with the hold-transition mask (ISSUE-RECORD ISS-09)."""
         states = state_logits[0, -1].clone()
         if state_log is not None:
             states = states - state_log
@@ -488,7 +505,63 @@ class VC4KModel(nn.Module):
             row[:, NONE] = float("-inf")
             key = int(row.max(dim=-1).values.argmax())
             best[key] = int(row[key].argmax())
-        return nxt, best
+        return best
+
+    def _pick_next_marginal(
+        self,
+        struct_lp,
+        pos_lp,
+        state_logits,
+        max_pos: int,
+        used_positions=None,
+        last_pos: int = -1,
+        open_holds=(),
+        temperature: float = 0.0,
+        top_k: int = 0,
+        generator=None,
+        state_log=None,
+    ):
+        """Role-marginal head decode: choose BAR vs POS by marginalising the position out.
+
+        The joint argmax emits BAR iff P(BAR) > P(POS_p) for every p, i.e. iff
+        log p(s=POS) - log p(s=BAR) > -log max_p p(p). That penalty is at least log(max_pos) for a
+        flat position head, so a spread position factor silently forces BAR and the decoder
+        advances early. Marginalising instead gives
+        P(POS) = sum_p P(POS_p) = p(s=POS) * sum_{legal p} p(p),
+        which is p(s=POS) whenever every position is legal: the role decision becomes the
+        structural head. Sampling the joint already equals sampling this, so the mode only changes
+        greedy decoding.
+        """
+        sampling = bool(temperature and temperature > 0)
+        legal = torch.arange(pos_lp.numel(), device=pos_lp.device) < max_pos
+        if last_pos >= 0:
+            legal[: last_pos + 1] = False
+        if used_positions:
+            for position in used_positions:
+                if 0 <= position < legal.numel():
+                    legal[position] = False
+        if not bool(legal.any()):
+            return HEAD_BAR, [0] * COLUMNS
+        pos_scores = pos_lp.clone()
+        pos_scores[~legal] = float("-inf")
+        role_scores = torch.stack([
+            struct_lp[0], struct_lp[1] + torch.logsumexp(pos_scores, dim=-1)
+        ])
+        role = (
+            self._sample(role_scores, temperature, top_k, generator)
+            if sampling
+            else int(torch.argmax(role_scores))
+        )
+        if role == 0:
+            return HEAD_BAR, [0] * COLUMNS
+        chosen = (
+            self._sample(pos_scores, temperature, top_k, generator)
+            if sampling
+            else int(torch.argmax(pos_scores))
+        )
+        return HEAD_POS_BASE + chosen, self._pick_states(
+            state_logits, open_holds, sampling, temperature, top_k, generator, state_log
+        )
 
     @torch.no_grad()
     def generate(
@@ -510,6 +583,7 @@ class VC4KModel(nn.Module):
         pos_weight=None,
         state_weight=None,
         logit_adjust: bool = False,
+        role_decode: str = "marginal",
     ):
         """Decode exactly `bars` bars. Returns (head_ids, state_ids), starting with the first BAR.
 
@@ -545,17 +619,21 @@ class VC4KModel(nn.Module):
                 pos_log = torch.log(pos_weight.clamp_min(1e-8))
             if state_weight is not None:
                 state_log = torch.log(state_weight.clamp_min(1e-8))
+        if role_decode not in ("marginal", "joint"):
+            raise ValueError("role_decode must be 'marginal' or 'joint'")
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, bars=bars, max_steps=max_steps, meter=meter, band=band,
             enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
             generator=generator, struct_log=struct_log, pos_log=pos_log, state_log=state_log,
+            role_decode=role_decode,
         )
 
     @torch.no_grad()
     def _generate_uncached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
+        role_decode="marginal",
     ):
         self.eval()
         device = mel.device
@@ -573,16 +651,28 @@ class VC4KModel(nn.Module):
             struct_logits, pos_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band
             )
-            head_logits = self.head_log_probs(
-                struct_logits, pos_logits, struct_log=struct_log, pos_log=pos_log
-            )
-            nxt, best = self._pick_next(
-                head_logits, state_logits,
-                self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
-                last_pos=last_pos, open_holds=open_holds,
-                temperature=temperature, top_k=top_k, generator=generator,
-                state_log=state_log,
-            )
+            if role_decode == "marginal":
+                struct_lp, pos_lp = self.head_factors(
+                    struct_logits, pos_logits, struct_log, pos_log
+                )
+                nxt, best = self._pick_next_marginal(
+                    struct_lp[0, -1], pos_lp[0, -1], state_logits,
+                    self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
+                    last_pos=last_pos, open_holds=open_holds,
+                    temperature=temperature, top_k=top_k, generator=generator,
+                    state_log=state_log,
+                )
+            else:
+                head_logits = self.head_log_probs(
+                    struct_logits, pos_logits, struct_log=struct_log, pos_log=pos_log
+                )
+                nxt, best = self._pick_next(
+                    head_logits, state_logits,
+                    self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
+                    last_pos=last_pos, open_holds=open_holds,
+                    temperature=temperature, top_k=top_k, generator=generator,
+                    state_log=state_log,
+                )
             if nxt == HEAD_BAR:
                 emitted += 1
                 used = set()
@@ -607,6 +697,7 @@ class VC4KModel(nn.Module):
     def _generate_cached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
+        role_decode="marginal",
     ):
         self.eval()
         device = mel.device
@@ -629,17 +720,31 @@ class VC4KModel(nn.Module):
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)
-            head_logits = self.head_log_probs(
-                self.struct_out(x), self.pos_out(x), struct_log=struct_log, pos_log=pos_log
-            )
+            struct_logits = self.struct_out(x)
+            pos_logits = self.pos_out(x)
             state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
-            nxt, best = self._pick_next(
-                head_logits, state_logits,
-                self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
-                last_pos=last_pos, open_holds=open_holds,
-                temperature=temperature, top_k=top_k, generator=generator,
-                state_log=state_log,
-            )
+            if role_decode == "marginal":
+                struct_lp, pos_lp = self.head_factors(
+                    struct_logits, pos_logits, struct_log, pos_log
+                )
+                nxt, best = self._pick_next_marginal(
+                    struct_lp[0, -1], pos_lp[0, -1], state_logits,
+                    self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
+                    last_pos=last_pos, open_holds=open_holds,
+                    temperature=temperature, top_k=top_k, generator=generator,
+                    state_log=state_log,
+                )
+            else:
+                head_logits = self.head_log_probs(
+                    struct_logits, pos_logits, struct_log=struct_log, pos_log=pos_log
+                )
+                nxt, best = self._pick_next(
+                    head_logits, state_logits,
+                    self._max_pos_for_bar(bar_spans, emitted, R * meter), used,
+                    last_pos=last_pos, open_holds=open_holds,
+                    temperature=temperature, top_k=top_k, generator=generator,
+                    state_log=state_log,
+                )
             if nxt == HEAD_BAR:
                 emitted += 1
                 used = set()

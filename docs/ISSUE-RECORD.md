@@ -255,8 +255,37 @@ against `log softmax(struct)[1] + logsumexp(pos over the legal positions)`, and 
 
 **Confound to clear.** Test #2 differs from the baseline in five ways at once (weighting, aux loss, difficulty
 dropout, encoder-only difficulty, audio-span window), so the 0.42 -> 0.07 decode collapse cannot be attributed to
-the head. An ablation matrix at a fixed scale is required: {no weighting, subdivision weighting} x {aux 0/0.2} x
-{difficulty dropout 0/0.3}, all on the factored head, plus the structural-marginal decode above.
+the head. An ablation is required: one objective axis per arm at a fixed 600 steps, all on the factored head.
+### Step 1: role-marginal decode (implemented)
+
+The mathematics. With a = log p(s=BAR), b = log p(s=POS), l_p = log p(p) and sum_p exp(l_p) = 1, the factored
+joint is P(BAR) = exp(a) and P(POS_p) = exp(b + l_p). The joint argmax emits BAR iff max_p (b + l_p) < a, i.e.
+
+    joint MAP emits POS  <=>  b - a > kappa,    kappa = -max_p l_p = log(1 / max_p p(p))
+
+kappa is a peakedness penalty, and it is log(max_pos) = log 768 ~ 6.6 nats for a uniform position head. So a
+spread position factor silently forces BAR and the decoder advances early: a max over a 768-class factor leaks
+into a 2-class decision. Marginalising the position out instead gives
+
+    P(POS) = sum_p P(POS_p) = p(s=POS) * sum_{legal p} p(p) = p(s=POS) when every position is legal
+    role-marginal emits POS  <=>  b + log q > a,    q = sum_{legal p} p(p)
+
+so the role decision is exactly the structural head, and q = 0 (no legal position) forces BAR and termination.
+
+A correction to the pitch. Sampling the joint is already sampling the role marginal: the POS mass of the joint is
+p(s=POS) and its conditional is p(p). So this mode only changes greedy/argmax decoding, confirmed on obj_debug2.pt
+where the two modes are statistically identical at T=1.0.
+
+| song | joint greedy | marginal greedy | joint T=1.0 | marginal T=1.0 |
+|---|---|---|---|---|
+| 1005234 | F1 0.0680, rows/bar 4.31 | F1 0.0706, rows/bar 5.41 | F1 0.0271 | F1 0.0259 |
+| 1178017 | F1 0.0380, rows/bar 3.65 | F1 0.0432, rows/bar 3.78 | F1 0.0264 | F1 0.0301 |
+
+What this rules out. At T=1.0, where the two decodes are mathematically the same, rows/bar is still about 4 against
+a reference of about 12. The under-generation is therefore not a decode-rule artefact: it is the structural head
+becoming under-confident in free-running (rows/bar r implies p(s=POS) = r/(r+1), about 0.81 generated vs 0.93
+reference). Keep the marginal decode as a small strictly-correct improvement; the training objective remains the
+suspect, which is what the ablation tests.
 
 ---
 
