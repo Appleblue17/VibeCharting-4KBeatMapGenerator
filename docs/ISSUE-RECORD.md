@@ -44,6 +44,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-24](#iss-24) | Scaling | 40x data + 33x steps did not lift the onset metric; the objective is the limit | Open |
 | [ISS-25](#iss-25) | Objective | Generated row placement is essentially uncorrelated with the music | Open |
 | [ISS-26](#iss-26) | Model | Framework review: no plumbing bug; temporal-resolution and decoder-position gaps | Open |
+| [ISS-27](#iss-27) | Attention | Cross-attention is near-uniform and unaligned with the music | Open |
 
 ---
 
@@ -822,6 +823,39 @@ conditioned marginal (ISS-15/ISS-25); the onset-alignment auxiliary (ISS-23) is 
 **Next (in order).** (1) fix the summary-drop alignment bug; (2) add an absolute-position decoder embedding;
 (3) reduce the encoder stride so onsets are resolvable; (4) add the onset-alignment auxiliary. A debug arm
 should measure per-bar energy correlation and onset/random, not onset-F1 alone.
+
+<a id="iss-27"></a>
+## ISS-27 - Cross-attention is near-uniform and unaligned with the music
+
+**Question (user).** The model may want to use the music but cannot localise where the chart currently is.
+
+**Method.** Teacher-force one whole song (Sthenno, 2,049 heads) through `formal2` and capture every decoder
+layer's cross-attention with a `need_weights=True` patch. Memory is 3,600 audio tokens (6/beat) plus 150 bar
+summaries. Per POS target row: normalised attention entropy (1.0 = uniform), the softly-attended audio slot
+(probability-weighted token index x stride) versus the row's true slot, the attention mass within +/-1 audio
+token of the true token (chance 3/3600 = 0.001), and corr(attended, true) over the song.
+
+| layer | norm. entropy | abs(attended - true) | mass near true token | corr(attended, true) |
+|---|---|---|---|---|
+| 0 | 0.905 | 135.7 beats | 0.001 | +0.10 |
+| 1 | 0.871 | 136.2 beats | 0.001 | +0.03 |
+| 2 | 0.859 | 131.8 beats | 0.001 | +0.18 |
+| 3 | 0.883 | 134.8 beats | 0.001 | +0.10 |
+| pooled | 0.879 | 134.6 beats | 0.001 | +0.10 |
+
+**Reading.** Cross-attention is almost uniform over the whole song (0.88 of uniform entropy), the attended
+position is ~135 beats from the row's true position on a ~600-beat song, the mass on the correct audio token
+is exactly chance, and there is no monotone tracking (corr +0.10). The decoder is not subtly misaligned; it is
+effectively **not looking at the audio at all**. This confirms the user's hypothesis and ISS-26 Gap 2: the
+decoder has no absolute musical position, and plain CE never forces the query to match memory position.
+
+**Plan (recorded before implementation).** (1) absolute beat / bar-index embedding on the decoder query;
+(2) supervised cross-attention alignment from the exact (bar,pos) -> audio-slot map already built in
+`dataset.py`, as a KL/CE term on the cross-attention weights; (3) optional monotonicity/coverage regulariser;
+(4) finer encoder stride so fine onsets are resolvable (ISS-26 Gap 1). Acceptance: per-bar energy correlation
+and onset/random ratio, plus this probe again (entropy down, near-token mass up, corr up).
+
+**Baseline.** Tagged `v0.2-formal2-baseline` before these changes.
 
 ---
 ## Appendix - Class weighting and logit adjustment
