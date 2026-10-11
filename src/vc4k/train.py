@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from .dataset import Example
 from .model import STATE_CLASSES, VC4KModel
-from .tokenizer import HEAD_POS_BASE
+from .tokenizer import HEAD_BAR, HEAD_POS_BASE
 
 
 def resolve_device(value: str = "auto") -> str:
@@ -48,6 +48,55 @@ def class_weights(
     return weights.clamp(max=max_weight)
 
 
+def alignment_index(example: Example, head_target: torch.Tensor, conv_stride: int,
+                    audio_len: int, device: str):
+    """Per-row target audio token for the supervised cross-attention loss (ISSUE-RECORD ISS-27).
+
+    head_target[t] is the token the output row t predicts (heads[t + 1]). Its bar index is the
+    running count of BAR targets up to t; its in-bar token is pos // conv_stride, matching the
+    per-bar mean-pool boundaries in VC4KModel.encode. A BAR target points at the first audio
+    token of the bar it opens. Rows whose target falls past the audio (e.g. the closing BAR) are
+    dropped via `valid`. Returns (center, valid), or None when there is no alignment to impose.
+    """
+    bar_slots = example.bar_slots
+    if not bar_slots:
+        return None
+    offset, running = [], 0
+    for slots in bar_slots:
+        offset.append(running)
+        running += slots // conv_stride
+    if running <= 0:
+        return None
+    offset_t = torch.tensor(offset, dtype=torch.long, device=device)
+    is_bar = head_target == HEAD_BAR
+    bar = torch.cumsum(is_bar.long(), dim=0)
+    pos = (head_target - HEAD_POS_BASE).clamp_min(0) // conv_stride
+    bar_clamped = bar.clamp(max=len(offset) - 1)
+    center = offset_t[bar_clamped] + pos
+    valid = (bar < len(offset)) & (center < audio_len)
+    return center, valid
+
+
+def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, device):
+    """Cross-entropy between cross-attention and a Gaussian target at the row's true slot.
+
+    The target is a normalised Gaussian over the audio tokens centred on the row's true token and
+    carries no mass on the per-bar summaries, so the loss also asks the summaries to stop
+    absorbing attention. audio_len is the number of audio tokens, i.e. the memory length minus
+    the summaries. Each decoder layer is supervised with the same target and the losses averaged.
+    """
+    if not attn_layers or center is None or not bool(valid.any()):
+        return torch.zeros((), device=device)
+    tokens = torch.arange(audio_len, dtype=torch.float32, device=device)
+    chosen = center[valid].float().unsqueeze(1)
+    target = torch.exp(-0.5 * ((tokens.unsqueeze(0) - chosen) / sigma) ** 2)
+    target = target / target.sum(dim=1, keepdim=True).clamp_min(1e-9)
+    losses = []
+    for attn in attn_layers:
+        q = attn[0][valid][:, :audio_len].float().clamp_min(1e-9)
+        losses.append(-(target * torch.log(q)).sum(dim=1).mean())
+    return torch.stack(losses).mean()
+
 UNKNOWN_DIFFICULTY = -1.0   # sentinel for "conditioning withheld" (difficulty dropout)
 
 
@@ -62,6 +111,8 @@ def batch_loss(
     state_weight: torch.Tensor | None = None,
     aux_weight: float = 0.0,
     difficulty_dropout: float = 0.0,
+    align_weight: float = 0.0,
+    align_sigma: float = 1.5,
     generator=None,
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
@@ -74,7 +125,10 @@ def batch_loss(
     density to follow the audio instead of only the difficulty scalar (ISSUE-RECORD ISS-15).
     difficulty_dropout replaces the scalar with a sentinel for a random fraction of steps so the
     model cannot lean on it (ISS-15); it needs a generator and is a no-op without one, so
-    validation is never perturbed.
+    validation is never perturbed. align_weight adds the supervised cross-attention alignment
+    loss: each decoder layer's head-averaged attention must put a Gaussian window on the row's true
+    audio token (ISSUE-RECORD ISS-27). It needs the per-bar summaries, so it is a no-op without
+    enc_band/bar_slots.
     """
     mel, difficulty, heads, states = example_to_tensors(example, device)
     if difficulty_dropout and generator is not None:
@@ -85,14 +139,20 @@ def batch_loss(
         mel, difficulty, enc_band=enc_band, meter=example.meter,
         bar_slots=example.bar_slots, return_bar_summaries=True,
     )
-    struct_logits, pos_logits, state_logits = model(
+    outputs = model(
         mel,
         heads[:-1][None],
         states[:-1][None],
         difficulty,
         memory=memory,
         band=band,
+        return_attn=align_weight > 0.0,
     )
+    if align_weight > 0.0:
+        struct_logits, pos_logits, state_logits, attn = outputs
+    else:
+        struct_logits, pos_logits, state_logits = outputs
+        attn = None
     struct_logits = struct_logits[0]
     pos_logits = pos_logits[0]
     state_logits = state_logits[0]
@@ -127,7 +187,16 @@ def batch_loss(
             )
             predicted = model.bar_count_out(summaries[0, :count]).squeeze(-1)
             density_loss = F.smooth_l1_loss(predicted, log_counts)
-    total = head_loss + state_loss + aux_weight * density_loss
+    align_loss = torch.zeros((), device=device)
+    if align_weight and summaries is not None and attn is not None:
+        audio_len = memory.shape[1] - summaries.shape[1]
+        target = alignment_index(example, head_target, model.conv_stride, audio_len, device)
+        if target is not None:
+            center, valid = target
+            align_loss = attention_alignment_loss(
+                attn, center, valid, audio_len, align_sigma, device
+            )
+    total = head_loss + state_loss + aux_weight * density_loss + align_weight * align_loss
     return total, float(head_loss.detach()), float(state_loss.detach())
 
 
@@ -181,6 +250,7 @@ def build_model(
     max_tokens: int = 16384,
     difficulty_in_decoder: bool = True,
     head_mode: str = "factored",
+    time_embed: bool = False,
 ) -> VC4KModel:
     return VC4KModel(
         n_mels=n_mels,
@@ -197,6 +267,7 @@ def build_model(
         max_tokens=max_tokens,
         difficulty_in_decoder=difficulty_in_decoder,
         head_mode=head_mode,
+        time_embed=time_embed,
     )
 
 
@@ -220,6 +291,8 @@ def train_steps(
     state_weight: torch.Tensor | None = None,
     aux_weight: float = 0.0,
     difficulty_dropout: float = 0.0,
+    align_weight: float = 0.0,
+    align_sigma: float = 1.5,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
 
@@ -247,6 +320,7 @@ def train_steps(
                     struct_weight=struct_weight, pos_weight=pos_weight,
                     state_weight=state_weight,
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
+                    align_weight=align_weight, align_sigma=align_sigma,
                     generator=generator,
                 )
             scaled = micro_total / accum

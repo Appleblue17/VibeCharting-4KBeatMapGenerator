@@ -226,6 +226,7 @@ class VC4KModel(nn.Module):
         max_tokens: int = 16384,
         difficulty_in_decoder: bool = True,
         head_mode: str = "factored",
+        time_embed: bool = False,
     ):
         super().__init__()
         if attention not in ("banded", "dense"):
@@ -248,6 +249,16 @@ class VC4KModel(nn.Module):
         # identical, which hides exactly the stream/jack/column information the decoder needs.
         self.state_proj = nn.Linear(COLUMNS * d_model, d_model)
         self.dec_pos = nn.Embedding(max_tokens, d_model)
+        # Absolute musical position of the decoder query (ISSUE-RECORD ISS-27). dec_pos only counts
+        # output rows, which is a poor proxy for where the chart is: the number of rows per bar
+        # varies, so the query has no coordinate to match against the audio tokens' enc_pos. These
+        # two tables give it the bar index and the in-bar subdivision directly. In-bar index max_pos
+        # is reserved for a BAR row. Off by default so pre-ISS-27 checkpoints still load; the next
+        # full run turns it on.
+        self.time_embed = time_embed
+        if time_embed:
+            self.dec_bar_pos = nn.Embedding(max_bars, d_model)
+            self.dec_inbar_pos = nn.Embedding(max_pos + 1, d_model)
         self.diff = nn.Linear(1, d_model)
         self.dec = DecoderStack(
             [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout) for _ in range(dec_layers)]
@@ -280,7 +291,7 @@ class VC4KModel(nn.Module):
         parts = [self.state_emb(state_in[..., column]) for column in range(COLUMNS)]
         return self.state_proj(torch.cat(parts, dim=-1))
 
-    def _decoder_input(self, head, state, difficulty, position):
+    def _decoder_input(self, head, state, difficulty, position, bar_coord=None, inbar_coord=None):
         """Embed one decoder input step, shared by forward() and the cached decode.
 
         The cached loop builds its input tensor one step at a time while forward() takes the
@@ -290,9 +301,28 @@ class VC4KModel(nn.Module):
         (ISSUE-RECORD ISS-22).
         """
         x = self.head_emb(head) + self._state_input(state) + self.dec_pos(position)
+        if self.time_embed:
+            if bar_coord is None or inbar_coord is None:
+                bar_coord, inbar_coord = self._infer_time(head)
+            x = x + self.dec_bar_pos(bar_coord) + self.dec_inbar_pos(inbar_coord)
         if self.difficulty_in_decoder:
             x = x + self.diff(difficulty).unsqueeze(1)
         return x
+
+    def _infer_time(self, head: torch.Tensor):
+        """Absolute (bar, in-bar) coordinates of a head-token sequence, derived from the BARs.
+
+        The leading token is always a BAR, so the bar of row t is the number of BAR tokens at or
+        before it minus one. POS rows use their in-bar subdivision; BAR rows take the reserved
+        index ``max_pos``. Works for a whole prefix or a single cached step.
+        """
+        is_bar = head == HEAD_BAR
+        bar = (torch.cumsum(is_bar.long(), dim=-1) - 1).clamp_(
+            0, self.dec_bar_pos.num_embeddings - 1
+        )
+        pos = (head - HEAD_POS_BASE).clamp_(0, self.max_pos)
+        inbar = torch.where(is_bar, torch.full_like(pos, self.max_pos), pos)
+        return bar, inbar
 
     def encode(
         self,
@@ -382,6 +412,7 @@ class VC4KModel(nn.Module):
         enc_band: int | None = None,
         meter: int | None = None,
         bar_slots: list[int] | None = None,
+        return_attn: bool = False,
     ):
         if memory is None:
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
@@ -395,9 +426,15 @@ class VC4KModel(nn.Module):
             causal = BandSpec(kind="decoder", band=band, is_bar=head_in == HEAD_BAR)
         else:
             causal = banded_causal_mask(head_in, band)
-        x = self.dec(x, memory, tgt_mask=causal)
+        if return_attn:
+            x, attn = self.dec(x, memory, tgt_mask=causal, return_attn=True)
+        else:
+            x = self.dec(x, memory, tgt_mask=causal)
+            attn = None
         struct_logits, pos_logits = self._head_logits(x)
         state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
+        if return_attn:
+            return struct_logits, pos_logits, state_logits, attn
         return struct_logits, pos_logits, state_logits
 
     def _head_logits(self, x: torch.Tensor):
@@ -765,11 +802,18 @@ class VC4KModel(nn.Module):
         open_holds: set[int] = set()
         for position in range(max_steps):
             previous_head = heads[-1]
+            # The cached loop sees one row at a time, so it cannot count BARs; it carries the
+            # musical coordinates forward instead (ISSUE-RECORD ISS-27).
+            bar_coord = torch.tensor([[max(emitted - 1, 0)]], device=device)
+            inbar = self.max_pos if previous_head == HEAD_BAR else max(last_pos, 0)
+            inbar_coord = torch.tensor([[inbar]], device=device)
             x = self._decoder_input(
                 torch.tensor([[previous_head]], device=device),
                 torch.tensor([[states[-1]]], device=device),
                 difficulty,
                 torch.tensor([position], device=device),
+                bar_coord=bar_coord,
+                inbar_coord=inbar_coord,
             )
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):

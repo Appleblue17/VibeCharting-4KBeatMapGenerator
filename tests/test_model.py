@@ -243,6 +243,59 @@ def test_single_head_mode_reconstructs_the_joint_exactly():
     assert torch.allclose(rebuilt, torch.log_softmax(joint[0], dim=-1), atol=1e-5)
 
 
+def test_infer_time_counts_bars_and_marks_bar_rows():
+    model = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                      conv_stride=4, dropout=0.0, time_embed=True)
+    head = torch.tensor([[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_POS_BASE + 2,
+                         HEAD_BAR, HEAD_POS_BASE + 5]])
+    bar, inbar = model._infer_time(head)
+    assert bar.tolist() == [[0, 0, 0, 1, 1]]
+    assert inbar[0, 0].item() == model.max_pos          # BAR rows use the reserved slot
+    assert inbar[0, 1:3].tolist() == [1, 2]
+    assert inbar[0, 3].item() == model.max_pos
+    assert inbar[0, 4].item() == 5
+
+
+def test_time_embed_adds_new_tables_only_when_enabled():
+    off = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                    conv_stride=4, dropout=0.0)
+    assert off.time_embed is False
+    assert "dec_bar_pos.weight" not in off.state_dict()
+    on = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                   conv_stride=4, dropout=0.0, time_embed=True)
+    assert "dec_bar_pos.weight" in on.state_dict()
+    assert on.dec_inbar_pos.num_embeddings == on.max_pos + 1
+
+
+def test_forward_return_attn_shapes_match_memory():
+    model = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=2,
+                      conv_stride=4, dropout=0.0)
+    mel = torch.randn(1, 64, 80)
+    head_in = torch.tensor([[HEAD_BAR, HEAD_POS_BASE + 1, HEAD_POS_BASE + 2, HEAD_BAR]])
+    state_in = torch.zeros(1, 4, 4, dtype=torch.long)
+    out = model(mel, head_in, state_in, torch.zeros(1, 1), band=8, enc_band=8,
+                return_attn=True)
+    assert len(out) == 4 and len(out[3]) == 2
+    memory_len = model.encode(mel, torch.zeros(1, 1), enc_band=8).shape[1]
+    for attn in out[3]:
+        assert attn.shape == (1, 4, memory_len)
+        assert torch.allclose(attn.sum(-1), torch.ones(1, 4), atol=1e-5)
+
+
+def test_cached_and_uncached_decode_agree_with_time_embed():
+    # The cached loop carries the musical coordinates forward while forward() infers them from the
+    # whole prefix; if the two ever disagree, generation and training pick different positions.
+    torch.manual_seed(0)
+    model = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                      conv_stride=4, dropout=0.0, time_embed=True)
+    model.eval()
+    mel = torch.randn(1, 384, 80)
+    cached = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, band=16, enc_band=64,
+                            use_cache=True)
+    uncached = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, band=16, enc_band=64,
+                              use_cache=False)
+    assert cached == uncached
+
 def test_load_state_tolerates_a_missing_aux_head_but_not_other_keys():
     from vc4k.model import load_state
     kwargs = dict(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,

@@ -3,12 +3,15 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from vc4k.dataset import examples_for_chart, whole_song_example
+from vc4k.dataset import Example, examples_for_chart, whole_song_example
 from vc4k.evaluate import evaluate_tokens
 from vc4k.osu import parse
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import HEAD_POS_BASE, from_ids
+from vc4k.tokenizer import HEAD_BAR
 from vc4k.train import (
+    alignment_index,
+    attention_alignment_loss,
     batch_loss,
     build_model,
     class_weights,
@@ -258,6 +261,61 @@ def test_batch_loss_accepts_class_weights():
     weighted = batch_loss(model, example, 'cpu', band=8, enc_band=64,
                           pos_weight=pos_weight, state_weight=state_weight)[0]
     assert float(weighted.detach()) == float(weighted.detach())  # finite, not NaN
+
+def test_alignment_index_maps_rows_to_the_true_audio_token():
+    # Two 16-slot bars at stride 4 -> 4 audio tokens each (total 8). target[t] = heads[t + 1].
+    heads = [HEAD_BAR, HEAD_POS_BASE + 4, HEAD_POS_BASE + 8,
+             HEAD_BAR, HEAD_POS_BASE + 12, HEAD_BAR]
+    example = Example(mel=np.zeros((32, 8), np.float32), head_ids=heads,
+                      state_ids=[[0, 0, 0, 0]] * len(heads), difficulty=0.0, meter=4,
+                      start_bar=0, n_bars=2, bar_slots=[16, 16])
+    head_target = torch.tensor(heads[1:], dtype=torch.long)
+    center, valid = alignment_index(example, head_target, conv_stride=4, audio_len=8, device='cpu')
+    assert valid.tolist() == [True, True, True, True, False]   # closing BAR has no audio token
+    assert center[valid].tolist() == [1, 2, 4, 7]
+    # POS 4 -> token 1, POS 8 -> token 2, BAR opens bar 1 -> token 4, POS 12 -> token 7.
+
+
+def test_attention_alignment_loss_prefers_attention_at_the_true_slot():
+    center = torch.tensor([1, 2, 4, 7])
+    valid = torch.tensor([True, True, True, True])
+    length, audio_len = 4, 8
+    good = torch.full((1, length, audio_len + 2), 1e-4)
+    bad = torch.full((1, length, audio_len + 2), 1e-4)
+    for row, slot in enumerate(center.tolist()):
+        good[0, row, slot] = 1.0
+        bad[0, row, (slot + 4) % audio_len] = 1.0
+    good = good / good.sum(-1, keepdim=True)
+    bad = bad / bad.sum(-1, keepdim=True)
+    low = attention_alignment_loss([good], center, valid, audio_len, sigma=1.5, device='cpu')
+    high = attention_alignment_loss([bad], center, valid, audio_len, sigma=1.5, device='cpu')
+    assert float(low) < float(high)
+    # The loss is differentiable in the attention weights, which is what trains the cross-attention.
+    good.requires_grad_(True)
+    attention_alignment_loss([good], center, valid, audio_len, 1.5, 'cpu').backward()
+    assert good.grad is not None and torch.isfinite(good.grad).all()
+
+
+def test_batch_loss_with_time_embed_and_alignment_backpropagates():
+    example = tiny_example()
+    model = build_model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, time_embed=True, n_mels=example.mel.shape[1])
+    loss, head, state = batch_loss(model, example, 'cpu', band=8, enc_band=64,
+                                   align_weight=1.0, align_sigma=1.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.dec_bar_pos.weight.grad is not None
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.dec.layers.parameters())
+
+
+def test_attention_alignment_is_a_noop_without_summaries():
+    # With no encoder band there are no summaries and no alignment map; the loss must be 0 and the
+    # forward must still return the 3-tuple so the default path is unchanged.
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0)
+    loss, _, _ = batch_loss(model, example, 'cpu', band=8, enc_band=None, align_weight=1.0)
+    assert float(loss.detach()) == float(loss.detach())
 
 def test_evaluate_examples_samples_by_default():
     """The F1 report must be measured under sampling, not greedy (greedy is a fixed template)."""

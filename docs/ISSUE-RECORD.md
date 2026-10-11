@@ -44,7 +44,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-24](#iss-24) | Scaling | 40x data + 33x steps did not lift the onset metric; the objective is the limit | Open |
 | [ISS-25](#iss-25) | Objective | Generated row placement is essentially uncorrelated with the music | Open |
 | [ISS-26](#iss-26) | Model | Framework review: no plumbing bug; temporal-resolution and decoder-position gaps | Open |
-| [ISS-27](#iss-27) | Attention | Cross-attention is near-uniform and unaligned with the music | Open |
+| [ISS-27](#iss-27) | Attention | Cross-attention is near-uniform and unaligned with the music | Mitigating |
 
 ---
 
@@ -856,6 +856,45 @@ decoder has no absolute musical position, and plain CE never forces the query to
 and onset/random ratio, plus this probe again (entropy down, near-token mass up, corr up).
 
 **Baseline.** Tagged `v0.2-formal2-baseline` before these changes.
+
+**Implementation (plans 1-2).** Both mechanisms are in and off by default, so every pre-ISS-27
+checkpoint still loads (`time_embed` is inferred from `dec_bar_pos.weight`, as `head_mode` is from
+`head_out.weight`):
+
+1. **Absolute decoder position** (`VC4KModel._infer_time`, `time_embed=True`). Two tables — bar index
+   (`dec_bar_pos`, indexed within the crop) and in-bar subdivision (`dec_inbar_pos`, with `max_pos`
+   reserved for a BAR row) — are added to every decoder query. `forward` infers them by counting BARs
+   in the prefix; the KV-cache loop carries them forward, because it sees one row at a time. `dec_pos`
+   (the output-row ordinal) is kept as well.
+2. **Supervised cross-attention alignment** (`time_embed`-independent; `--align-weight`).
+   `BandedDecoderLayer(refresh return_attn=True)` returns each layer's head-averaged cross-attention;
+   `train.alignment_index` maps each output row's target token to its true audio token using the same
+   per-bar mean-pool boundaries as `encode`; `train.attention_alignment_loss` is the cross-entropy
+   between that attention over the audio tokens and a normalised Gaussian target (sigma in audio
+   tokens, default 1.5), with no mass on the summaries so they stop absorbing attention. The loss is
+   folded into `batch_loss` as `align_weight * loss`.
+
+**Local smoke (CPU, 8-bar crop, d64/1 layer, `time_embed` + `align_weight=1.0`, 150 steps).**
+
+| | norm. entropy | abs(attended - true) | mass near true token |
+|---|---|---|---|
+| before | 0.981 | 7.81 beats | 0.015 (chance 0.016) |
+| after | 0.365 | 0.04 beats | 0.671 |
+
+So the objective does reach the attention: one layer sharpens from uniform to a 0.04-beat error and
+0.67 near-token mass. Training stayed stable (total 21.8 -> 1.9, head 12.8 -> 0.011). 153 unit tests
+pass, including cached-vs-uncached decode equality with `time_embed` and gradient flow into the
+attention and the new embeddings. The refactored `scripts/probe_attention.py` (now using the model's
+own `return_attn`) reproduced the baseline numbers above exactly (0.879 / 134.61 / 0.001 / +0.10).
+
+**Debug run.** `configs/debug_align.toml` (factored, unweighted, aux 0.2, dd 0.3, did=true, plus
+`time_embed=true`, `align_weight=1.0`) on job **12975979** (debug queue), followed by the attention
+probe on the resulting checkpoint so its stats sit next to the baseline table. If that is clean, the
+full run becomes `configs/formal3.toml` (same objective, full scale).
+
+**Not yet done.** (3) monotonicity/coverage regulariser; (4) finer encoder stride to resolve fine
+onsets (ISS-26 Gap 1). The acceptance metrics for the debug/formal runs remain per-bar energy
+correlation and onset-at-rows/random ratio, plus this probe.
 
 ---
 ## Appendix - Class weighting and logit adjustment

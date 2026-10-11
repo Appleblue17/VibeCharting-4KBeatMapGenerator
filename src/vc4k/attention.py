@@ -284,7 +284,15 @@ class BandedDecoderLayer(nn.Module):
         self.norm_first = True
 
     def forward(self, tgt, memory, tgt_mask=None, memory_mask=None,
-                tgt_key_padding_mask=None, memory_key_padding_mask=None):
+                tgt_key_padding_mask=None, memory_key_padding_mask=None,
+                return_attn=False):
+        """One pre-norm decoder layer.
+
+        return_attn makes the cross-attention distribution available for the supervised
+        alignment loss (ISSUE-RECORD ISS-27). It is off by default so the training fast path and
+        every existing caller are unchanged; the weights are head-averaged and live over the whole
+        memory (audio tokens + per-bar summaries).
+        """
         normed = self.norm1(tgt)
         tgt = tgt + self.dropout1(
             self.self_attn(
@@ -293,15 +301,23 @@ class BandedDecoderLayer(nn.Module):
             )[0]
         )
         normed = self.norm2(tgt)
-        tgt = tgt + self.dropout2(
-            self.multihead_attn(
+        if return_attn:
+            cross, attn = self.multihead_attn(
+                normed, memory, memory, attn_mask=memory_mask,
+                key_padding_mask=memory_key_padding_mask,
+                need_weights=True, average_attn_weights=True,
+            )
+        else:
+            attn = None
+            cross = self.multihead_attn(
                 normed, memory, memory, attn_mask=memory_mask,
                 key_padding_mask=memory_key_padding_mask, need_weights=False,
             )[0]
-        )
-        return tgt + self.dropout3(
+        tgt = tgt + self.dropout2(cross)
+        tgt = tgt + self.dropout3(
             self.linear2(self.dropout(self.activation(self.linear1(self.norm3(tgt)))))
         )
+        return (tgt, attn) if return_attn else tgt
 
 
 class EncoderStack(nn.Module):
@@ -324,7 +340,13 @@ class DecoderStack(nn.Module):
         super().__init__()
         self.layers = nn.ModuleList(layers)
 
-    def forward(self, tgt, memory, tgt_mask=None):
+    def forward(self, tgt, memory, tgt_mask=None, return_attn=False):
+        """Run every decoder layer, optionally collecting each cross-attention distribution."""
+        weights = []
         for layer in self.layers:
-            tgt = layer(tgt, memory, tgt_mask=tgt_mask)
-        return tgt
+            if return_attn:
+                tgt, attn = layer(tgt, memory, tgt_mask=tgt_mask, return_attn=True)
+                weights.append(attn)
+            else:
+                tgt = layer(tgt, memory, tgt_mask=tgt_mask)
+        return (tgt, weights) if return_attn else tgt

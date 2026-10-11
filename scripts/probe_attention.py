@@ -42,6 +42,7 @@ def load_model(path):
         max_tokens=st["dec_pos.weight"].shape[0],
         difficulty_in_decoder=cfg.get("difficulty_in_decoder", True),
         head_mode=head_mode,
+        time_embed=cfg.get("time_embed", "dec_bar_pos.weight" in st),
     )
     load_state(model, st)
     model.eval()
@@ -56,29 +57,19 @@ def main():
     schedule = TimingSchedule.from_beatmap(bm)
     mel, _ = log_mel_for_song(str(audio), schedule)
     ex = whole_song_example(bm, schedule, mel, difficulty=5.0, window="audio")
-    model = load_model("data/vc4k/hpc_out/formal2.pt")
+    path = sys.argv[1] if len(sys.argv) > 1 else "data/vc4k/hpc_out/formal2.pt"
+    model = load_model(path)
+    print("checkpoint", path, "time_embed", model.time_embed)
     stride = model.conv_stride
     audio_len = len(ex.mel) // stride
     n_bars = ex.n_bars
-    captured = []
-    for i in range(len(model.dec.layers)):
-        attn = model.dec.layers[i].multihead_attn
-        original = attn.forward
-
-        def make(layer_index, orig):
-            def fwd(*args, **kwargs):
-                kwargs["need_weights"] = True
-                kwargs["average_attn_weights"] = True
-                out, weights = orig(*args, **kwargs)
-                captured.append((layer_index, weights.detach()))
-                return out, None
-            return fwd
-        attn.forward = make(i, original)
     heads = torch.tensor(ex.head_ids)[None]
     states = torch.tensor(ex.state_ids)[None]
     with torch.no_grad():
-        model(torch.tensor(ex.mel[None]), heads[:, :-1], states[:, :-1], torch.tensor([[5.0]]),
-              band=16, enc_band=64, meter=ex.meter, bar_slots=ex.bar_slots)
+        _, _, _, captured = model(
+            torch.tensor(ex.mel[None]), heads[:, :-1], states[:, :-1], torch.tensor([[5.0]]),
+            band=16, enc_band=64, meter=ex.meter, bar_slots=ex.bar_slots, return_attn=True)
+    captured = [w.detach() for w in captured]
     slots, bar = [], -1
     for h in ex.head_ids:
         if h == HEAD_BAR:
@@ -88,7 +79,7 @@ def main():
             slots.append(sum(ex.bar_slots[:bar]) + (h - 1))
     print("song", SONG, "rows", len(ex.head_ids), "memory audio", audio_len, "summaries", n_bars)
     pooled_ent, pooled_dist, pooled_near, pooled_corr = [], [], [], []
-    for layer_index, weights in sorted(captured, key=lambda item: item[0]):
+    for layer_index, weights in enumerate(captured):
         w = weights[0].numpy()
         ent, dist, near, att, tgt = [], [], [], [], []
         for t in range(w.shape[0] - 1):

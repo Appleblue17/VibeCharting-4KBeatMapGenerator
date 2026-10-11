@@ -54,6 +54,7 @@ def load_model(path):
         max_tokens=state["dec_pos.weight"].shape[0],
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         head_mode=head_mode,
+        time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
     )
     load_state(model, state)
     model.eval()

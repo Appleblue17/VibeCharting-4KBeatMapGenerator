@@ -240,6 +240,13 @@ def main() -> int:
                         help="weight of the per-bar density auxiliary loss (0 = off; ISSUE-RECORD ISS-15)")
     parser.add_argument("--difficulty-dropout", type=float, default=0.0,
                         help="chance of replacing the difficulty scalar with a sentinel while training (ISS-15)")
+    parser.add_argument("--time-embed", action=argparse.BooleanOptionalAction, default=False,
+                        help="add an absolute (bar, in-bar subdivision) embedding to every decoder "
+                             "query, so cross-attention can localise the music (ISS-27)")
+    parser.add_argument("--align-weight", type=float, default=0.0,
+                        help="weight of the supervised cross-attention alignment loss (0 = off; ISS-27)")
+    parser.add_argument("--align-sigma", type=float, default=1.5,
+                        help="width in audio tokens of the Gaussian alignment target (ISS-27)")
     parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="also add the difficulty bias to every decoder row; "
@@ -369,6 +376,10 @@ def main() -> int:
     if peek is not None:
         args.difficulty_in_decoder = bool(peek.get("config", {}).get(
             "difficulty_in_decoder", args.difficulty_in_decoder))
+        # A resumed/fine-tuned checkpoint keeps the architecture it was trained with; an old
+        # checkpoint has no bar/time embeddings and must not invent them (ISS-27).
+        args.time_embed = bool(peek.get("config", {}).get(
+            "time_embed", "dec_bar_pos.weight" in peek.get("state_dict", {})))
 
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
@@ -388,6 +399,7 @@ def main() -> int:
             max_tokens=state["dec_pos.weight"].shape[0],
             difficulty_in_decoder=config.get("difficulty_in_decoder", True),
             head_mode="single" if "head_out.weight" in state else "factored",
+            time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -403,6 +415,7 @@ def main() -> int:
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
             difficulty_in_decoder=args.difficulty_in_decoder,
             head_mode=head_mode,
+            time_embed=args.time_embed,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
@@ -456,6 +469,7 @@ def main() -> int:
             struct_weight=struct_weight, pos_weight=pos_weight,
             state_weight=state_weight,
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
+            align_weight=args.align_weight, align_sigma=args.align_sigma,
         )
         after = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device
