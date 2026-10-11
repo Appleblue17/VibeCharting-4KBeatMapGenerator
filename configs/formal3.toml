@@ -36,7 +36,7 @@ max_enc_tokens = 12288
 head_weighting = "none"
 state_weighting = "none"
 max_weight = 10.0
-aux_weight = 0.2
+aux_weight = 0.5
 difficulty_dropout = 0.3
 # A/B (configs/abl_formal_did_on|off.toml, 8 diverse charts, 600 steps): true 0.6431 vs false 0.5721
 # at T=0, and 0.6599 vs 0.6692 at T=1.0 - true wins greedy by 0.071 and ties sampling, so the decoder
