@@ -14,7 +14,7 @@ cached_only = true
 # order, so the "first N" are only a couple of songs (ISSUE-RECORD ISS-12).
 limit = 16400
 seed = 0
-steps = 20000
+steps = 15000
 
 d_model = 256
 layers = 4

@@ -10,6 +10,8 @@ report scores two metrics that are not:
                times in the same span. 1.0 = no alignment; higher is better (human ~1.0-1.1; the old
                models were 0.81-0.96).
   quiet rows   Fraction of generated rows that fall in the lowest-energy decile of bars.
+  swap corr    With --swap, corr(rows_real, rows_bar-shuffled-audio). Near +1 means the output is
+               the same whatever the audio does; lower means the chart actually depends on the music.
 
 Every model row is printed next to the same metric for the reference chart on that song, so a model
 number is always interpretable against the human one.
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -61,6 +64,17 @@ def rows_per_bar(head_ids: list[int], n_bars: int) -> np.ndarray:
     return counts
 
 
+def shuffle_blocks(mel: np.ndarray, bar_slots: list[int], seed: int = 0) -> np.ndarray:
+    """Bar-shuffle the mel: same marginal content, destroyed musical order."""
+    rng = np.random.default_rng(seed)
+    blocks, offset = [], 0
+    for slots in bar_slots:
+        blocks.append(mel[offset:offset + slots])
+        offset += slots
+    rng.shuffle(blocks)
+    return np.concatenate(blocks + [mel[offset:]], axis=0)
+
+
 def corr(a: np.ndarray, b: np.ndarray) -> float:
     if a.std() == 0 or b.std() == 0:
         return float("nan")
@@ -80,8 +94,13 @@ def onset_ratio(times_ms: np.ndarray, onset_times: np.ndarray, env: np.ndarray, 
             float(at_rows.mean() / max(1e-9, at_random.mean())))
 
 
-def score_report(model, schedule, example, audio_path, temperature, seed, device):
-    """One decoded chart + the reference chart, scored on audio alignment."""
+def score_report(model, schedule, example, audio_path, temperature, seed, device, swap=False):
+    """One decoded chart + the reference chart, scored on audio alignment.
+
+    swap=True also decodes with the mel bar-shuffled and returns corr(rows_real, rows_shuffled):
+    near 1.0 means the output is the same regardless of the audio (causal non-use); lower means the
+    generated chart actually depends on the musical content.
+    """
     mel_tensor = torch.tensor(example.mel[None], dtype=torch.float32, device=device)
     difficulty = torch.tensor([[example.difficulty]], device=device)
     heads, states = model.generate(
@@ -109,7 +128,19 @@ def score_report(model, schedule, example, audio_path, temperature, seed, device
 
     generated = metrics(heads, states)
     reference = metrics(example.head_ids, example.state_ids)
-    return generated, reference
+    swap_corr = float("nan")
+    if swap:
+        shuffled = shuffle_blocks(example.mel, example.bar_slots, seed)
+        swap_example = replace(example, mel=shuffled)
+        swap_heads, swap_states = model.generate(
+            torch.tensor(swap_example.mel[None], dtype=torch.float32, device=device),
+            torch.tensor([[swap_example.difficulty]], device=device),
+            bars=swap_example.n_bars, meter=swap_example.meter, band=16, enc_band=64,
+            bar_slots=swap_example.bar_slots, temperature=temperature, seed=seed,
+        )
+        swap_corr = corr(rows_per_bar(heads, example.n_bars),
+                         rows_per_bar(swap_heads, example.n_bars))
+    return generated, reference, swap_corr
 
 
 def main() -> int:
@@ -120,6 +151,8 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--device", default="auto", help="'auto' (cuda when available), 'cuda', 'cpu'")
+    parser.add_argument("--swap", action="store_true",
+                        help="also decode with the mel bar-shuffled and report corr(real, shuffled)")
     args = parser.parse_args()
 
     args.device = resolve_device(args.device)
@@ -148,25 +181,27 @@ def main() -> int:
         model.to(args.device)
         print("\n{}  {}  window={}  head={}  device={}".format(
             name, path, window, head, args.device), flush=True)
-        sums = {"corr": [], "ratio": [], "quiet": [], "rows": []}
+        sums = {"corr": [], "ratio": [], "quiet": [], "rows": [], "swap": []}
         refs = {"corr": [], "ratio": [], "quiet": []}
         for folder_name, schedule, example, audio in prepared:
-            generated, reference = score_report(
-                model, schedule, example, audio, args.temperature, args.seed, args.device)
+            generated, reference, swap_corr = score_report(
+                model, schedule, example, audio, args.temperature, args.seed, args.device,
+                swap=args.swap)
             corr_v, ratio_v, quiet_v, rows = generated
-            print("  {:24s} corr {:+.2f}  ratio {:.3f}  quiet {:.1%}  rows {:5d}   [ref corr {:+.2f} ratio {:.3f}]".format(
-                folder_name, corr_v, ratio_v, quiet_v, rows, reference[0], reference[1]))
+            print("  {:24s} corr {:+.2f}  ratio {:.3f}  quiet {:.1%}  rows {:5d}  swap {:+5.2f}   [ref corr {:+.2f} ratio {:.3f}]".format(
+                folder_name, corr_v, ratio_v, quiet_v, rows, swap_corr, reference[0], reference[1]))
             sums["corr"].append(corr_v)
             sums["ratio"].append(ratio_v)
             sums["quiet"].append(quiet_v)
             sums["rows"].append(rows)
+            sums["swap"].append(swap_corr)
             refs["corr"].append(reference[0])
             refs["ratio"].append(reference[1])
             refs["quiet"].append(reference[2])
-        print("  MEAN corr {:+.2f}  ratio {:.3f}  quiet {:.1%}  rows {:.0f}   [ref corr {:+.2f} ratio {:.3f} quiet {:.1%}]".format(
+        print("  MEAN corr {:+.2f}  ratio {:.3f}  quiet {:.1%}  rows {:.0f}  swap {:+.2f}   [ref corr {:+.2f} ratio {:.3f} quiet {:.1%}]".format(
             np.nanmean(sums["corr"]), np.nanmean(sums["ratio"]), np.nanmean(sums["quiet"]),
-            np.mean(sums["rows"]), np.nanmean(refs["corr"]), np.nanmean(refs["ratio"]),
-            np.nanmean(refs["quiet"])))
+            np.mean(sums["rows"]), np.nanmean(sums["swap"]), np.nanmean(refs["corr"]),
+            np.nanmean(refs["ratio"]), np.nanmean(refs["quiet"])))
         del model
     return 0
 
