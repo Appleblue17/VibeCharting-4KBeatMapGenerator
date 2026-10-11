@@ -41,6 +41,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-21](#iss-21) | Evaluation | event-F1 understates rhythm; add a row-onset metric | Fixed |
 | [ISS-22](#iss-22) | Decoding | Cached decoder ignored `difficulty_in_decoder`; distorted every encoder-only model | Fixed |
 | [ISS-23](#iss-23) | Objective | Audio onset alignment is not rewarded; auxiliary designed, postponed | Open |
+| [ISS-24](#iss-24) | Scaling | 40x data + 33x steps did not lift the onset metric; the objective is the limit | Open |
 
 ---
 
@@ -700,6 +701,40 @@ auxiliary loss itself.
 **Status.** Designed, not implemented; deliberately **postponed to after the next formal run** so that run's
 objective stays the validated one. If it lands it becomes its own ablation arm (an aux-weight sweep) scored
 with `scripts/onset_compare.py`.
+
+<a id="iss-24"></a>
+## ISS-24 - More data and steps did not lift the row-onset metric
+
+**What ran.** `formal2` = fresh factored head, unweighted, aux 0.2, difficulty dropout 0.3,
+difficulty_in_decoder=true, audio span, **13,100 train / 3,277 val charts** (16,377 examples), 20,000 steps.
+The previous best `formal` = single head, no aux/dropout, note span, 9,608 usable charts, 20,000 steps.
+Training was healthy (val loss 15.36 -> 1.06; mel cache 16,400/16,400; job 12967471 completed).
+
+**Evidence - 14 diverse val charts, onset-F1 (same reference set, 14,908 rows):**
+
+| model | T=0 | T=1.0 | rows T=0 / T=1.0 |
+|---|---|---|---|
+| baseline schema_fixed | 0.7381 | 0.6789 | 10966 / 15170 |
+| formal (old single-head) | 0.7419 | 0.6423 | 11922 / 16827 |
+| formal2 (new) | 0.6539 | 0.5447 | 10290 / 22633 |
+
+**Reading.** The enlarged, longer run is ~0.09 worse at T=0 and ~0.10 worse at T=1.0 (where it
+over-generates 1.52x). It is essentially the 600-step factored control A (0.6431 / 0.6599 on 8 charts):
+roughly 40x the data and 33x the steps did not move the matched metric. The in-run 4-chart diagnostic
+looked better (greedy onset 0.7134, row ratio 0.96), but those charts are much denser (~1,492 reference
+rows/chart vs ~1,065 on the 14-chart sample) - a sample artefact, not a win.
+
+**Cause (hypothesis, not isolated).** The objective/architecture changes (factored head, aux density,
+difficulty dropout) are net-negative at greedy; data and steps are not the bottleneck. Dropout is the known
+greedy-cost arm (ISS-22 corrected table), and formal2 under-generates at T=0 (row ratio 0.69).
+
+**Caveats.** `schema_fixed` trained with `limit=400` while this eval uses the 16,400-chart val split, so its
+row may be optimistic from overlap; `formal` and `formal2` are clean (`limit=null` / `16400`). The
+formal-vs-formal2 pair still confounds head, objective and window.
+
+**Next.** A single-head, no-aux/dropout run on the same enlarged data - fresh, or resumed from `formal.pt`
+via `--init-from` / `--resume` - to separate "more data" from "objective change". Do not add more data or
+steps on the current objective until that is answered.
 
 ---
 ## Appendix - Class weighting and logit adjustment
