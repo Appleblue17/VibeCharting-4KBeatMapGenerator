@@ -42,6 +42,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-22](#iss-22) | Decoding | Cached decoder ignored `difficulty_in_decoder`; distorted every encoder-only model | Fixed |
 | [ISS-23](#iss-23) | Objective | Audio onset alignment is not rewarded; auxiliary designed, postponed | Open |
 | [ISS-24](#iss-24) | Scaling | 40x data + 33x steps did not lift the onset metric; the objective is the limit | Open |
+| [ISS-25](#iss-25) | Objective | Generated row placement is essentially uncorrelated with the music | Open |
 
 ---
 
@@ -735,6 +736,49 @@ formal-vs-formal2 pair still confounds head, objective and window.
 **Next.** A single-head, no-aux/dropout run on the same enlarged data - fresh, or resumed from `formal.pt`
 via `--init-from` / `--resume` - to separate "more data" from "objective change". Do not add more data or
 steps on the current objective until that is answered.
+
+<a id="iss-25"></a>
+## ISS-25 - Generated row placement is essentially uncorrelated with the music
+
+**Symptom (user, playing the four review charts).** The charts are playable and now place fine rows, but
+they are "irrelevant to the music", and dense rows still appear over the silent ending.
+
+**Evidence.** Four held-out songs: rows-per-bar vs per-bar audio RMS (Pearson), and mean librosa onset
+strength at generated rows divided by the mean at uniform-random slots in the same song:
+
+| song | human corr(rows, RMS) | formal2 corr | formal corr | formal2 onset/random |
+|---|---|---|---|---|
+| Realize | +0.53 | -0.32 | +0.12 | 0.96 |
+| Sthenno | +0.53 | -0.07 | +0.18 | 0.92 |
+| Oracion | +0.34 | +0.13 | -0.07 | 0.83 |
+| BLACK or WHITE? | +0.40 | -0.03 | +0.18 | 0.81 |
+
+- Human charts track the audio (+0.34..+0.53); both models are ~0 or negative.
+- Onset strength at generated rows is 0.81-0.96x random - generated rows are not preferentially on
+  musical onsets at all.
+- Per-bar corr(generated, human reference) is -0.25..+0.26: the row density does not follow the
+  reference either.
+- Tail/silence: on Sthenno formal2 emits 177 rows after the last reference note and 116 rows in bars whose
+  RMS is below 5% of the song median (reference 0); BLACK or WHITE? emits 155 / 97. That is the
+  dense-ending symptom.
+
+**Audio-swap test (Sthenno, formal2, T=1.0, same seed).** Real mel vs all-zero mel vs bar-shuffled mel:
+corr(real output, silence output) = 0.00 and corr(real, shuffle) = 0.15, so the audio does change the
+output substantially - but none of the three patterns correlates with the real energy (real +0.05,
+silence -0.08, shuffle +0.19). The model reacts to the audio globally without tracking local
+energy/onsets.
+
+**Not a front-end bug.** `log_mel_for_song` emits exactly one frame per 1/48 beat (`n_slots = ceil(beat*R)`),
+so mel frames, `bar_slots` and tokenizer positions are 1:1, and the bar-summary pooling uses the same
+`bar_slots`. The failure is in what the objective makes the decoder do (ISS-15): teacher-forced per-token CE
+is minimised by the difficulty-conditioned marginal, and the audio is only a weak perturbation. Difficulty
+conditioning is weak as a control too: target 5.0 produced in-game star ratings of 4.01 (Oracion), 7.66
+(Sthenno), 9.35 (Realize) and 9.64 (BLACK or WHITE?).
+
+**Next.** The onset-alignment auxiliary (ISS-23) is now the top candidate; alternatives are stronger
+difficulty dropout (ISS-15) and decoder prefix dropout so placement must come from memory. Score with the
+per-bar energy correlation and the onset/random ratio, not onset-F1 alone - a generic dense grid already
+scores ~0.7 onset-F1.
 
 ---
 ## Appendix - Class weighting and logit adjustment
