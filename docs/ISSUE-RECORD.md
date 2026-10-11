@@ -43,6 +43,7 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-23](#iss-23) | Objective | Audio onset alignment is not rewarded; auxiliary designed, postponed | Open |
 | [ISS-24](#iss-24) | Scaling | 40x data + 33x steps did not lift the onset metric; the objective is the limit | Open |
 | [ISS-25](#iss-25) | Objective | Generated row placement is essentially uncorrelated with the music | Open |
+| [ISS-26](#iss-26) | Model | Framework review: no plumbing bug; temporal-resolution and decoder-position gaps | Open |
 
 ---
 
@@ -779,6 +780,48 @@ conditioning is weak as a control too: target 5.0 produced in-game star ratings 
 difficulty dropout (ISS-15) and decoder prefix dropout so placement must come from memory. Score with the
 per-bar energy correlation and the onset/random ratio, not onset-F1 alone - a generic dense grid already
 scores ~0.7 onset-F1.
+
+<a id="iss-26"></a>
+## ISS-26 - Framework review: no plumbing bug, but the audio path is too coarse and unanchored
+
+**Question.** Is the model simply undertrained, or is the framework wrong?
+
+**Answer: not undertrained, and the plumbing is correct.**
+
+- Training fits the objective (val loss 15.36 -> 1.06) and the overfit-one-chart gate drives an 8-bar crop
+  from loss 9.93 to **0.0001** in 300 steps, so the model can represent the target.
+- Measured input rates: audio 44,100 Hz, FFT 512 (~11.6 ms window); mel exactly **48.002 frames/beat**
+  (one per 1/48 beat), conv stem (strides 1,2,2,2; total 8) gives **6.001 tokens/beat**.
+- Checked and correct: mel frames <-> bar_slots <-> tokenizer positions are 1:1; `bar_slots` tile the crop;
+  head target is `heads[1:]` with input `heads[:-1]`; bar summaries pool the same `bar_slots`; encoder and
+  decoder masks match their dense reference; cross-attention is unmasked; cached == uncached generation.
+- Scaling 40x data and 33x steps did not move the metric (ISS-24), which also argues against undertraining.
+
+**Latent bug (real, rare).** `encode` builds `counts = [slots // conv_stride for slots in bar_slots if
+slots // conv_stride > 0]` and pools one summary per kept bar. A bar shorter than the stem stride (8 slots,
+1/6 beat, i.e. pathological timing) is dropped instead of contributing a zero summary, so every later
+summary is associated with the wrong bar. Harmless for normal bars (>= 1 beat = 6 stem tokens) but it should
+keep a zero summary rather than drop the index.
+
+**Structural gap 1 - the encoder is 8x coarser than the output grid.** The decoder places rows on the
+1/48-beat grid (16th = 12 slots, 24th = 8, 32nd = 6, 48th = 4) but the audio tokens it can attend to are
+8 slots apart. It can represent 24th-note timing (exactly one token) but not 16th (1.5 tokens), 32nd (0.75)
+or 48th (0.5); fine onsets cannot be localised from the memory. Reducing the stem total stride to 2-4, or
+exposing a finer audio feature to the decoder, is required for real onset alignment.
+
+**Structural gap 2 - the decoder has no absolute musical position.** Its input is the previous head (BAR or
+bar-relative POS(p)), the four key states, the key-state embedding, the row-step index `dec_pos`, and the
+difficulty. It never receives the absolute bar/beat, and all BAR inputs share one embedding, so cross-
+attention has to learn to match content to memory without a time anchor. Adding an absolute beat (or bar
+index) embedding to the decoder input, or a relative-position bias on cross-attention, is the cheapest way
+to let it attend to the right part of the song.
+
+**Objective.** Even with those fixed, teacher-forced per-token CE admits the audio-independent difficulty-
+conditioned marginal (ISS-15/ISS-25); the onset-alignment auxiliary (ISS-23) is still needed.
+
+**Next (in order).** (1) fix the summary-drop alignment bug; (2) add an absolute-position decoder embedding;
+(3) reduce the encoder stride so onsets are resolvable; (4) add the onset-alignment auxiliary. A debug arm
+should measure per-bar energy correlation and onset/random, not onset-F1 alone.
 
 ---
 ## Appendix - Class weighting and logit adjustment
