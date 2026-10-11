@@ -901,10 +901,43 @@ checkpoint the full run will use:
 Per layer: entropy 0.654 / 0.572 / 0.558; distance 47.8 / 27.5 / 24.9 beats; near-mass 0.111 /
 0.155 / 0.159; corr +0.93 / +0.97 / +0.98. The decoder now tracks the music instead of reading it as
 a bag: correlation goes from noise to +0.96 and near-token mass from chance to 0.14. Attention is
-still broad (>1 token), and this probe is teacher-forced, so it does not yet show whether alignment
-survives free-running drift. This arm confounds `time_embed` and `align_weight` (and 600 steps is
-short), so attribution is open. `configs/formal3.toml` / `scripts/hpc/formal3.sbatch` are staged but
-deliberately **not submitted**.
+still broad (>1 token).
+
+**Weight sweep (jobs 12976222-12976226, all completed).** Five 600-step arms differing only in the
+loss weights. `scripts/probe_attention.py --generate` first decodes the song free-running, then
+teacher-forces the *generated* prefix: because decoding is causal, that reproduces exactly the
+attention the free-running decode used at each step, so the generated column is a free-running
+measurement (self-consistency between the emitted position and where the model looked). Pooled over
+layers; near-mass chance = 0.001.
+
+| arm | `time_embed` | `align_weight` | `aux_weight` | teacher corr | teacher near | generated T=1.0 corr | generated T=1.0 near | head loss |
+|---|---|---|---|---|---|---|---|---|
+| `formal2` (baseline) | no | - | 0.2 | +0.10 | 0.001 | - | - | - |
+| `teonly` | yes | 0.0 | 0.2 | +0.04 | 0.001 | +0.02 | 0.001 | 1.02 |
+| `aonly` | no | 1.0 | 0.2 | +0.82 | 0.005 | +0.80 | 0.005 | 1.07 |
+| `align03` | yes | 0.3 | 0.2 | +0.61 | 0.013 | +0.58 | 0.015 | 1.03 |
+| `debug_align` | yes | 1.0 | 0.2 | +0.96 | 0.141 | +0.95 | 0.125 | 1.04 |
+| `aux50` | yes | 1.0 | 0.5 | +0.96 | 0.149 | +0.95 | 0.144 | 1.06 |
+
+Conclusions:
+
+1. **The position embedding alone does nothing** (`teonly` +0.04): CE never forces the query to use
+   its coordinate. The alignment loss is what makes cross-attention read the audio.
+2. **The alignment loss alone tracks** but is diffuse (`aonly` +0.82, near-mass 0.005 = 6x chance):
+   without the coordinate the query can follow the music coarsely but cannot sharpen.
+3. **Position + `align_weight=1.0` is sharp** (near-mass 0.14-0.15 = 170x chance, corr +0.96).
+4. **`align_weight=0.3` is too weak** (+0.61, near 0.013); keep 1.0.
+5. **`aux_weight` 0.2 vs 0.5 is indistinguishable** (same corr and head loss, near-mass within
+   noise), so the aux weight is not a useful lever here.
+6. **Free-running equals teacher-forced for every arm** (e.g. +0.96 -> +0.95): the alignment is not a
+   teacher-forcing artifact, and the probe's replay shortcut is validated.
+7. **onset-F1 does not see any of this.** Across arms it spans 0.585-0.611 (teonly, the unaligned
+   control, is highest), consistent with ISS-21/ISS-25: the onset metric is insensitive to whether the
+   model uses the audio. Selection must use per-bar energy correlation + onset/random and listening,
+   not onset-F1.
+
+`configs/formal3.toml` / `scripts/hpc/formal3.sbatch` are staged (`time_embed=true`,
+`align_weight=1.0`, `aux_weight=0.2`) but deliberately **not submitted**.
 
 **Not yet done.** (3) monotonicity/coverage regulariser; (4) finer encoder stride to resolve fine
 onsets (ISS-26 Gap 1). The acceptance metrics for the debug/formal runs remain per-bar energy
