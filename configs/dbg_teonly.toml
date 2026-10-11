@@ -1,0 +1,50 @@
+# Debug-queue weight sweep arm: time_embed only, align_weight 0 (does position alone align?)
+# Base: configs/debug_align.toml (ISS-27 absolute position + supervised cross-attention alignment). Deliberately matches the intended full run's objective (factored, unweighted, aux,
+# difficulty dropout, did=true) at debug scale, so the attention probe result transfers.
+#
+#   python scripts/train_stage1.py --config configs/debug_align.toml
+#
+# Keys are argparse dest names; an unknown key is a hard error (vc4k.config.apply_config).
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/dbg_teonly.pt"
+
+cached_only = true
+limit = 400
+seed = 0
+# Fits the 30-minute debug partition. This is a smoke test of the objective, not a quality run.
+steps = 600
+
+d_model = 160
+layers = 3
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 4
+amp = true
+max_enc_tokens = 8192
+
+# --- objective under test (ISS-08 / ISS-15 / ISS-22, plus ISS-27) ---
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.2
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+# ISS-27: give the decoder query an absolute musical coordinate and force cross-attention onto the
+# row's true audio token, then measure the same attention stats as the baseline probe.
+time_embed = true
+align_weight = 0.0
+align_sigma = 1.5
+
+# --- reporting ---
+log_every = 25
+save_every = 200
+val_every = 200
+val_loss_examples = 8
+eval_examples = 4
+eval_temperature = 1.0

@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Is the decoder cross-attention aligned to the music, or diffuse?
 
-Teacher-force one whole song through formal2, capture each decoder layer's cross-attention
-weights, and per POS step measure: normalised entropy (1 = uniform), the softly-attended audio
-slot, the distance to the row's true slot (beats), attention mass within +/-1 audio token of the
-true token, and whether attention advances with decoder time.
+Teacher-force one whole song, capture each decoder layer's cross-attention weights, and per POS
+step measure: normalised entropy (1 = uniform), the softly-attended audio slot, the distance to
+the row's true slot (beats), attention mass within +/-1 audio token of the true token, and
+whether attention advances with decoder time.
+
+With --generate the song is first decoded free-running and the probe is then run on the *generated*
+chart. Because decoding is causal, teacher-forcing the generated prefix reproduces exactly the
+attention the free-running decode used at every step, so this measures whether the model looks at
+the audio region of the positions it actually emits (self-consistency), not just the reference.
 """
+import argparse
 import sys
 from pathlib import Path
 
@@ -50,6 +56,14 @@ def load_model(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkpoint", nargs="?", default="data/vc4k/hpc_out/formal2.pt")
+    parser.add_argument("--generate", action="store_true",
+                        help="decode the song first, then probe the generated chart (self-consistency)")
+    parser.add_argument("--temperature", type=float, default=1.0,
+                        help="sampling temperature for --generate (0 = greedy)")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
     folder = Path("data/vc4k/samples") / SONG
     osu = sorted(folder.glob("*.osu"))[0]
     audio = sorted(f for f in folder.iterdir() if f.suffix.lower() in (".mp3", ".ogg", ".wav", ".flac"))[0]
@@ -57,12 +71,22 @@ def main():
     schedule = TimingSchedule.from_beatmap(bm)
     mel, _ = log_mel_for_song(str(audio), schedule)
     ex = whole_song_example(bm, schedule, mel, difficulty=5.0, window="audio")
-    path = sys.argv[1] if len(sys.argv) > 1 else "data/vc4k/hpc_out/formal2.pt"
+    path = args.checkpoint
     model = load_model(path)
     print("checkpoint", path, "time_embed", model.time_embed)
     stride = model.conv_stride
     audio_len = len(ex.mel) // stride
     n_bars = ex.n_bars
+    if args.generate:
+        with torch.no_grad():
+            gen_heads, gen_states = model.generate(
+                torch.tensor(ex.mel[None]), torch.tensor([[5.0]]), bars=ex.n_bars,
+                meter=ex.meter, band=16, enc_band=64, bar_slots=ex.bar_slots,
+                temperature=args.temperature, seed=args.seed)
+        ex.head_ids, ex.state_ids = gen_heads, gen_states
+        print("generated rows", len(gen_heads), "bars",
+              sum(1 for h in gen_heads if h == HEAD_BAR),
+              "T", args.temperature, "(probe is teacher-forced on this generated prefix)")
     heads = torch.tensor(ex.head_ids)[None]
     states = torch.tensor(ex.state_ids)[None]
     with torch.no_grad():
