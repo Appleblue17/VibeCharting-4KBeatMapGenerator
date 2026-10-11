@@ -887,10 +887,24 @@ pass, including cached-vs-uncached decode equality with `time_embed` and gradien
 attention and the new embeddings. The refactored `scripts/probe_attention.py` (now using the model's
 own `return_attn`) reproduced the baseline numbers above exactly (0.879 / 134.61 / 0.001 / +0.10).
 
-**Debug run.** `configs/debug_align.toml` (factored, unweighted, aux 0.2, dd 0.3, did=true, plus
-`time_embed=true`, `align_weight=1.0`) on job **12975979** (debug queue), followed by the attention
-probe on the resulting checkpoint so its stats sit next to the baseline table. If that is clean, the
-full run becomes `configs/formal3.toml` (same objective, full scale).
+**Debug run (job 12975979, completed).** `configs/debug_align.toml`: the intended full-run objective
+(factored, unweighted, aux 0.2, dd 0.3, did=true) plus `time_embed=true` and `align_weight=1.0`, at
+debug scale (319 train / 78 val charts, d160/3L, 600 steps). Loss 20.48 -> 5.44 (head 9.17 -> 1.04,
+state 3.04 -> 0.77; val 13.36 -> 1.98); T=1.0 onset-F1 0.5868. The same Sthenno probe, on the same
+checkpoint the full run will use:
+
+| | norm. entropy | abs(attended - true) | mass near true token | corr(attended, true) |
+|---|---|---|---|---|
+| baseline `formal2` | 0.879 | 134.6 beats | 0.001 (chance) | +0.10 |
+| `debug_align` (600 steps) | 0.595 | 33.4 beats | 0.141 | +0.96 |
+
+Per layer: entropy 0.654 / 0.572 / 0.558; distance 47.8 / 27.5 / 24.9 beats; near-mass 0.111 /
+0.155 / 0.159; corr +0.93 / +0.97 / +0.98. The decoder now tracks the music instead of reading it as
+a bag: correlation goes from noise to +0.96 and near-token mass from chance to 0.14. Attention is
+still broad (>1 token), and this probe is teacher-forced, so it does not yet show whether alignment
+survives free-running drift. This arm confounds `time_embed` and `align_weight` (and 600 steps is
+short), so attribution is open. `configs/formal3.toml` / `scripts/hpc/formal3.sbatch` are staged but
+deliberately **not submitted**.
 
 **Not yet done.** (3) monotonicity/coverage regulariser; (4) finer encoder stride to resolve fine
 onsets (ISS-26 Gap 1). The acceptance metrics for the debug/formal runs remain per-bar energy

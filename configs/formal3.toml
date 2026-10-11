@@ -1,0 +1,60 @@
+# The full Stage-1 run with the ISS-27 fix (fresh, factored head, absolute decoder position +
+# supervised cross-attention alignment). Launch with scripts/hpc/formal3.sbatch, which only
+# supplies the Slurm resources; this config is the single source of truth.
+#
+#   python scripts/train_stage1.py --config configs/formal.toml
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+# New name: never overwrite the current best checkpoint (single-head, 20k steps, onset 0.7785).
+out = "data/vc4k/out/formal3.pt"
+
+cached_only = true
+# Shuffle and keep every chart: without a limit the validation examples are visited in sorted
+# order, so the "first N" are only a couple of songs (ISSUE-RECORD ISS-12).
+limit = 16400
+seed = 0
+steps = 20000
+
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 8
+amp = true
+max_enc_tokens = 12288
+
+# --- objective (ISSUE-RECORD ISS-08 / ISS-15 / ISS-22) ---
+# Weighting is dropped for this run. The corrected ablation (ISS-22) shows its one-step gain in
+# fine-subdivision accuracy does not reach the free-running row-onset metric, while un-adjusted
+# weighted sampling costs ~0.12 onset-F1 at T=1.0. Kept as a future direction: reintroduce it only
+# together with inference-time logit adjustment (--logit-adjust, appendix) and re-measure at scale.
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.2
+difficulty_dropout = 0.3
+# A/B (configs/abl_formal_did_on|off.toml, 8 diverse charts, 600 steps): true 0.6431 vs false 0.5721
+# at T=0, and 0.6599 vs 0.6692 at T=1.0 - true wins greedy by 0.071 and ties sampling, so the decoder
+# keeps the difficulty bias. (All old models used true; all corrected ablation arms used false.)
+difficulty_in_decoder = true
+
+# --- alignment (ISSUE-RECORD ISS-27) ---
+# Absolute (bar, in-bar) decoder position plus the supervised cross-attention alignment loss.
+# Debug-queue validation: configs/debug_align.toml, job 12975979.
+time_embed = true
+align_weight = 1.0
+align_sigma = 1.5
+
+# --- reporting ---
+log_every = 25
+save_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"   # report event-F1 and onset-F1 at greedy and sampled (ISS-21)
