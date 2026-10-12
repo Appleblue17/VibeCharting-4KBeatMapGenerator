@@ -1,11 +1,12 @@
-# Formal 4 = formal3 architecture (stride 8, ISS-27) + two changes:
-#   1. data quality: keep the 10000 most-played charts (top 62.5%), ranked by playcount;
-#   2. output-side onset prior: onset_weight 0.15 pulls the position head toward each bar positive
-#      mel flux on top of the unchanged true-position CE.
-# No difficulty filter: the corpus is already centred at 3.1 and [1,8] would drop only ~1%.
+# Formal 4 = stride-3 audio grid (one token per 1/16 beat, aligning cross-attention with the
+# binary osu snaps) + the playcount top-10000 data filter. Same 15000 steps, same objective
+# weights as formal3 (unweighted CE, aux 0.5, align 1.0, sigma 1.5, dd 0.3, did, time_embed).
+# No onset prior: its effect is being measured separately by the queued 12990739 (formal3 + onset
+# on unfiltered data), and it has no mechanism to change the row count anyway.
 #
-# Attribution: the queued fine-tune 12990739 (configs/onset_ft.toml) is formal3 + onset on the
-# UNFILTERED data, so (12990739 vs formal3) isolates the prior and (formal4 vs 12990739) the filter.
+# The controlled probe (12991062, both d160/3L/600 steps) showed stride 3 lower rows/bar 13.78 ->
+# 9.62, max rows/beat 7 -> 5, run<=6sl 5 -> 3 and jacks 27 -> 17 at equal training, so the finer
+# grid is the strongest-evidenced change for the burst/over-density issue.
 #
 #   python scripts/train_stage1.py --config configs/formal4.toml --device cuda
 
@@ -14,8 +15,6 @@ cache = "data/vc4k/mel"
 out = "data/vc4k/out/formal4.pt"
 
 cached_only = true
-# Keep the 10000 most-played charts, then shuffle and take all of them. select_charts sorts the
-# pool deterministically before --limit shuffles it, so the train/val split is reproducible.
 top_n = 10000
 rank_by = "playcount"
 limit = 10000
@@ -25,16 +24,16 @@ steps = 15000
 d_model = 256
 layers = 4
 band = 16
-enc_band = 64
-conv_stride = 8
-stem_strides = "1,2,2,2"
+# 160 tokens ~= 10 beats, the same receptive field as enc_band 64 at stride 8.
+enc_band = 160
+stem_strides = "1,3"
 dropout = 0.1
 lr = 3.0e-4
 accum = 8
 amp = true
 max_enc_tokens = 12288
 
-# --- objective: formal3 objective + onset prior ---
+# --- objective: formal3 objective (no onset prior) ---
 head_weighting = "none"
 state_weighting = "none"
 max_weight = 10.0
@@ -44,7 +43,6 @@ difficulty_in_decoder = true
 time_embed = true
 align_weight = 1.0
 align_sigma = 1.5
-onset_weight = 0.15
 
 # --- reporting ---
 log_every = 25
