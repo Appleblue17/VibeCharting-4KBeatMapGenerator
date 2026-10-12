@@ -1,0 +1,37 @@
+# Debug arm for the "high-star charts contaminate the pattern vocabulary" hypothesis.
+# Base is configs/debug_align.toml (stride 8, d160/3L, 600 steps, aux 0.5, align 1.0, time_embed).
+# This arm keeps only charts with dataset difficulty <= 4.0 (no high-star patterns).
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/dbg_easy.pt"
+cached_only = true
+max_difficulty = 4.0
+limit = 400
+seed = 0
+steps = 600
+d_model = 160
+layers = 3
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 4
+amp = true
+max_enc_tokens = 8192
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 1.0
+align_sigma = 1.5
+log_every = 25
+save_every = 200
+val_every = 200
+val_loss_examples = 8
+eval_examples = 4
+eval_temperature = 1.0

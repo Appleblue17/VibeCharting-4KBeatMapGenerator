@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import sys
 import time
@@ -118,6 +119,19 @@ def compute_class_weights(model, examples, args):
         print("state weights (none,tap,head,body,tail):",
               " ".join("{:.3f}".format(value) for value in state_weight.tolist()))
     return None, pos_weight, state_weight
+
+
+def difficulty_sample_weights(examples, rate: float, knee: float) -> torch.Tensor:
+    """Per-chart sampling weights that decay exponentially above a difficulty knee.
+
+    The hard tail of the corpus is pattern-dense (more chords, many more jacks; see
+    scripts/pattern_report.py), and a debug ablation showed that tail bleeding into low-target
+    generation even though the model follows the music. Downweighting it while keeping it in the
+    data keeps high-difficulty capability without teaching 2-star charts 5-star patterns.
+    """
+    weights = [math.exp(-rate * max(0.0, example.difficulty - knee)) for example in examples]
+    tensor = torch.tensor(weights, dtype=torch.float32)
+    return tensor / tensor.sum()
 
 
 def save_checkpoint(
@@ -263,6 +277,10 @@ def main() -> int:
                         help="weight of the supervised cross-attention alignment loss (0 = off; ISS-27)")
     parser.add_argument("--align-sigma", type=float, default=1.5,
                         help="width in audio tokens of the Gaussian alignment target (ISS-27)")
+    parser.add_argument("--difficulty-reweight-rate", type=float, default=0.0,
+                        help="exponentially downweight charts harder than --difficulty-reweight-knee "
+                             "when sampling (0 = uniform). Counters the hard-tail pattern leak.")
+    parser.add_argument("--difficulty-reweight-knee", type=float, default=4.0)
     parser.add_argument("--onset-weight", type=float, default=0.0,
                         help="weight of the output-side onset prior on the position head: the "
                              "position distribution is pulled toward the bar's positive mel flux "
@@ -489,6 +507,14 @@ def main() -> int:
                 print("  step {:6d}  val loss {:.4f}".format(step, value), flush=True)
 
         struct_weight, pos_weight, state_weight = compute_class_weights(model, train_examples, args)
+        sample_weights = None
+        if args.difficulty_reweight_rate > 0.0 and train_examples:
+            sample_weights = difficulty_sample_weights(
+                train_examples, args.difficulty_reweight_rate, args.difficulty_reweight_knee
+            )
+            print("difficulty reweight rate {} knee {}  weight range {:.4f}..{:.4f}".format(
+                args.difficulty_reweight_rate, args.difficulty_reweight_knee,
+                float(sample_weights.min()), float(sample_weights.max())), flush=True)
         before = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device
         )
@@ -501,7 +527,7 @@ def main() -> int:
             state_weight=state_weight,
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
             align_weight=args.align_weight, align_sigma=args.align_sigma,
-            onset_weight=args.onset_weight,
+            onset_weight=args.onset_weight, sample_weights=sample_weights,
         )
         after = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device

@@ -337,6 +337,7 @@ def train_steps(
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
     onset_weight: float = 0.0,
+    sample_weights: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
 
@@ -357,7 +358,10 @@ def train_steps(
         optimizer.zero_grad()
         total = head = state = 0.0
         for _ in range(accum):
-            index = int(torch.randint(len(examples), (1,), generator=generator))
+            if sample_weights is not None:
+                index = int(torch.multinomial(sample_weights, 1, generator=generator))
+            else:
+                index = int(torch.randint(len(examples), (1,), generator=generator))
             with torch.autocast(device_type=device_type, enabled=amp):
                 micro_total, micro_head, micro_state = batch_loss(
                     model, examples[index], device, band=band, enc_band=enc_band,
