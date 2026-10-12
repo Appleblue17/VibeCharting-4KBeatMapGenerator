@@ -1,12 +1,16 @@
-# Formal 4 = stride-3 audio grid (one token per 1/16 beat, aligning cross-attention with the
-# binary osu snaps) + the playcount top-10000 data filter. Same 15000 steps, same objective
-# weights as formal3 (unweighted CE, aux 0.5, align 1.0, sigma 1.5, dd 0.3, did, time_embed).
-# No onset prior: its effect is being measured separately by the queued 12990739 (formal3 + onset
-# on unfiltered data), and it has no mechanism to change the row count anyway.
+# Formal 4 = formal3 architecture (stride 8, ISS-27) + two data-side fixes:
+#   1. playcount top-10000 selection;
+#   2. difficulty-reweighted sampling, weight exp(-1.0 * max(0, d - 4.0)).
 #
-# The controlled probe (12991062, both d160/3L/600 steps) showed stride 3 lower rows/bar 13.78 ->
-# 9.62, max rows/beat 7 -> 5, run<=6sl 5 -> 3 and jacks 27 -> 17 at equal training, so the finer
-# grid is the strongest-evidenced change for the burst/over-density issue.
+# Why reweighting: a controlled 600-step ablation (jobs 12991820/12991871/12991973-76) showed the
+# pattern-dense hard tail leaking into low-target generation. At target 2.0 (human [0,2) reference:
+# rows/bar 5.05, notes/row 1.19, jack 0.000):
+#   all-data      rows/bar 6.42/6.47  notes/row 1.39/1.28  jack 0.061/0.059
+#   easy-only     rows/bar 5.02/3.57  notes/row 1.22/1.27  jack 0.006/0.014
+#   reweight 1.0  rows/bar 4.92/5.03  notes/row 1.49/1.42  jack 0.009/0.012
+# while target 6.0 stayed comparable (rows/bar ~10.3-12.6). rate 0.5 was too weak, 2.0 no better.
+# No grid change and no onset prior: the stride-3 density effect did not generalise and carries an
+# enc_pos table limit (a long song overflowed 16384 at stride 3), and 12990739 measures onset alone.
 #
 #   python scripts/train_stage1.py --config configs/formal4.toml --device cuda
 
@@ -24,16 +28,16 @@ steps = 15000
 d_model = 256
 layers = 4
 band = 16
-# 160 tokens ~= 10 beats, the same receptive field as enc_band 64 at stride 8.
-enc_band = 160
-stem_strides = "1,3"
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
 dropout = 0.1
 lr = 3.0e-4
 accum = 8
 amp = true
 max_enc_tokens = 12288
 
-# --- objective: formal3 objective (no onset prior) ---
+# --- objective: formal3 objective ---
 head_weighting = "none"
 state_weighting = "none"
 max_weight = 10.0
@@ -41,10 +45,11 @@ aux_weight = 0.5
 difficulty_dropout = 0.3
 difficulty_in_decoder = true
 time_embed = true
-# align_sigma is in audio tokens: 4.0 tokens at stride 3 = 12 slots = 1/4 beat, the same
-# physical window as sigma 1.5 at stride 8 (1.5 * 8 = 12 slots).
 align_weight = 1.0
-align_sigma = 4.0
+align_sigma = 1.5
+# --- data-side fix: keep the hard tail but stop it dominating the pattern vocabulary ---
+difficulty_reweight_rate = 1.0
+difficulty_reweight_knee = 4.0
 
 # --- reporting ---
 log_every = 25
