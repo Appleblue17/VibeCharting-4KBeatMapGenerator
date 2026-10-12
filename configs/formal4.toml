@@ -41,8 +41,10 @@ aux_weight = 0.5
 difficulty_dropout = 0.3
 difficulty_in_decoder = true
 time_embed = true
+# align_sigma is in audio tokens: 4.0 tokens at stride 3 = 12 slots = 1/4 beat, the same
+# physical window as sigma 1.5 at stride 8 (1.5 * 8 = 12 slots).
 align_weight = 1.0
-align_sigma = 1.5
+align_sigma = 4.0
 
 # --- reporting ---
 log_every = 25
