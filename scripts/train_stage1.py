@@ -34,7 +34,7 @@ from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.model import STATE_CLASSES
 from vc4k.tokenizer import HEAD_POS_BASE, from_ids
-from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
+from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, select_charts, set_key
 from vc4k.model import load_state
 from vc4k.train import build_model, class_weights, mean_loss, resolve_device, train_steps
 
@@ -220,6 +220,16 @@ def main() -> int:
     parser.add_argument("--max-enc-tokens", type=int, default=4096,
                         help="skip whole songs whose encoder length exceeds this (memory guard)")
     parser.add_argument("--limit", type=int, default=None, help="use only the first N charts")
+    parser.add_argument("--min-difficulty", type=float, default=None,
+                        help="skip charts below this dataset star rating (e.g. 1.0)")
+    parser.add_argument("--max-difficulty", type=float, default=None,
+                        help="skip charts above this dataset star rating (e.g. 8.0)")
+    parser.add_argument("--top-n", type=int, default=None,
+                        help="after the difficulty filter, keep only the N most popular charts "
+                             "(ranked by --rank-by); an opt-in data-quality filter")
+    parser.add_argument("--rank-by", default="popularity",
+                        choices=("popularity", "playcount", "favourite_count", "rating"),
+                        help="popularity key for --top-n (default: log-sum of downloads and likes)")
     parser.add_argument("--cached-only", action="store_true",
                         help="skip charts whose mel is not already cached instead of generating "
                              "it, so a run uses the existing mel cache without writing more")
@@ -247,6 +257,10 @@ def main() -> int:
                         help="weight of the supervised cross-attention alignment loss (0 = off; ISS-27)")
     parser.add_argument("--align-sigma", type=float, default=1.5,
                         help="width in audio tokens of the Gaussian alignment target (ISS-27)")
+    parser.add_argument("--onset-weight", type=float, default=0.0,
+                        help="weight of the output-side onset prior on the position head: the "
+                             "position distribution is pulled toward the bar's positive mel flux "
+                             "on top of the unchanged true-position CE (0 = off)")
     parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="also add the difficulty bias to every decoder row; "
@@ -301,6 +315,17 @@ def main() -> int:
 
     torch.manual_seed(args.seed)
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
+    # Data-quality selection runs before --limit: the difficulty range drops outliers, then --top-n
+    # keeps the globally most popular charts. The mel cache is keyed by folder, so this only changes
+    # which cached charts a run visits.
+    unfiltered = len(charts)
+    charts = select_charts(
+        charts, min_difficulty=args.min_difficulty, max_difficulty=args.max_difficulty,
+        top_n=args.top_n, rank_by=args.rank_by,
+    )
+    if len(charts) != unfiltered:
+        print("charts {} -> {} after difficulty/popularity filter".format(unfiltered, len(charts)),
+              flush=True)
     if args.limit is not None:
         # Take a deterministic random subset, not an ordering-biased prefix: folder names sort by
         # the string beatmapset id, so `charts[:limit]` is not a representative sample.
@@ -470,6 +495,7 @@ def main() -> int:
             state_weight=state_weight,
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
             align_weight=args.align_weight, align_sigma=args.align_sigma,
+            onset_weight=args.onset_weight,
         )
         after = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device

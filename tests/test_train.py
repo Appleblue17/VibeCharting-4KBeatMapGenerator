@@ -15,6 +15,7 @@ from vc4k.train import (
     batch_loss,
     build_model,
     class_weights,
+    onset_prior_loss,
     overfit,
     resolve_device,
     train_steps,
@@ -316,6 +317,40 @@ def test_attention_alignment_is_a_noop_without_summaries():
                         dropout=0.0)
     loss, _, _ = batch_loss(model, example, 'cpu', band=8, enc_band=None, align_weight=1.0)
     assert float(loss.detach()) == float(loss.detach())
+
+def test_onset_prior_loss_prefers_logits_that_match_the_prior():
+    priors = [np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)]
+    bar_index = torch.zeros(1, dtype=torch.long)
+    good = torch.tensor([[0.0, 30.0, 0.0, 0.0]])   # logits agree with the onset prior
+    bad = torch.tensor([[10.0, 0.0, 0.0, 0.0]])    # the onset is the least likely slot
+    low = float(onset_prior_loss(good, bar_index, priors))
+    high = float(onset_prior_loss(bad, bar_index, priors))
+    assert low < high
+    assert low == pytest.approx(0.0, abs=1e-4)
+    # The term is differentiable in the position logits, which is what reshapes the head.
+    good.requires_grad_(True)
+    onset_prior_loss(good, bar_index, priors).backward()
+    assert good.grad is not None and torch.isfinite(good.grad).all()
+
+
+def test_onset_prior_loss_is_zero_without_a_prior():
+    logits = torch.zeros(1, 4)
+    bar_index = torch.zeros(1, dtype=torch.long)
+    value = onset_prior_loss(logits, bar_index, [])
+    assert float(value) == 0.0
+
+
+def test_batch_loss_with_onset_prior_backpropagates():
+    example = tiny_example()
+    assert example.bar_onset_prior
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    loss, head, state = batch_loss(model, example, "cpu", band=8, enc_band=64, onset_weight=0.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.pos_out.weight.grad is not None
+    assert torch.isfinite(model.pos_out.weight.grad).all()
+
 
 def test_evaluate_examples_samples_by_default():
     """The F1 report must be measured under sampling, not greedy (greedy is a fixed template)."""

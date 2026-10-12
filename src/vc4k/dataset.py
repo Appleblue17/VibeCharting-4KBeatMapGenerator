@@ -44,6 +44,7 @@ class Example:
     n_bars: int
     bar_slots: list[int] | None = None  # mel slots actually spanned by each bar (see bar_slot_spans)
     bar_activity: list[int] | None = None  # non-none key states per content bar (aux density target)
+    bar_onset_prior: list | None = None  # per-bar onset distribution over slots (output-side prior)
 
 
 def tokens_by_bar(tokens, first_bar: int) -> dict[int, list[Token]]:
@@ -134,6 +135,35 @@ def bar_activity_counts(by_bar: dict[int, list[Token]], first_bar: int, n_bars: 
     return counts
 
 
+def onset_prior_for_bars(mel: np.ndarray, bar_slots: list[int]) -> list[np.ndarray]:
+    """Per-bar onset-strength distribution over the bar's 1/48 slots (output-side prior).
+
+    Positive log-mel flux (half-wave rectified frame difference, averaged over mel bins) is the
+    standard cheap onset detector. Each content bar's flux is normalised to a distribution so it
+    can smooth the position-head target toward the music (train.onset_prior_loss). A fully silent
+    or very short bar falls back to uniform, which leaves the position distribution unchanged.
+    """
+    if not bar_slots or len(mel) == 0:
+        return []
+    strength = np.zeros(len(mel), dtype=np.float64)
+    if len(mel) > 1:
+        flux = np.maximum(0.0, np.diff(mel.astype(np.float64), axis=0))
+        strength[1:] = flux.mean(axis=1)
+    priors = []
+    offset = 0
+    for slots in bar_slots:
+        count = max(0, min(int(slots), len(mel) - offset))
+        if count == 0:
+            priors.append(np.zeros((0,), dtype=np.float32))
+            continue
+        patch = strength[offset : offset + count]
+        total = float(patch.sum())
+        patch = patch / total if total > 0 else np.full(count, 1.0 / count)
+        priors.append(patch.astype(np.float32))
+        offset += count
+    return priors
+
+
 def examples_for_chart(
     beatmap: Beatmap,
     schedule: TimingSchedule,
@@ -155,17 +185,20 @@ def examples_for_chart(
             continue
         tokens = crop_tokens(by_bar, start, n_bars)
         heads, states = to_ids(tokens)
+        crop = crop_mel(mel, schedule, start, n_bars)
+        spans = bar_slot_spans(schedule, start, start + n_bars - 1)
         examples.append(
             Example(
-                mel=crop_mel(mel, schedule, start, n_bars),
+                mel=crop,
                 head_ids=heads,
                 state_ids=states,
                 difficulty=difficulty,
                 meter=schedule.meter_of_bar(start),
                 start_bar=start,
                 n_bars=n_bars,
-                bar_slots=bar_slot_spans(schedule, start, start + n_bars - 1),
+                bar_slots=spans,
                 bar_activity=bar_activity_counts(by_bar, start, n_bars),
+                bar_onset_prior=onset_prior_for_bars(crop, spans),
             )
         )
     return examples
@@ -206,14 +239,17 @@ def whole_song_example(
         raise ValueError("window must be 'audio' or 'notes'")
     n_bars = last - first + 1
     heads, states = to_ids(crop_tokens(by_bar, first, n_bars))
+    crop = crop_mel(mel, schedule, first, n_bars)
+    spans = bar_slot_spans(schedule, first, last)
     return Example(
-        mel=crop_mel(mel, schedule, first, n_bars),
+        mel=crop,
         head_ids=heads,
         state_ids=states,
         difficulty=difficulty,
         meter=schedule.meter_of_bar(first),
         start_bar=first,
         n_bars=n_bars,
-        bar_slots=bar_slot_spans(schedule, first, last),
+        bar_slots=spans,
         bar_activity=bar_activity_counts(by_bar, first, n_bars),
+        bar_onset_prior=onset_prior_for_bars(crop, spans),
     )

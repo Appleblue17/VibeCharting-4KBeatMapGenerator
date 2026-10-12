@@ -7,6 +7,7 @@ from vc4k.dataset import (
     crop_mel,
     crop_tokens,
     examples_for_chart,
+    onset_prior_for_bars,
     tokens_by_bar,
     whole_song_example,
 )
@@ -138,6 +139,40 @@ def test_whole_song_example_records_per_bar_activity():
     example = whole_song_example(text, schedule, mel)
     assert example.n_bars == 4
     assert example.bar_activity == [2, 0, 1, 0]
+
+
+def test_onset_prior_peaks_at_a_flux_jump_and_is_normalised():
+    mel = np.zeros((48 * 4, 2), dtype=np.float32)
+    mel[8:] = 1.0                                  # exactly one onset, at slot 8
+    priors = onset_prior_for_bars(mel, [48 * 4])
+    assert len(priors) == 1
+    prior = priors[0]
+    assert prior.shape == (48 * 4,)
+    assert float(prior.sum()) == pytest.approx(1.0, abs=1e-5)
+    assert int(np.argmax(prior)) == 8
+
+
+def test_onset_prior_is_uniform_for_silence_and_tiles_bars():
+    mel = np.zeros((48 * 4 * 2, 3), dtype=np.float32)
+    priors = onset_prior_for_bars(mel, [48 * 4, 48 * 4])
+    assert [len(p) for p in priors] == [48 * 4, 48 * 4]
+    for prior in priors:
+        assert np.allclose(prior, 1.0 / (48 * 4))
+
+
+def test_whole_song_example_carries_the_onset_prior():
+    text = chart(
+        "64,192,0,1,0,0:0:0:0:\n"
+        "320,192,4000,1,0,0:0:0:0:\n"
+    )
+    schedule = schedule_of(text)
+    mel = np.random.RandomState(0).rand(48 * 4 * 4, 80).astype(np.float32)
+    example = whole_song_example(text, schedule, mel)
+    assert example.bar_onset_prior is not None
+    assert len(example.bar_onset_prior) == example.n_bars
+    assert [len(p) for p in example.bar_onset_prior] == example.bar_slots
+    for prior in example.bar_onset_prior:
+        assert float(prior.sum()) == pytest.approx(1.0, abs=1e-5)
 
 
 def test_whole_song_example_window_controls_the_span():

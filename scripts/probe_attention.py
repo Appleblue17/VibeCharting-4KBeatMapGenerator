@@ -63,6 +63,9 @@ def main():
     parser.add_argument("--temperature", type=float, default=1.0,
                         help="sampling temperature for --generate (0 = greedy)")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--band", type=int, default=16, help="decoder self-attention band (rows)")
+    parser.add_argument("--enc-band", type=int, default=64,
+                        help="encoder band in audio tokens; a stride-3 model trained with 160 needs 160")
     args = parser.parse_args()
     folder = Path("data/vc4k/samples") / SONG
     osu = sorted(folder.glob("*.osu"))[0]
@@ -81,7 +84,7 @@ def main():
         with torch.no_grad():
             gen_heads, gen_states = model.generate(
                 torch.tensor(ex.mel[None]), torch.tensor([[5.0]]), bars=ex.n_bars,
-                meter=ex.meter, band=16, enc_band=64, bar_slots=ex.bar_slots,
+                meter=ex.meter, band=args.band, enc_band=args.enc_band, bar_slots=ex.bar_slots,
                 temperature=args.temperature, seed=args.seed)
         ex.head_ids, ex.state_ids = gen_heads, gen_states
         print("generated rows", len(gen_heads), "bars",
@@ -92,7 +95,8 @@ def main():
     with torch.no_grad():
         _, _, _, captured = model(
             torch.tensor(ex.mel[None]), heads[:, :-1], states[:, :-1], torch.tensor([[5.0]]),
-            band=16, enc_band=64, meter=ex.meter, bar_slots=ex.bar_slots, return_attn=True)
+            band=args.band, enc_band=args.enc_band, meter=ex.meter, bar_slots=ex.bar_slots,
+            return_attn=True)
     captured = [w.detach() for w in captured]
     slots, bar = [], -1
     for h in ex.head_ids:

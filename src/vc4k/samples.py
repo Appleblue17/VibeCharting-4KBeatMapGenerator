@@ -7,6 +7,7 @@ live in one place instead of being copied into every script.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 AUDIO_EXT = (".mp3", ".ogg", ".opus", ".wav", ".flac")
@@ -43,12 +44,81 @@ def set_key(folder: Path) -> str:
     return folder.name.split("_", 1)[0]
 
 
-def read_difficulty(folder: Path) -> float:
-    """The chart's star rating from meta.json (0.0 when absent or unreadable)."""
+def read_meta(folder: Path) -> dict:
+    """The chart's meta.json as a dict ({} when absent or unreadable)."""
     meta = folder / "meta.json"
     if meta.exists():
         try:
-            return float(json.loads(meta.read_text()).get("difficultyrating") or 0.0)
+            payload = json.loads(meta.read_text())
         except (json.JSONDecodeError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+    return {}
+
+
+def read_difficulty(folder: Path) -> float:
+    """The chart's star rating from meta.json (0.0 when absent or unreadable)."""
+    try:
+        return float(read_meta(folder).get("difficultyrating") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+RANK_BY = ("popularity", "playcount", "favourite_count", "rating")
+
+
+def popularity(meta: dict, rank_by: str = "popularity") -> float:
+    """A chart's popularity score for top-N selection.
+
+    ``popularity`` is the log-sum of downloads and likes, ``log1p(playcount) + log1p(
+    favourite_count)``: the log keeps the two signals on a comparable scale, so neither the
+    1.7M-play farm map nor the 5k-favourite niche map dominates the ranking on its own. The
+    individual fields stay available so their effect can be measured separately.
+    """
+    def value(key: str) -> float:
+        try:
+            return max(0.0, float(meta.get(key) or 0.0))
+        except (TypeError, ValueError):
             return 0.0
-    return 0.0
+
+    if rank_by == "playcount":
+        return value("playcount")
+    if rank_by == "favourite_count":
+        return value("favourite_count")
+    if rank_by == "rating":
+        return value("rating")
+    if rank_by == "popularity":
+        return math.log1p(value("playcount")) + math.log1p(value("favourite_count"))
+    raise ValueError("unknown rank_by: {}".format(rank_by))
+
+
+def select_charts(
+    charts,
+    *,
+    min_difficulty: float | None = None,
+    max_difficulty: float | None = None,
+    top_n: int | None = None,
+    rank_by: str = "popularity",
+):
+    """Filter ``(folder, .osu, audio)`` triples by difficulty and keep the N most popular.
+
+    Difficulty is the dataset's star rating (``meta.json.difficultyrating``); charts below
+    ``min_difficulty`` or above ``max_difficulty`` are dropped. ``top_n`` then keeps only the N
+    charts with the highest :func:`popularity`, breaking ties by folder name so the choice is
+    deterministic. With every argument None the input list is returned unchanged.
+    """
+    if min_difficulty is None and max_difficulty is None and top_n is None:
+        return list(charts)
+    scored = []
+    for folder, osu_path, audio in charts:
+        meta = read_meta(folder)
+        difficulty = read_difficulty(folder)
+        if min_difficulty is not None and difficulty < min_difficulty:
+            continue
+        if max_difficulty is not None and difficulty > max_difficulty:
+            continue
+        scored.append((popularity(meta, rank_by), folder.name, folder, osu_path, audio))
+    if top_n is not None:
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        scored = scored[:top_n]
+    return [(folder, osu_path, audio) for _, _, folder, osu_path, audio in scored]

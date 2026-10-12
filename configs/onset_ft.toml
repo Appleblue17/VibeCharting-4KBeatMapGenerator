@@ -1,0 +1,50 @@
+# Fine-tune the formal3 checkpoint with the output-side onset prior. Formal3 already aligns the
+# decoder to the audio (ISS-27); its residual failure is rows on legal-but-musicless slots. This
+# arm adds `onset_weight * onset_prior_loss` on top of the unchanged true-position CE, so the
+# position distribution is pulled toward each bar's positive mel flux. Fresh optimizer at a lower
+# LR, short schedule: the goal is to see the loss move (snap/burst metrics) without re-learning the
+# chart from scratch.
+#
+#   python scripts/train_stage1.py --config configs/onset_ft.toml --device cuda
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/onset_ft.pt"
+init_from = "data/vc4k/out/formal3.pt"
+cached_only = true
+limit = 16400
+seed = 0
+steps = 3000
+lr = 2.0e-4
+
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+accum = 8
+amp = true
+max_enc_tokens = 12288
+
+# --- objective: formal3 plus the onset prior ---
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 1.0
+align_sigma = 1.5
+onset_weight = 0.15
+
+# --- reporting ---
+log_every = 25
+save_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"

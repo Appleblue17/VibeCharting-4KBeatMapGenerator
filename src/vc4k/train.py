@@ -97,6 +97,34 @@ def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, devic
         losses.append(-(target * torch.log(q)).sum(dim=1).mean())
     return torch.stack(losses).mean()
 
+def onset_prior_loss(pos_logits, bar_index, priors, weight=None):
+    """Mean NLL of each bar's music-onset distribution under the position head.
+
+    For every POS row, ``bar_index`` names the content bar it belongs to and ``priors[bar]`` is
+    that bar's normalised positive log-mel flux over its 1/48 slots (dataset.onset_prior_for_bars).
+    The term is ``-sum_p o_p log p(p)``, so minimising it pushes the position-head mass toward the
+    slots where the music actually starts. batch_loss adds it at ``onset_weight`` on top of the
+    unchanged one-hot position CE, which keeps the true row pinned. Zero when no prior is available
+    (e.g. crops built before this field existed).
+    """
+    if not priors or pos_logits.numel() == 0:
+        return torch.zeros((), device=pos_logits.device)
+    logp = F.log_softmax(pos_logits.float(), dim=-1)
+    s_max = min(max((len(p) for p in priors), default=0), logp.shape[1])
+    if s_max <= 0:
+        return torch.zeros((), device=pos_logits.device)
+    padded = torch.zeros((len(priors), s_max), device=logp.device, dtype=torch.float32)
+    for bar, prior in enumerate(priors):
+        count = min(len(prior), s_max)
+        if count:
+            padded[bar, :count] = torch.as_tensor(prior[:count], device=logp.device)
+    selected = padded[bar_index]
+    nll = logp[:, :s_max]
+    if weight is not None:
+        selected = selected * weight[:s_max].unsqueeze(0)
+    return -(selected * nll).sum(dim=-1).mean()
+
+
 UNKNOWN_DIFFICULTY = -1.0   # sentinel for "conditioning withheld" (difficulty dropout)
 
 
@@ -113,6 +141,7 @@ def batch_loss(
     difficulty_dropout: float = 0.0,
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
+    onset_weight: float = 0.0,
     generator=None,
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
@@ -128,7 +157,9 @@ def batch_loss(
     validation is never perturbed. align_weight adds the supervised cross-attention alignment
     loss: each decoder layer's head-averaged attention must put a Gaussian window on the row's true
     audio token (ISSUE-RECORD ISS-27). It needs the per-bar summaries, so it is a no-op without
-    enc_band/bar_slots.
+    enc_band/bar_slots. onset_weight adds the output-side onset prior: the position distribution is
+    pulled toward each bar's positive mel flux on top of the unchanged true-position CE, so the
+    decoder is rewarded for placing rows where the music starts.
     """
     mel, difficulty, heads, states = example_to_tensors(example, device)
     if difficulty_dropout and generator is not None:
@@ -196,7 +227,16 @@ def batch_loss(
             align_loss = attention_alignment_loss(
                 attn, center, valid, audio_len, align_sigma, device
             )
-    total = head_loss + state_loss + aux_weight * density_loss + align_weight * align_loss
+    onset_loss = torch.zeros((), device=device)
+    if onset_weight and example.bar_onset_prior and bool(is_pos.any()):
+        # The bar each POS target belongs to is the running count of BAR targets up to it; a POS
+        # row sits inside content bar `bar`, never the closing BAR (which is not a POS target).
+        bar_index = torch.cumsum((head_target == HEAD_BAR).long(), dim=0)[is_pos]
+        onset_loss = onset_prior_loss(
+            pos_logits[is_pos], bar_index, example.bar_onset_prior, weight=pos_weight
+        )
+    total = (head_loss + state_loss + aux_weight * density_loss
+             + align_weight * align_loss + onset_weight * onset_loss)
     return total, float(head_loss.detach()), float(state_loss.detach())
 
 
@@ -293,6 +333,7 @@ def train_steps(
     difficulty_dropout: float = 0.0,
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
+    onset_weight: float = 0.0,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
 
@@ -321,7 +362,7 @@ def train_steps(
                     state_weight=state_weight,
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
                     align_weight=align_weight, align_sigma=align_sigma,
-                    generator=generator,
+                    onset_weight=onset_weight, generator=generator,
                 )
             scaled = micro_total / accum
             if scaler:
