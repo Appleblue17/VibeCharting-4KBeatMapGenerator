@@ -94,7 +94,8 @@ def onset_ratio(times_ms: np.ndarray, onset_times: np.ndarray, env: np.ndarray, 
             float(at_rows.mean() / max(1e-9, at_random.mean())))
 
 
-def score_report(model, schedule, example, audio_path, temperature, seed, device, swap=False):
+def score_report(model, schedule, example, audio_path, temperature, seed, device, swap=False,
+                 band=16, enc_band=64):
     """One decoded chart + the reference chart, scored on audio alignment.
 
     swap=True also decodes with the mel bar-shuffled and returns corr(rows_real, rows_shuffled):
@@ -105,7 +106,7 @@ def score_report(model, schedule, example, audio_path, temperature, seed, device
     difficulty = torch.tensor([[example.difficulty]], device=device)
     heads, states = model.generate(
         mel_tensor, difficulty, bars=example.n_bars, meter=example.meter,
-        band=16, enc_band=64, bar_slots=example.bar_slots,
+        band=band, enc_band=enc_band, bar_slots=example.bar_slots,
         temperature=temperature, seed=seed,
     )
     energy = bar_energy(example.mel, example.bar_slots)
@@ -135,7 +136,7 @@ def score_report(model, schedule, example, audio_path, temperature, seed, device
         swap_heads, swap_states = model.generate(
             torch.tensor(swap_example.mel[None], dtype=torch.float32, device=device),
             torch.tensor([[swap_example.difficulty]], device=device),
-            bars=swap_example.n_bars, meter=swap_example.meter, band=16, enc_band=64,
+            bars=swap_example.n_bars, meter=swap_example.meter, band=band, enc_band=enc_band,
             bar_slots=swap_example.bar_slots, temperature=temperature, seed=seed,
         )
         swap_corr = corr(rows_per_bar(heads, example.n_bars),
@@ -149,6 +150,14 @@ def main() -> int:
     parser.add_argument("--charts", type=int, default=4)
     parser.add_argument("--limit", type=int, default=16400)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--min-difficulty", type=float, default=None)
+    parser.add_argument("--max-difficulty", type=float, default=None)
+    parser.add_argument("--top-n", type=int, default=None,
+                        help="must match the training run, or the report charts may be in training")
+    parser.add_argument("--rank-by", default="popularity",
+                        choices=("popularity", "playcount", "favourite_count", "rating"))
+    parser.add_argument("--band", type=int, default=16)
+    parser.add_argument("--enc-band", type=int, default=64)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--device", default="auto", help="'auto' (cuda when available), 'cuda', 'cpu'")
     parser.add_argument("--swap", action="store_true",
@@ -156,7 +165,10 @@ def main() -> int:
     args = parser.parse_args()
 
     args.device = resolve_device(args.device)
-    folders = val_folders(args.charts, args.limit, args.seed)
+    folders = val_folders(
+        args.charts, args.limit, args.seed, min_difficulty=args.min_difficulty,
+        max_difficulty=args.max_difficulty, top_n=args.top_n, rank_by=args.rank_by,
+    )
     prepared = []
     for folder in folders:
         osu = sorted(folder.glob("*.osu"))[0]
@@ -186,7 +198,7 @@ def main() -> int:
         for folder_name, schedule, example, audio in prepared:
             generated, reference, swap_corr = score_report(
                 model, schedule, example, audio, args.temperature, args.seed, args.device,
-                swap=args.swap)
+                swap=args.swap, band=args.band, enc_band=args.enc_band)
             corr_v, ratio_v, quiet_v, rows = generated
             print("  {:24s} corr {:+.2f}  ratio {:.3f}  quiet {:.1%}  rows {:5d}  swap {:+5.2f}   [ref corr {:+.2f} ratio {:.3f}]".format(
                 folder_name, corr_v, ratio_v, quiet_v, rows, swap_corr, reference[0], reference[1]))

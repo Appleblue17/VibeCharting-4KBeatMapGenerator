@@ -112,7 +112,10 @@ def select_charts(
     scored = []
     for folder, osu_path, audio in charts:
         meta = read_meta(folder)
-        difficulty = read_difficulty(folder)
+        try:
+            difficulty = float(meta.get("difficultyrating") or 0.0)
+        except (TypeError, ValueError):
+            difficulty = 0.0
         if min_difficulty is not None and difficulty < min_difficulty:
             continue
         if max_difficulty is not None and difficulty > max_difficulty:

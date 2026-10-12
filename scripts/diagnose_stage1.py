@@ -38,7 +38,14 @@ from vc4k.dataset import whole_song_example
 from vc4k.evaluate import events, evaluate_tokens, format_report, merge_reports, subdivision_of
 from vc4k.model import STATE_CLASSES
 from vc4k.osu import load
-from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
+from vc4k.samples import (
+    RANK_BY,
+    find_charts,
+    parse_stem_strides,
+    read_difficulty,
+    select_charts,
+    set_key,
+)
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.rhythm import merge_onset_reports, onset_report, onset_slots
 from vc4k.tokenizer import BAR, HEAD_POS_BASE, NONE, POS, R, from_ids
@@ -62,6 +69,12 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
 def build_examples(args, split: str, count: int):
     """Reproduce scripts/train_stage1.py's split and return its first N examples of one split."""
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
+    # Mirror train_stage1's selection so a filtered run's diagnostic lands on its own held-out split.
+    charts = select_charts(
+        charts, min_difficulty=getattr(args, "min_difficulty", None),
+        max_difficulty=getattr(args, "max_difficulty", None),
+        top_n=getattr(args, "top_n", None), rank_by=getattr(args, "rank_by", "popularity"),
+    )
     if args.limit is not None:
         random.Random(args.seed).shuffle(charts)
         charts = charts[: args.limit]
@@ -523,6 +536,11 @@ def main() -> int:
                         help="must match the checkpoint's training window")
     parser.add_argument("--out", default="data/vc4k/out/first.pt")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--min-difficulty", type=float, default=None)
+    parser.add_argument("--max-difficulty", type=float, default=None)
+    parser.add_argument("--top-n", type=int, default=None,
+                        help="must match the training run so the diagnostic uses its held-out split")
+    parser.add_argument("--rank-by", default="popularity", choices=RANK_BY)
     parser.add_argument("--cached-only", action="store_true",
                         help="mirror the trainer: skip charts whose mel is not cached")
     parser.add_argument("--seed", type=int, default=0)

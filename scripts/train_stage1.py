@@ -34,7 +34,14 @@ from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
 from vc4k.model import STATE_CLASSES
 from vc4k.tokenizer import HEAD_POS_BASE, from_ids
-from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, select_charts, set_key
+from vc4k.samples import (
+    RANK_BY,
+    find_charts,
+    parse_stem_strides,
+    read_difficulty,
+    select_charts,
+    set_key,
+)
 from vc4k.model import load_state
 from vc4k.train import build_model, class_weights, mean_loss, resolve_device, train_steps
 
@@ -227,8 +234,7 @@ def main() -> int:
     parser.add_argument("--top-n", type=int, default=None,
                         help="after the difficulty filter, keep only the N most popular charts "
                              "(ranked by --rank-by); an opt-in data-quality filter")
-    parser.add_argument("--rank-by", default="popularity",
-                        choices=("popularity", "playcount", "favourite_count", "rating"),
+    parser.add_argument("--rank-by", default="popularity", choices=RANK_BY,
                         help="popularity key for --top-n (default: log-sum of downloads and likes)")
     parser.add_argument("--cached-only", action="store_true",
                         help="skip charts whose mel is not already cached instead of generating "

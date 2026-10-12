@@ -118,6 +118,9 @@ def onset_prior_loss(pos_logits, bar_index, priors, weight=None):
         count = min(len(prior), s_max)
         if count:
             padded[bar, :count] = torch.as_tensor(prior[:count], device=logp.device)
+    # bar_index is derived from the token stream and should always be in range; clamp so a
+    # malformed example fails as a wrong loss rather than an index error mid-run.
+    bar_index = bar_index.clamp(min=0, max=len(priors) - 1)
     selected = padded[bar_index]
     nll = logp[:, :s_max]
     if weight is not None:

@@ -31,7 +31,13 @@ from vc4k.dataset import whole_song_example
 from vc4k.evaluate import merge_reports, evaluate_tokens
 from vc4k.osu import load
 from vc4k.rhythm import merge_onset_reports, onset_report, onset_slots
-from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
+from vc4k.samples import (
+    find_charts,
+    parse_stem_strides,
+    read_difficulty,
+    select_charts,
+    set_key,
+)
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE, from_ids
 from vc4k.model import load_state
@@ -66,8 +72,21 @@ def load_model(path):
     return model, config, window, head_mode, weights
 
 
-def val_folders(width, limit, seed):
+def val_folders(
+    width, limit, seed, *,
+    min_difficulty=None, max_difficulty=None, top_n=None, rank_by="popularity",
+):
+    """The same held-out charts a training run uses, so acceptance is never contaminated.
+
+    The training CLI applies select_charts before shuffling and holding out every fifth
+    beatmapset, so this repeats that order exactly: without it a --top-n filter would leave most
+    of the corpus (including the report's charts) inside the training set.
+    """
     charts = find_charts(Path("data/vc4k/samples"))
+    charts = select_charts(
+        charts, min_difficulty=min_difficulty, max_difficulty=max_difficulty,
+        top_n=top_n, rank_by=rank_by,
+    )
     random.Random(seed).shuffle(charts)
     charts = charts[:limit]
     sets = sorted({set_key(folder) for folder, _, _ in charts})
@@ -92,6 +111,12 @@ def main() -> int:
     parser.add_argument("--temperatures", default="0,1.0")
     parser.add_argument("--limit", type=int, default=400)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--min-difficulty", type=float, default=None)
+    parser.add_argument("--max-difficulty", type=float, default=None)
+    parser.add_argument("--top-n", type=int, default=None,
+                        help="must match the training run so the held-out split is identical")
+    parser.add_argument("--rank-by", default="popularity",
+                        choices=("popularity", "playcount", "favourite_count", "rating"))
     parser.add_argument("--band", type=int, default=16)
     parser.add_argument("--enc-band", type=int, default=64)
     parser.add_argument("--logit-adjust", action="store_true",
@@ -100,7 +125,10 @@ def main() -> int:
     args = parser.parse_args()
 
     temperatures = [float(v) for v in args.temperatures.split(",") if v.strip()]
-    folders = val_folders(args.charts, args.limit, args.seed)
+    folders = val_folders(
+        args.charts, args.limit, args.seed, min_difficulty=args.min_difficulty,
+        max_difficulty=args.max_difficulty, top_n=args.top_n, rank_by=args.rank_by,
+    )
     print("charts:", ", ".join(folder.name for folder in folders), flush=True)
 
     prepared = []
