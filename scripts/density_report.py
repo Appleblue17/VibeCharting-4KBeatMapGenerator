@@ -6,10 +6,14 @@ This reads one or more .osu charts (generated next to human) and prints, per cha
 
   rows/bar     overall row density;
   max/beat     most rows inside any single beat (a burst within one beat);
-  max/8th      most rows inside any half beat;
-  run 1/16     longest run of rows with consecutive gaps <= 1/16 beat;
-  jack         longest same-column run with consecutive gaps <= 1/4 beat;
+  max/half     most rows inside any half beat (an eighth note);
+  run<=3sl     longest run of rows with consecutive gaps <= 3 slots = 1/16 beat = a 64th note;
+  run<=6sl     same with gaps <= 6 slots = 1/8 beat = a 32nd note;
+  jack<=12sl   longest same-column run with gaps <= 12 slots = 1/4 beat = a 16th note;
   min gap      smallest gap between consecutive rows, in beats.
+
+All names are in 1/48-beat slots, because osu editor snap names and note names disagree by a factor:
+osu "1/8" is 1/8 of a beat (6 slots, a 32nd note), while an eighth note is 1/2 beat (24 slots).
 
 A human chart and a chaotic generation usually have similar rows/bar but differ sharply in max/beat,
 run 1/16 and jack: the generation stacks rows the grid allows instead of following onsets.
@@ -94,13 +98,13 @@ def metrics(path: str | Path) -> dict | None:
     }
 
 
-HEADER = ("%-34s %6s %6s %7s %8s %8s %7s %7s %8s %8s" % (
-    "chart", "notes", "rows", "rows/bar", "max/beat", "max/8th", "run1/16", "run1/8",
-    "jack1/4", "min gap"))
+HEADER = ("%-34s %6s %6s %7s %8s %8s %7s %7s %9s %8s" % (
+    "chart", "notes", "rows", "rows/bar", "max/beat", "max/half", "run<=3sl", "run<=6sl",
+    "jack<=12sl", "min gap"))
 
 
 def line(name: str, m: dict) -> str:
-    return ("%-34s %6d %6d %7.2f %8d %8d %7d %7d %8d %8.3f" % (
+    return ("%-34s %6d %6d %7.2f %8d %8d %7d %7d %9d %8.3f" % (
         name[:34], m["notes"], m["rows"], m["rows_per_bar"], m["max_per_beat"],
         m["max_per_8th"], m["run_16th"], m["run_8th"], m["jack_quarter"], m["min_gap"]))
 
