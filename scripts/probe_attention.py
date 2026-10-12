@@ -103,9 +103,11 @@ def main():
             slots.append(sum(ex.bar_slots[:bar]) + (h - 1))
     print("song", SONG, "rows", len(ex.head_ids), "memory audio", audio_len, "summaries", n_bars)
     pooled_ent, pooled_dist, pooled_near, pooled_corr = [], [], [], []
+    pooled_signed, pooled_future, pooled_past = [], [], []
     for layer_index, weights in enumerate(captured):
         w = weights[0].numpy()
         ent, dist, near, att, tgt = [], [], [], [], []
+        signed, future, past = [], [], []
         for t in range(w.shape[0] - 1):
             target = slots[t + 1]
             if target is None:
@@ -119,17 +121,27 @@ def main():
             att.append(attended)
             tgt.append(target)
             dist.append(abs(attended - target) / 48.0)
+            # Signed lookahead: the encoder is non-causal, so mass may sit on later audio. Positive
+            # signed = attended later than the row (anticipation); future/past are audio mass beyond
+            # +/-1 token of the true slot.
+            signed.append((attended - target) / 48.0)
+            future.append(float(pa[j + 2:].sum()))
+            past.append(float(pa[: max(0, j - 1)].sum()))
         c = float(np.corrcoef(att, tgt)[0, 1]) if np.std(att) > 0 else float("nan")
-        print("layer %d  n=%d  norm_entropy=%.3f  |attended-true|=%.2f beats  near_mass=%.3f (chance %.3f)  corr(attended,true)=%+.2f"
-              % (layer_index, len(ent), np.mean(ent), np.mean(dist), np.mean(near), 3.0 / audio_len, c))
+        print("layer %d  n=%d  norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f (chance %.3f)  future/past=%.3f/%.3f  corr(attended,true)=%+.2f"
+              % (layer_index, len(ent), np.mean(ent), np.mean(dist), np.mean(signed), np.mean(near), 3.0 / audio_len, np.mean(future), np.mean(past), c))
         pooled_ent += ent
         pooled_dist += dist
         pooled_near += near
         pooled_corr.append((att, tgt))
+        pooled_signed += signed
+        pooled_future += future
+        pooled_past += past
     att_all = np.concatenate([a for a, _ in pooled_corr])
     tgt_all = np.concatenate([t for _, t in pooled_corr])
-    print("POOLED norm_entropy=%.3f  |attended-true|=%.2f beats  near_mass=%.3f  corr=%+.2f"
-          % (np.mean(pooled_ent), np.mean(pooled_dist), np.mean(pooled_near),
+    print("POOLED norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f  future/past=%.3f/%.3f  corr=%+.2f"
+          % (np.mean(pooled_ent), np.mean(pooled_dist), np.mean(pooled_signed), np.mean(pooled_near),
+             np.mean(pooled_future), np.mean(pooled_past),
              float(np.corrcoef(att_all, tgt_all)[0, 1])))
 
 
