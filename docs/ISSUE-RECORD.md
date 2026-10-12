@@ -42,9 +42,9 @@ a self-contained problem -> evidence -> cause -> fix paragraph).
 | [ISS-22](#iss-22) | Decoding | Cached decoder ignored `difficulty_in_decoder`; distorted every encoder-only model | Fixed |
 | [ISS-23](#iss-23) | Objective | Audio onset alignment is not rewarded; auxiliary designed, postponed | Open |
 | [ISS-24](#iss-24) | Scaling | 40x data + 33x steps did not lift the onset metric; the objective is the limit | Open |
-| [ISS-25](#iss-25) | Objective | Generated row placement is essentially uncorrelated with the music | Open |
-| [ISS-26](#iss-26) | Model | Framework review: no plumbing bug; temporal-resolution and decoder-position gaps | Open |
-| [ISS-27](#iss-27) | Attention | Cross-attention is near-uniform and unaligned with the music | Mitigating |
+| [ISS-25](#iss-25) | Objective | Generated row placement is essentially uncorrelated with the music | Mitigated |
+| [ISS-26](#iss-26) | Model | Framework review: no plumbing bug; temporal-resolution and decoder-position gaps | Partially fixed |
+| [ISS-27](#iss-27) | Attention | Cross-attention is near-uniform and unaligned with the music | Fixed |
 
 ---
 
@@ -785,6 +785,8 @@ scores ~0.7 onset-F1.
 <a id="iss-26"></a>
 ## ISS-26 - Framework review: no plumbing bug, but the audio path is too coarse and unanchored
 
+Note: The "coarse audio" issue may not be the primary cause, because the convolutions in the audio path may preserve the detailed timing information. Waiting for `formal3` results to confirm.
+
 **Question.** Is the model simply undertrained, or is the framework wrong?
 
 **Answer: not undertrained, and the plumbing is correct.**
@@ -826,6 +828,8 @@ should measure per-bar energy correlation and onset/random, not onset-F1 alone.
 
 <a id="iss-27"></a>
 ## ISS-27 - Cross-attention is near-uniform and unaligned with the music
+
+Note: Important issue after `formal2` experiment.
 
 **Question (user).** The model may want to use the music but cannot localise where the chart currently is.
 
@@ -936,8 +940,36 @@ Conclusions:
    model uses the audio. Selection must use per-bar energy correlation + onset/random and listening,
    not onset-F1.
 
-`configs/formal3.toml` / `scripts/hpc/formal3.sbatch` are staged (`time_embed=true`,
-`align_weight=1.0`, `aux_weight=0.2`) but deliberately **not submitted**.
+**Full run (job 12976884, completed).** `configs/formal3.toml` = the sweep winner at full scale:
+`time_embed=true`, `align_weight=1.0`, `aux_weight=0.5`, factored/unweighted/did=true, 15,000 steps
+(8h51m), val loss 16.31 -> **1.032** (head 0.34 / state 0.61). The attention probe on `formal3`
+(Sthenno, same song) sharpened far beyond the debug arm:
+
+| probe | entropy | abs(att - true) | signed | near mass | corr |
+|---|---|---|---|---|---|
+| `debug_align` (600 steps) | 0.595 | 33.4 beats | - | 0.141 | +0.96 |
+| `formal3` teacher-forced | 0.236 | 0.23 beats | -0.07 | **0.637** | +1.00 |
+| `formal3` generated T=1.0 | 0.234 | 0.27 beats | +0.22 | 0.639 | +1.00 |
+| `formal3` generated T=0 | 0.263 | 0.89 beats | -0.51 | 0.575 | +1.00 |
+
+The signed offset is small (-0.07 to +0.22 beats) and future/past mass is balanced (0.19/0.17), so the
+non-causal encoder is not driving a lookahead bias: the query sits on the row's own audio.
+
+**Acceptance (8 charts, T=1.0).** The new `scripts/audio_alignment_report.py`:
+
+| | corr(rows/bar, bar energy) | quiet-bar rows |
+|---|---|---|
+| human reference | **+0.55** | 4.9% |
+| `formal2` baseline | +0.08 | 9.3% |
+| `formal3` | **+0.48** | **5.1%** |
+
+All eight charts improved (largest: -0.05 -> +0.61 and -0.01 -> +0.69). This is the decisive
+acceptance result: at 600 steps the same metric was flat (+0.17 -> +0.18), and only at 15k steps did
+the alignment fix translate into chart-level tracking. The quiet-bar row rate is now at the human
+level. The residual onset-ratio metric stays uninterpretable in absolute terms (human 0.66).
+
+Still short of human: greedy T=0 under-produces fine subdivisions (16th 33 vs 2952 reference), and the
+model over-generates on dense songs (Sthenno T=1.0 4155 notes). Difficulty control remains weak.
 
 **Not yet done.** (3) monotonicity/coverage regulariser; (4) finer encoder stride to resolve fine
 onsets (ISS-26 Gap 1). The acceptance metrics for the debug/formal runs remain per-bar energy
