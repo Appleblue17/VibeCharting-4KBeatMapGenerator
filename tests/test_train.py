@@ -16,6 +16,7 @@ from vc4k.train import (
     build_model,
     chord_count_loss,
     class_weights,
+    hold_tail_loss,
     jack_penalty,
     onset_prior_loss,
     overfit,
@@ -432,6 +433,37 @@ def test_batch_loss_with_jack_weight_backpropagates():
                         dropout=0.0, n_mels=example.mel.shape[1])
     loss, head, state = batch_loss(model, example, 'cpu', band=8, enc_band=64,
                                    jack_weight=0.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.state_out.weight.grad is not None
+    assert torch.isfinite(model.state_out.weight.grad).all()
+
+def test_hold_tail_loss_prefers_tail_logits_at_hold_ends():
+    target = torch.tensor([[4, 0, 0, 0]])          # state 4 = HOLD_TAIL
+    good = torch.zeros(1, 4, 5)
+    good[0, 0, 4] = 30.0                           # column 0 confidently HOLD_TAIL
+    bad = torch.zeros(1, 4, 5)
+    bad[0, 0, 0] = 30.0                            # ...but the model says NONE
+    low = float(hold_tail_loss(good, target))
+    high = float(hold_tail_loss(bad, target))
+    assert low < high
+    assert low == pytest.approx(0.0, abs=1e-4)
+    good.requires_grad_(True)
+    hold_tail_loss(good, target).backward()
+    assert good.grad is not None and torch.isfinite(good.grad).all()
+
+
+def test_hold_tail_loss_is_zero_without_a_tail():
+    value = hold_tail_loss(torch.zeros(1, 4, 5), torch.zeros(1, 4, dtype=torch.long))
+    assert float(value) == 0.0
+
+
+def test_batch_loss_with_tail_weight_backpropagates():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    loss, head, state = batch_loss(model, example, 'cpu', band=8, enc_band=64,
+                                   tail_weight=0.5)
     assert torch.isfinite(loss)
     loss.backward()
     assert model.state_out.weight.grad is not None

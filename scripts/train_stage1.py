@@ -293,6 +293,9 @@ def main() -> int:
                         help="weight of the same-column repeat penalty: among POS rows closer than "
                              "1/4 beat, only repeats the chart does not itself make are penalised "
                              "(0 = off)")
+    parser.add_argument("--tail-weight", type=float, default=0.0,
+                        help="extra NLL on the HOLD_TAIL state at true hold ends: counters holds "
+                             "that never emit a tail and stretch to the song end (0 = off)")
     parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="also add the difficulty bias to every decoder row; "
@@ -536,7 +539,7 @@ def main() -> int:
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
             align_weight=args.align_weight, align_sigma=args.align_sigma,
             onset_weight=args.onset_weight, chord_weight=args.chord_weight,
-            jack_weight=args.jack_weight,
+            jack_weight=args.jack_weight, tail_weight=args.tail_weight,
             sample_weights=sample_weights,
         )
         after = mean_loss(

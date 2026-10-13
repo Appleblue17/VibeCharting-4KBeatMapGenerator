@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from .dataset import Example
 from .model import STATE_CLASSES, VC4KModel
-from .tokenizer import HEAD_BAR, HEAD_POS_BASE, NONE, R
+from .tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_TAIL, NONE, R
 
 
 def resolve_device(value: str = "auto") -> str:
@@ -166,6 +166,21 @@ def jack_penalty(state_logits, state_target, slots, max_gap=12):
     return excess.mean()
 
 
+
+
+def hold_tail_loss(state_logits, state_target):
+    # Extra NLL on the HOLD_TAIL class only at columns whose true state is HOLD_TAIL.
+    # The shared state CE treats every non-none state alike, so the rare tail can be outvoted by
+    # NONE/HOLD_BODY and a hold is never closed -- the abandoned holds (holds ending at the song
+    # end) seen at T=1.0. This pushes the tail probability up without touching columns that are
+    # not at a hold end, so the head/body decisions are left to the ordinary CE.
+    mask = state_target == HOLD_TAIL
+    if not bool(mask.any()):
+        return torch.zeros((), device=state_logits.device)
+    logp = F.log_softmax(state_logits.float(), dim=-1)
+    return -logp[mask][..., HOLD_TAIL].mean()
+
+
 UNKNOWN_DIFFICULTY = -1.0   # sentinel for "conditioning withheld" (difficulty dropout)
 
 
@@ -185,6 +200,7 @@ def batch_loss(
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
+    tail_weight: float = 0.0,
     generator=None,
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
@@ -206,7 +222,8 @@ def batch_loss(
     moment loss: the row's expected number of active keys must match the true non-none count, which
     damps an over-dispersed state softmax without touching the per-column decision. jack_weight adds
     the same-column repeat penalty: among POS rows closer than 1/4 beat, only repeats the chart does
-    not itself make are penalised, which damps the sampled jack rate.
+    not itself make are penalised, which damps the sampled jack rate. tail_weight adds extra NLL on
+    the HOLD_TAIL class at true hold ends, so a hold that should close is pushed to emit a tail.
     """
     mel, difficulty, heads, states = example_to_tensors(example, device)
     if difficulty_dropout and generator is not None:
@@ -292,9 +309,13 @@ def batch_loss(
         pos = head_target[is_pos] - HEAD_POS_BASE
         slots = bar * (R * (example.meter or 4)) + pos
         jack_loss = jack_penalty(state_logits[is_pos], state_target[is_pos], slots)
+    tail_loss = torch.zeros((), device=device)
+    if tail_weight and bool(is_pos.any()):
+        tail_loss = hold_tail_loss(state_logits[is_pos], state_target[is_pos])
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss
-             + chord_weight * chord_loss + jack_weight * jack_loss)
+             + chord_weight * chord_loss + jack_weight * jack_loss
+             + tail_weight * tail_loss)
     return total, float(head_loss.detach()), float(state_loss.detach())
 
 
@@ -394,6 +415,7 @@ def train_steps(
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
+    tail_weight: float = 0.0,
     sample_weights: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
@@ -427,7 +449,7 @@ def train_steps(
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
                     align_weight=align_weight, align_sigma=align_sigma,
                     onset_weight=onset_weight, chord_weight=chord_weight,
-                    jack_weight=jack_weight,
+                    jack_weight=jack_weight, tail_weight=tail_weight,
                     generator=generator,
                 )
             scaled = micro_total / accum
