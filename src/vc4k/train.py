@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from .dataset import Example
 from .model import STATE_CLASSES, VC4KModel
-from .tokenizer import HEAD_BAR, HEAD_POS_BASE, NONE
+from .tokenizer import HEAD_BAR, HEAD_POS_BASE, NONE, R
 
 
 def resolve_device(value: str = "auto") -> str:
@@ -144,6 +144,28 @@ def chord_count_loss(state_logits, state_target):
     return F.smooth_l1_loss(pred, true)
 
 
+
+
+def jack_penalty(state_logits, state_target, slots, max_gap=12):
+    # Same-column repeat penalty for consecutive POS rows closer than max_gap grid slots.
+    # active[i, c] is P(column c is active at row i); a repeat costs sum_c active[i-1]*active[i].
+    # Only the excess over the chart's own repeats is penalised, so real jacks are not
+    # suppressed. Rows are ordered by absolute grid slot, so a gap across a bar is handled.
+    if state_logits.numel() == 0 or state_logits.shape[0] < 2:
+        return torch.zeros((), device=state_logits.device)
+    probs = F.softmax(state_logits.float(), dim=-1)
+    active = 1.0 - probs[..., NONE]
+    truth = (state_target != NONE).to(torch.float32)
+    gaps = slots[1:] - slots[:-1]
+    near = (gaps > 0) & (gaps <= max_gap)
+    if not bool(near.any()):
+        return torch.zeros((), device=state_logits.device)
+    predicted = (active[:-1] * active[1:]).sum(dim=-1)
+    observed = (truth[:-1] * truth[1:]).sum(dim=-1)
+    excess = (predicted - observed).clamp_min(0.0)[near]
+    return excess.mean()
+
+
 UNKNOWN_DIFFICULTY = -1.0   # sentinel for "conditioning withheld" (difficulty dropout)
 
 
@@ -162,6 +184,7 @@ def batch_loss(
     align_sigma: float = 1.5,
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
+    jack_weight: float = 0.0,
     generator=None,
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
@@ -181,7 +204,9 @@ def batch_loss(
     pulled toward each bar's positive mel flux on top of the unchanged true-position CE, so the
     decoder is rewarded for placing rows where the music starts. chord_weight adds the chord-count
     moment loss: the row's expected number of active keys must match the true non-none count, which
-    damps an over-dispersed state softmax without touching the per-column decision.
+    damps an over-dispersed state softmax without touching the per-column decision. jack_weight adds
+    the same-column repeat penalty: among POS rows closer than 1/4 beat, only repeats the chart does
+    not itself make are penalised, which damps the sampled jack rate.
     """
     mel, difficulty, heads, states = example_to_tensors(example, device)
     if difficulty_dropout and generator is not None:
@@ -260,9 +285,16 @@ def batch_loss(
     chord_loss = torch.zeros((), device=device)
     if chord_weight and bool(is_pos.any()):
         chord_loss = chord_count_loss(state_logits[is_pos], state_target[is_pos])
+    jack_loss = torch.zeros((), device=device)
+    if jack_weight and bool(is_pos.any()):
+        # Absolute grid slot of each POS row: bar index * grid-per-bar + in-bar position.
+        bar = torch.cumsum((head_target == HEAD_BAR).long(), dim=0)[is_pos]
+        pos = head_target[is_pos] - HEAD_POS_BASE
+        slots = bar * (R * (example.meter or 4)) + pos
+        jack_loss = jack_penalty(state_logits[is_pos], state_target[is_pos], slots)
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss
-             + chord_weight * chord_loss)
+             + chord_weight * chord_loss + jack_weight * jack_loss)
     return total, float(head_loss.detach()), float(state_loss.detach())
 
 
@@ -361,6 +393,7 @@ def train_steps(
     align_sigma: float = 1.5,
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
+    jack_weight: float = 0.0,
     sample_weights: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
@@ -394,6 +427,7 @@ def train_steps(
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
                     align_weight=align_weight, align_sigma=align_sigma,
                     onset_weight=onset_weight, chord_weight=chord_weight,
+                    jack_weight=jack_weight,
                     generator=generator,
                 )
             scaled = micro_total / accum

@@ -16,6 +16,7 @@ from vc4k.train import (
     build_model,
     chord_count_loss,
     class_weights,
+    jack_penalty,
     onset_prior_loss,
     overfit,
     resolve_device,
@@ -394,6 +395,43 @@ def test_batch_loss_with_chord_weight_backpropagates():
                         dropout=0.0, n_mels=example.mel.shape[1])
     loss, head, state = batch_loss(model, example, 'cpu', band=8, enc_band=64,
                                    chord_weight=0.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.state_out.weight.grad is not None
+    assert torch.isfinite(model.state_out.weight.grad).all()
+
+def test_jack_penalty_penalises_excess_same_column_repeats():
+    def row(active_col):
+        logits = torch.zeros(4, 5)
+        for c in range(4):
+            logits[c, 1 if c == active_col else 0] = 30.0
+        return logits
+    pred = torch.stack([row(0), row(0)])            # model wants column 0 twice
+    near = torch.tensor([0, 6])                     # 1/8 beat apart
+    far = torch.tensor([0, 30])                     # 5/8 beat apart
+    no_repeat = torch.tensor([[1, 0, 0, 0], [1, 0, 0, 0]])   # the chart repeats too
+    one = torch.tensor([[1, 0, 0, 0], [0, 0, 0, 0]])         # the chart does not repeat
+    high = float(jack_penalty(pred, one, near))
+    assert high > 0.5
+    assert float(jack_penalty(pred, one, far)) == 0.0
+    assert float(jack_penalty(pred, no_repeat, near)) == pytest.approx(0.0, abs=1e-4)
+    pred.requires_grad_(True)
+    jack_penalty(pred, one, near).backward()
+    assert pred.grad is not None and torch.isfinite(pred.grad).all()
+
+
+def test_jack_penalty_is_zero_for_a_single_row():
+    value = jack_penalty(torch.zeros(1, 4, 5), torch.zeros(1, 4, dtype=torch.long),
+                         torch.tensor([0]))
+    assert float(value) == 0.0
+
+
+def test_batch_loss_with_jack_weight_backpropagates():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    loss, head, state = batch_loss(model, example, 'cpu', band=8, enc_band=64,
+                                   jack_weight=0.5)
     assert torch.isfinite(loss)
     loss.backward()
     assert model.state_out.weight.grad is not None
