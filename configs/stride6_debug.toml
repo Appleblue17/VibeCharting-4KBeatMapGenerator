@@ -1,0 +1,45 @@
+# Stride-6 debug arm: middle ground between stride 8 (6 tokens/beat, 1/6 beat) and stride 3
+# (16 tokens/beat, 1/16 beat). Stride 6 gives 8 tokens/beat, one token = 6 slots = 1/8 beat = a
+# 32nd note: it resolves 16th notes (2 tokens apart) and 32nd notes (1 token) at ~half the token
+# count of stride 3. Matched to configs/debug_align.toml and configs/stride3_debug.toml exactly
+# (d160/3L, 600 steps, limit 400, seed 0, aux 0.5, align 1.0 sigma 1.5, time_embed) so the only
+# difference is the grid. enc_band 80 keeps the ~10-beat receptive field of stride 8/3.
+#
+#   python scripts/train_stage1.py --config configs/stride6_debug.toml --device cuda
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/debug_stride6.pt"
+
+cached_only = true
+limit = 400
+seed = 0
+steps = 600
+
+d_model = 160
+layers = 3
+band = 16
+enc_band = 80
+stem_strides = "1,2,3"
+dropout = 0.1
+lr = 3.0e-4
+accum = 4
+amp = true
+max_enc_tokens = 10240
+
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 1.0
+align_sigma = 1.5
+
+log_every = 25
+save_every = 200
+val_every = 200
+val_loss_examples = 8
+eval_examples = 8
+eval_temperature = 1.0

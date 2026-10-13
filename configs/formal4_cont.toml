@@ -1,0 +1,45 @@
+# Continue formal4: resume the 15000-step checkpoint for +6000 steps (to 21000) with the same
+# optimizer and objective. Motivated by the still-decreasing val curve (1.014 -> 0.999 over the
+# last 2000 steps) and the hope that the residual local music-following / dense-end issues are
+# partly under-training. The 15000-step checkpoint is backed up as formal4_15000.pt first.
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/formal4.pt"
+resume = true
+steps = 21000
+
+cached_only = true
+top_n = 10000
+rank_by = "playcount"
+limit = 10000
+seed = 0
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 8
+amp = true
+max_enc_tokens = 12288
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 1.0
+align_sigma = 1.5
+difficulty_reweight_rate = 1.0
+difficulty_reweight_knee = 4.0
+log_every = 25
+save_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"

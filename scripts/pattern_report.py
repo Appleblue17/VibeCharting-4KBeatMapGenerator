@@ -47,8 +47,10 @@ def chart_metrics(beatmap, schedule: TimingSchedule, mel: np.ndarray) -> dict | 
         return None
     flux = flux_percentile(mel)
     order = np.sort(flux)
-    slots, columns, bars = [], [], []
+    slots, columns, bars, hold_lengths = [], [], [], []
     for obj in beatmap.hit_objects:
+        if obj.is_hold and obj.end_time and obj.end_time > obj.time:
+            hold_lengths.append(schedule.beat_at(obj.end_time) - schedule.beat_at(obj.time))
         bar, pos = bar_pos(schedule, obj.time)
         slot = int(round(schedule.bar_start_beat(bar) * R)) + pos
         if 0 <= slot < len(flux) + 1:
@@ -74,19 +76,24 @@ def chart_metrics(beatmap, schedule: TimingSchedule, mel: np.ndarray) -> dict | 
         "rows_per_bar": len(rows) / n_bars,
         "notes_per_row": len(slots) / len(rows),
         "jack_frac": jack / len(slots),
+        "hold_frac": len(hold_lengths) / len(slots),
+        "max_hold": max(hold_lengths) if hold_lengths else 0.0,
         "onset_pct": float(rank.mean()),
         "top25": float((rank >= 0.75).mean()),
     }
 
 
 def summarize(metrics: dict) -> str:
-    return ("n %4d  rows/bar %6.2f  notes/row %5.2f  jack_frac %5.3f  onset_pct %5.3f  top25 %5.3f"
+    return ("n %4d  rows/bar %6.2f  notes/row %5.2f  jack_frac %5.3f  hold_frac %5.3f  "
+            "max_hold %5.1f  onset_pct %5.3f  top25 %5.3f"
             % (metrics["n"], metrics["rows_per_bar"], metrics["notes_per_row"],
-               metrics["jack_frac"], metrics["onset_pct"], metrics["top25"]))
+               metrics["jack_frac"], metrics["hold_frac"], metrics["max_hold"],
+               metrics["onset_pct"], metrics["top25"]))
 
 
 def aggregate(rows: list[dict]) -> dict:
-    keys = ("rows_per_bar", "notes_per_row", "jack_frac", "onset_pct", "top25")
+    keys = ("rows_per_bar", "notes_per_row", "jack_frac", "hold_frac", "max_hold",
+            "onset_pct", "top25")
     out = {"n": len(rows)}
     for key in keys:
         out[key] = float(np.mean([row[key] for row in rows])) if rows else 0.0

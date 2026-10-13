@@ -1,0 +1,43 @@
+# Scale ablation (ISS-24): the PREVIOUS best recipe on the NEW enlarged data. Single head, unweighted,
+# no aux density, no difficulty dropout, decoder difficulty bias on, note-span window - i.e. formal.pt's
+# model/loss exactly - but 16,377 examples instead of 9,608. 20,000 steps, same size. One variable: data.
+#
+#   python scripts/train_stage1.py --config configs/abl_scale_single.toml
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/formal_single_scale.pt"
+
+cached_only = true
+limit = 16400
+seed = 0
+steps = 20000
+window = "notes"
+
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 8
+amp = true
+max_enc_tokens = 12288
+
+head_mode = "single"
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.0
+difficulty_dropout = 0.0
+difficulty_in_decoder = true
+
+log_every = 25
+save_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"
