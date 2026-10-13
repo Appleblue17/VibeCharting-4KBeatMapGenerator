@@ -1,0 +1,53 @@
+# dbg_jack15: fine-tune the 15000-step formal4 checkpoint with the same-column jack penalty.
+# Evidence: formal4_21k degraded audio alignment (corr +0.44 vs +0.55 on the filtered split) and
+# produced abandoned holds (>100 s) at T=1.0, so 15k is the better generator base. 15k's state
+# softmax is over-dispersed under sampling, the target of the losses below. 2000 steps, lr 2e-4.
+#
+#   python scripts/train_stage1.py --config configs/dbg_jack15.toml --device cuda
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/dbg_jack15.pt"
+init_from = "data/vc4k/out/formal4_15000.pt"
+cached_only = true
+top_n = 10000
+rank_by = "playcount"
+limit = 10000
+seed = 0
+steps = 2000
+lr = 2.0e-4
+
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+accum = 8
+amp = true
+max_enc_tokens = 12288
+
+# --- objective: formal4_15k plus the same-column jack penalty ---
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 1.0
+align_sigma = 1.5
+difficulty_reweight_rate = 1.0
+difficulty_reweight_knee = 4.0
+chord_weight = 0.0
+jack_weight = 1.0
+
+# --- reporting ---
+log_every = 25
+save_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"
