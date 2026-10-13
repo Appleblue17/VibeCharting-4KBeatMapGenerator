@@ -14,6 +14,7 @@ from vc4k.train import (
     attention_alignment_loss,
     batch_loss,
     build_model,
+    chord_count_loss,
     class_weights,
     onset_prior_loss,
     overfit,
@@ -362,6 +363,41 @@ def test_batch_loss_with_onset_prior_backpropagates():
     loss.backward()
     assert model.pos_out.weight.grad is not None
     assert torch.isfinite(model.pos_out.weight.grad).all()
+
+def test_chord_count_loss_prefers_the_right_chord_size():
+    # Truth: a single active key (column 0), the other three silent.
+    target = torch.tensor([[1, 0, 0, 0]])            # state 1 = TAP, 0 = NONE
+    good = torch.zeros(1, 4, 5)
+    good[0, 0, 1] = 30.0                             # column 0 confidently TAP...
+    good[0, 1:, 0] = 30.0                            # ...the rest confidently NONE
+    bad = torch.zeros(1, 4, 5)
+    bad[0, :, 1] = 30.0                              # every column predicted active
+    low = float(chord_count_loss(good, target))
+    high = float(chord_count_loss(bad, target))
+    assert low < high
+    assert low == pytest.approx(0.0, abs=1e-4)
+    assert high > 1.0
+    # Differentiable in the state logits, which is what reshapes the state head.
+    good.requires_grad_(True)
+    chord_count_loss(good, target).backward()
+    assert good.grad is not None and torch.isfinite(good.grad).all()
+
+
+def test_chord_count_loss_is_zero_for_an_empty_row_set():
+    value = chord_count_loss(torch.zeros(0, 4, 5), torch.zeros(0, 4, dtype=torch.long))
+    assert float(value) == 0.0
+
+
+def test_batch_loss_with_chord_weight_backpropagates():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1])
+    loss, head, state = batch_loss(model, example, 'cpu', band=8, enc_band=64,
+                                   chord_weight=0.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.state_out.weight.grad is not None
+    assert torch.isfinite(model.state_out.weight.grad).all()
 
 
 def test_evaluate_examples_samples_by_default():

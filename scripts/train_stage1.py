@@ -285,6 +285,10 @@ def main() -> int:
                         help="weight of the output-side onset prior on the position head: the "
                              "position distribution is pulled toward the bar's positive mel flux "
                              "on top of the unchanged true-position CE (0 = off)")
+    parser.add_argument("--chord-weight", type=float, default=0.0,
+                        help="weight of the chord-count moment loss: each POS row's expected number "
+                             "of active keys is matched to the true non-none count, damping an "
+                             "over-dispersed state softmax (0 = off)")
     parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="also add the difficulty bias to every decoder row; "
@@ -527,7 +531,8 @@ def main() -> int:
             state_weight=state_weight,
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
             align_weight=args.align_weight, align_sigma=args.align_sigma,
-            onset_weight=args.onset_weight, sample_weights=sample_weights,
+            onset_weight=args.onset_weight, chord_weight=args.chord_weight,
+            sample_weights=sample_weights,
         )
         after = mean_loss(
             model, validation, band=args.band, enc_band=args.enc_band, device=args.device

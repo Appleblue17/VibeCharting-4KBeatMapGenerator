@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from .dataset import Example
 from .model import STATE_CLASSES, VC4KModel
-from .tokenizer import HEAD_BAR, HEAD_POS_BASE
+from .tokenizer import HEAD_BAR, HEAD_POS_BASE, NONE
 
 
 def resolve_device(value: str = "auto") -> str:
@@ -128,6 +128,22 @@ def onset_prior_loss(pos_logits, bar_index, priors, weight=None):
     return -(selected * nll).sum(dim=-1).mean()
 
 
+def chord_count_loss(state_logits, state_target):
+    # Moment matching of the expected number of active keys in each POS row.
+    # state_logits is [N, COLUMNS, STATE_CLASSES], state_target [N, COLUMNS] over the POS
+    # rows of one sequence. The predicted count is sum over columns of P(state != none); the
+    # loss is smooth-L1 against the true non-none count. Unlike the per-cell cross-entropy this
+    # supervises only the row's chord size and is invariant to which column is active, so it
+    # generalises to any COLUMNS and cannot fight the per-column decision. It is the training-time
+    # cure for an over-dispersed state softmax (the 'too many simultaneous notes' symptom).
+    if state_logits.numel() == 0:
+        return torch.zeros((), device=state_logits.device)
+    probs = F.softmax(state_logits.float(), dim=-1)
+    pred = (1.0 - probs[..., NONE]).sum(dim=-1)
+    true = (state_target != NONE).to(torch.float32).sum(dim=-1)
+    return F.smooth_l1_loss(pred, true)
+
+
 UNKNOWN_DIFFICULTY = -1.0   # sentinel for "conditioning withheld" (difficulty dropout)
 
 
@@ -145,6 +161,7 @@ def batch_loss(
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
     onset_weight: float = 0.0,
+    chord_weight: float = 0.0,
     generator=None,
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
@@ -162,7 +179,9 @@ def batch_loss(
     audio token (ISSUE-RECORD ISS-27). It needs the per-bar summaries, so it is a no-op without
     enc_band/bar_slots. onset_weight adds the output-side onset prior: the position distribution is
     pulled toward each bar's positive mel flux on top of the unchanged true-position CE, so the
-    decoder is rewarded for placing rows where the music starts.
+    decoder is rewarded for placing rows where the music starts. chord_weight adds the chord-count
+    moment loss: the row's expected number of active keys must match the true non-none count, which
+    damps an over-dispersed state softmax without touching the per-column decision.
     """
     mel, difficulty, heads, states = example_to_tensors(example, device)
     if difficulty_dropout and generator is not None:
@@ -238,8 +257,12 @@ def batch_loss(
         onset_loss = onset_prior_loss(
             pos_logits[is_pos], bar_index, example.bar_onset_prior, weight=pos_weight
         )
+    chord_loss = torch.zeros((), device=device)
+    if chord_weight and bool(is_pos.any()):
+        chord_loss = chord_count_loss(state_logits[is_pos], state_target[is_pos])
     total = (head_loss + state_loss + aux_weight * density_loss
-             + align_weight * align_loss + onset_weight * onset_loss)
+             + align_weight * align_loss + onset_weight * onset_loss
+             + chord_weight * chord_loss)
     return total, float(head_loss.detach()), float(state_loss.detach())
 
 
@@ -337,6 +360,7 @@ def train_steps(
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
     onset_weight: float = 0.0,
+    chord_weight: float = 0.0,
     sample_weights: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
@@ -369,7 +393,8 @@ def train_steps(
                     state_weight=state_weight,
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
                     align_weight=align_weight, align_sigma=align_sigma,
-                    onset_weight=onset_weight, generator=generator,
+                    onset_weight=onset_weight, chord_weight=chord_weight,
+                    generator=generator,
                 )
             scaled = micro_total / accum
             if scaler:
