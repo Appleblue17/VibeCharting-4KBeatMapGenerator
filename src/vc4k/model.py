@@ -528,7 +528,8 @@ class VC4KModel(nn.Module):
         prefix = [0]
         for span in bar_spans:
             prefix.append(prefix[-1] + int(span))
-        last = int(bar_spans[-1])
+        # A degenerate zero-length trailing span would make the extension loop spin forever.
+        last = int(bar_spans[-1]) or (R * meter)
         while len(prefix) <= bars:
             prefix.append(prefix[-1] + last)
         return prefix
