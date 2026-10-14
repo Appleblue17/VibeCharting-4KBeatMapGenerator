@@ -3,7 +3,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from vc4k.model import VC4KModel, banded_causal_mask
-from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_BODY, HOLD_HEAD, HOLD_TAIL, TAP
+from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_BODY, HOLD_HEAD, HOLD_TAIL, NONE, TAP
 
 
 def tiny_model():
@@ -440,6 +440,61 @@ def test_generate_clamps_max_steps_to_the_position_table():
                                    bars=1000, max_steps=10 ** 6, meter=4)
     assert len(heads) <= 13
     assert len(states) == len(heads)
+
+
+def test_slot_prefix_and_absolute_slot():
+    model = tiny_model()
+    prefix = model._slot_prefix([192, 192, 192], bars=3, meter=4)
+    assert prefix == [0, 192, 384, 576]
+    assert model._abs_slot(prefix, [192, 192, 192], 1, 10, 4) == 202
+    assert model._slot_prefix(None, bars=3, meter=4) is None
+    assert model._abs_slot(None, None, 2, 5, 4) == 2 * 192 + 5
+
+
+def test_apply_hold_guard_forces_tail_only_past_the_limit():
+    model = tiny_model()
+    # 49 slots = just past 1 beat at R=48: the guard must fire and report it.
+    best = [HOLD_BODY, NONE, NONE, NONE]
+    report: list = []
+    out = model._apply_hold_guard(best, {0: (0, 0, 0)}, 49, 0, 49, 1.0, report)
+    assert out[0] == HOLD_TAIL
+    assert len(report) == 1
+    assert report[0]["column"] == 0 and report[0]["beats"] > 1.0
+    # 48 slots = exactly the limit: still open.
+    best = [HOLD_BODY, NONE, NONE, NONE]
+    model._apply_hold_guard(best, {0: (0, 0, 0)}, 48, 0, 48, 1.0)
+    assert best[0] == HOLD_BODY
+    # Disabled guard leaves the hold alone.
+    best = [HOLD_BODY, NONE, NONE, NONE]
+    model._apply_hold_guard(best, {0: (0, 0, 0)}, 10 ** 9, 9, 9, None)
+    assert best[0] == HOLD_BODY
+
+
+def test_generate_hold_guard_closes_a_hold_that_never_ends():
+    model = tiny_model()
+
+    def fake_pick_next_marginal(struct_lp, pos_lp, state_logits, max_pos,
+                                used_positions=None, last_pos=-1, open_holds=(),
+                                temperature=0.0, top_k=0, generator=None, state_log=None):
+        # Script a hold head on the first row and no tail after it; every row advances by one slot.
+        row = [HOLD_HEAD if last_pos < 0 else NONE, NONE, NONE, NONE]
+        return HEAD_POS_BASE + last_pos + 1, row
+
+    model._pick_next_marginal = fake_pick_next_marginal
+    mel = torch.randn(1, 192, 80)
+    for use_cache in (True, False):
+        report: list = []
+        heads, states = model.generate(
+            mel, torch.zeros(1, 1), bars=1, meter=4, max_steps=60,
+            use_cache=use_cache, max_hold_beats=1.0, guard_report=report,
+        )
+        tails = [index for index, row in enumerate(states) if row[0] == HOLD_TAIL]
+        assert tails, "the guard never closed the open hold (use_cache={})".format(use_cache)
+        assert report and report[0]["column"] == 0
+        # 48 slots after the head = 1 beat; the first tail must be at or just past that.
+        head_index = next(i for i, row in enumerate(states) if row[0] == HOLD_HEAD)
+        assert tails[0] - head_index >= 48
+
 
 
 

@@ -67,10 +67,21 @@ def main() -> int:
                              "(weights come from the checkpoint; ISSUE-RECORD appendix). Default: on "
                              "whenever the checkpoint stores weights, off otherwise; --no-logit-adjust "
                              "forces raw logits")
+    parser.add_argument("--max-hold-beats", type=float, default=32.0,
+                        help="decode-time hold guard: force-close a hold still open after this many "
+                             "beats (a warning is logged for each correction). 0 disables it. The "
+                             "human p99.99 hold is ~40 beats; 32 catches the abandoned-hold bug "
+                             "while touching <0.02%% of real holds")
     parser.add_argument("--device", default="auto",
                         help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
     args = parser.parse_args()
     args.device = resolve_device(args.device)
+
+    import logging
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    max_hold_beats = args.max_hold_beats if args.max_hold_beats and args.max_hold_beats > 0 else None
+    guard_report: list = []
 
     checkpoint = torch.load(args.ckpt, map_location="cpu")
     config = checkpoint.get("config", {})
@@ -162,6 +173,8 @@ def main() -> int:
             state_weight=state_weight,
             logit_adjust=logit_adjust,
             role_decode=args.role_decode,
+            max_hold_beats=max_hold_beats,
+            guard_report=guard_report,
         )
         collect(from_ids(heads, states), first)
         print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))
@@ -187,9 +200,17 @@ def main() -> int:
                 pos_weight=pos_weight,
                 state_weight=state_weight,
                 logit_adjust=logit_adjust,
+                max_hold_beats=max_hold_beats,
+                guard_report=guard_report,
             )
             collect(from_ids(heads, states), start)
             print("  bar {:5d}  notes {}".format(start, len(notes)))
+
+    if max_hold_beats is not None:
+        print("  hold guard: {}".format(
+            "corrected {} hold(s) longer than {:g} beats".format(len(guard_report), max_hold_beats)
+            if guard_report else "no corrections (limit {:g} beats)".format(max_hold_beats)
+        ))
 
     text = replace_hitobjects(
         osu_path.read_text(encoding="utf-8-sig"),

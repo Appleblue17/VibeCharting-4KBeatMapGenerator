@@ -11,6 +11,8 @@ reference path for equivalence tests. Greedy decode uses the incremental KV cach
 """
 from __future__ import annotations
 
+import logging
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -36,6 +38,8 @@ from .tokenizer import (
     R,
     TAP,
 )
+
+logger = logging.getLogger(__name__)
 
 STATE_CLASSES = 5
 MAX_METER = 16
@@ -511,6 +515,77 @@ class VC4KModel(nn.Module):
             return default
         return max(0, bar_spans[min(max(bars - 1, 0), len(bar_spans) - 1)])
 
+    @staticmethod
+    def _slot_prefix(bar_spans, bars: int, meter: int):
+        """Prefix sums of the per-bar slot counts, or None for the nominal R*meter grid.
+
+        The hold guard measures a hold's length in grid slots; the prefix maps a (bar, pos)
+        pair to an absolute slot so the length is independent of bar boundaries and of any bar
+        that a mid-chart timing point truncated below R*meter.
+        """
+        if not bar_spans:
+            return None
+        prefix = [0]
+        for span in bar_spans:
+            prefix.append(prefix[-1] + int(span))
+        last = int(bar_spans[-1])
+        while len(prefix) <= bars:
+            prefix.append(prefix[-1] + last)
+        return prefix
+
+    @staticmethod
+    def _abs_slot(prefix, bar_spans, bar_index: int, pos: int, meter: int) -> int:
+        """Absolute grid slot of (bar_index, pos) on the 1/R-beat grid."""
+        if prefix is None:
+            return bar_index * (R * meter) + pos
+        if bar_index < len(prefix):
+            return prefix[bar_index] + pos
+        last = int(bar_spans[-1]) if bar_spans else R * meter
+        return prefix[-1] + (bar_index - (len(prefix) - 1)) * last + pos
+
+    def _apply_hold_guard(
+        self,
+        best,
+        open_holds,
+        slot: int,
+        bar_index: int,
+        pos: int,
+        max_hold_beats,
+        guard_report=None,
+    ):
+        """Force HOLD_TAIL on any hold that has run longer than max_hold_beats.
+
+        A decoder that never emits HOLD_TAIL leaves the head open; decode_notes then closes it at
+        the chart's last row, producing an abandoned hold that can span the whole song. The guard
+        closes such a hold on the first row at or beyond the limit and warns, so the correction is
+        never silent. max_hold_beats=None disables it (the historical behaviour).
+        """
+        if max_hold_beats is None or not open_holds:
+            return best
+        limit = float(max_hold_beats) * R
+        for column in list(open_holds):
+            start_slot, start_bar, start_pos = open_holds[column]
+            length = slot - start_slot
+            if length <= limit:
+                continue
+            best[column] = HOLD_TAIL
+            beats = length / R
+            logger.warning(
+                "hold guard: column %d hold is %.1f beats (> %.1f) at bar %d pos %d "
+                "(started bar %d pos %d); forcing HOLD_TAIL",
+                column, beats, max_hold_beats, bar_index, pos, start_bar, start_pos,
+            )
+            if guard_report is not None:
+                guard_report.append({
+                    "column": column,
+                    "start_bar": start_bar,
+                    "start_pos": start_pos,
+                    "end_bar": bar_index,
+                    "end_pos": pos,
+                    "beats": beats,
+                })
+        return best
+
     def _pick_next(
         self,
         head_logits,
@@ -673,6 +748,8 @@ class VC4KModel(nn.Module):
         state_weight=None,
         logit_adjust: bool = False,
         role_decode: str = "marginal",
+        max_hold_beats: float | None = None,
+        guard_report: list | None = None,
     ):
         """Decode exactly `bars` bars. Returns (head_ids, state_ids), starting with the first BAR.
 
@@ -688,6 +765,10 @@ class VC4KModel(nn.Module):
         the marginal mode and collapses onto a deterministic coarse-grid template. Callers that draw
         a chart must pass temperature > 0; the default 0 (greedy) is kept only for reproducible
         reference decodes and tests. See docs/DEVELOPMENT-LOG.md.
+
+        max_hold_beats enables the decode-time hold guard: a hold still open after that many beats
+        is force-closed on the next row with a logged warning (see _apply_hold_guard). None keeps
+        the historical behaviour. If guard_report is a list, one dict per correction is appended.
         """
         if bars < 1:
             raise ValueError("bars must be >= 1")
@@ -715,25 +796,26 @@ class VC4KModel(nn.Module):
             mel, difficulty, bars=bars, max_steps=max_steps, meter=meter, band=band,
             enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
             generator=generator, struct_log=struct_log, pos_log=pos_log, state_log=state_log,
-            role_decode=role_decode,
+            role_decode=role_decode, max_hold_beats=max_hold_beats, guard_report=guard_report,
         )
 
     @torch.no_grad()
     def _generate_uncached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
-        role_decode="marginal",
+        role_decode="marginal", max_hold_beats=None, guard_report=None,
     ):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         bar_spans = list(bar_slots) if bar_slots else None
+        prefix = self._slot_prefix(bar_spans, bars, meter)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
         emitted = 1
         used: set[int] = set()
         last_pos = -1
-        open_holds: set[int] = set()
+        open_holds: dict[int, tuple[int, int, int]] = {}
         for _ in range(max_steps):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
@@ -773,33 +855,39 @@ class VC4KModel(nn.Module):
             else:
                 last_pos = nxt - HEAD_POS_BASE
                 used.add(last_pos)
+                bar_index = max(emitted - 1, 0)
+                slot = self._abs_slot(prefix, bar_spans, bar_index, last_pos, meter)
+                best = self._apply_hold_guard(
+                    best, open_holds, slot, bar_index, last_pos, max_hold_beats, guard_report
+                )
                 heads.append(nxt)
                 states.append(best)
                 for column, state in enumerate(best):
                     if state == HOLD_HEAD:
-                        open_holds.add(column)
+                        open_holds[column] = (slot, bar_index, last_pos)
                     elif state == HOLD_TAIL:
-                        open_holds.discard(column)
+                        open_holds.pop(column, None)
         return heads, states
 
     @torch.no_grad()
     def _generate_cached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
-        role_decode="marginal",
+        role_decode="marginal", max_hold_beats=None, guard_report=None,
     ):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         bar_spans = list(bar_slots) if bar_slots else None
+        prefix = self._slot_prefix(bar_spans, bars, meter)
         cache = _DecoderKVCache(self.dec, memory)
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
         emitted = 1
         used: set[int] = set()
         last_pos = -1
-        open_holds: set[int] = set()
+        open_holds: dict[int, tuple[int, int, int]] = {}
         for position in range(max_steps):
             previous_head = heads[-1]
             # The cached loop sees one row at a time, so it cannot count BARs; it carries the
@@ -853,11 +941,16 @@ class VC4KModel(nn.Module):
             else:
                 last_pos = nxt - HEAD_POS_BASE
                 used.add(last_pos)
+                bar_index = max(emitted - 1, 0)
+                slot = self._abs_slot(prefix, bar_spans, bar_index, last_pos, meter)
+                best = self._apply_hold_guard(
+                    best, open_holds, slot, bar_index, last_pos, max_hold_beats, guard_report
+                )
                 heads.append(nxt)
                 states.append(best)
                 for column, state in enumerate(best):
                     if state == HOLD_HEAD:
-                        open_holds.add(column)
+                        open_holds[column] = (slot, bar_index, last_pos)
                     elif state == HOLD_TAIL:
-                        open_holds.discard(column)
+                        open_holds.pop(column, None)
         return heads, states
