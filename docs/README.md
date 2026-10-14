@@ -1,0 +1,34 @@
+# Documentation index
+
+One entry point for the docs. Start with the **current state** row if you just want to run the
+model; the reference docs below it are stable, and the logs are historical records.
+
+| Doc | Role | Status |
+|---|---|---|
+| [MODEL-CARD.md](MODEL-CARD.md) | Recommended checkpoint, generation recipe, metrics, limitations | **Current** |
+| [ABLATIONS.md](ABLATIONS.md) | What each training/data ablation did and what it means | **Current** |
+| [MAPPERATORINATOR.md](MAPPERATORINATOR.md) | Next phase: reproduce Mapperatorinator and benchmark against it | **Plan** |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Model and pipeline design (sections cited by the code) | Reference |
+| [LITERATURE-REVIEW.md](LITERATURE-REVIEW.md) | Prior art and the authoritative tokenizer spec (section 7) | Reference |
+| [SERVER-READINESS.md](SERVER-READINESS.md) | Cluster setup, blockers, pre-run checklist | Reference |
+| [HPC.md](HPC.md) | Slurm partitions, accounts, jobs | Reference |
+| [GOCT-INFERENCE.md](GOCT-INFERENCE.md) | How to run the Stage 0 GOCT baseline (separate env) | Reference |
+| [AGENT-WORKFLOW.md](AGENT-WORKFLOW.md) | Working conventions for agents on this repo | Reference |
+| [CHANGELOG.md](CHANGELOG.md) | Older milestone changelog | Historical |
+| [DEVELOPMENT-LOG.md](DEVELOPMENT-LOG.md) | Detailed chronological development log | Historical |
+| [ISSUE-RECORD.md](ISSUE-RECORD.md) | Numbered issue records and resolutions | Historical |
+| [LITERATURE-NOTES.md](LITERATURE-NOTES.md) | Raw reading notes behind the review | Historical |
+
+## How the logs relate
+
+- **ISSUE-RECORD.md** is the canonical numbered history (ISS-xx); code comments cite it.
+- **DEVELOPMENT-LOG.md** is the prose history; older docs cite its sections.
+- The operational HPC journal lives outside the repo at data/hpc/STATUS.md (git-ignored): it is the
+  append-only, timestamped record of every run, and **ABLATIONS.md** is its curated synthesis.
+
+## Conventions
+
+- Numbers in **MODEL-CARD.md** and **ABLATIONS.md** are the ones with explicit sample sizes; the
+  logs contain earlier, smaller-sample numbers that later runs superseded.
+- Method names in code comments (for example _pick_next_marginal) map to issues in ISSUE-RECORD.md.
+- Nothing in this repo is pushed to GitHub; commits are local by instruction.
