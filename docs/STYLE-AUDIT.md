@@ -121,9 +121,13 @@ reasons:
   audio is 6 tokens/beat; a 16th note is 1.5 tokens. The align loss target
   (`pos // conv_stride`) maps a 16th (12 slots) and a 24th (8 slots) to the *same* token, so
   the one audio-alignment signal the model gets cannot distinguish them.
-- **No output-side onset reward.** `onset_prior_loss` exists but was only tried as a
-  3000-step fine-tune (`configs/onset_ft.toml`) and is absent from `formal4.toml`; the
-  objective still admits the audio-independent difficulty-conditioned marginal (ISS-25).
+- **No useful output-side onset reward.** `onset_prior_loss` was tried (job 12990739, 3000 steps
+  from `formal3`) and **rejected**: the position CE is already a one-hot target at the true row, so a
+  generic flux prior over the same variable can only pull the distribution toward the flux and away
+  from the label, and human rows are in fact ~random in that flux (`onset_pct` 0.49–0.52). The run
+  agreed (val 1.13–1.15 vs formal3's 1.032; acceptance corr +0.31 vs +0.55 reference). The objective
+  still admits the audio-independent difficulty-conditioned marginal (ISS-25), but the prior is not
+  the fix; the joint state head (workstream A) is, by freeing the row budget.
 
 ## 5. Decisions and plan
 
@@ -134,11 +138,12 @@ The agreed work and acceptance criteria are in [PLAN-STYLE-FIXES.md](PLAN-STYLE-
    softmaxes; sample from the joint. This directly targets shape entropy, chord count and jacks,
    and it is the cheapest change with the largest expected effect. Gate it on `style_report.py`
    (mask entropy, notes/row, jack) *and* listening, not on the corr proxy.
-2. **Output-side onset objective — accepted; stem-stride reduction — rejected.** Add
-   `onset_weight * onset_prior_loss` to the full run (weight sweep). The stride stays 8: the stem
-   receptive field is 0.69 beat at an 8-frame stride (ARCHITECTURE.md §5), so fine detail is
-   aliased into the tokens and the stride-3/6 experiments did not generalise; a probe (plan C2)
-   decides whether a parallel fine branch is needed.
+2. **Output-side onset prior and stem-stride reduction — both rejected.** The onset prior is a
+   redundant, anti-correlated version of the position CE (see §4) and was already measured
+   (12990739); the stride stays 8 because the stem's 0.69-beat receptive field aliases fine detail
+   into the tokens (ARCHITECTURE.md §5) and the stride-3/6 experiments did not generalise. A probe
+   (plan C2) decides whether a parallel fine branch is needed; a split-temperature decode (C3) is
+   the cheap rhythm knob.
 3. **Neutralise the attention loss — accepted.** Either widen σ (1.5 → 6–10 tokens) and fold the summaries
    into the target (renormalise over the full memory), or replace it with the output onset term and
    decay it after warm-up. The current loss buys alignment at the cost of the entire global-context

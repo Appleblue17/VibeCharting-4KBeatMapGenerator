@@ -117,16 +117,26 @@ mask-entropy/jack metrics not regressed.
 
 ## Workstream C — rhythm and onsets (third)
 
-- **C1 — output onset prior.** Add `onset_weight * onset_prior_loss` to the full run (it is
-  implemented but absent from `formal4.toml`, and was only a 3k-step fine-tune). Sweep
-  `onset_weight ∈ {0.05, 0.15, 0.3}`; score 16th share, 8th-aligned gaps and the
-  onset-at-rows/random ratio, plus listening. Acceptance: playtest 16th share → 0.13–0.17 (now
-  0.09) without increasing notes/row.
+- **C1 — output onset prior: REJECTED.** The position CE is already a one-hot target at the true
+  row, a strictly more informative signal about the same variable than a generic flux prior, so
+  `onset_prior_loss` can only pull the position distribution toward the flux and away from the label.
+  The data agree: human rows are ~random in that flux (`onset_pct` 0.49–0.52), and the run that
+  isolated it (job 12990739, `configs/onset_ft.toml`, 3000 steps from `formal3`) had val loss
+  1.13–1.15 vs formal3's 1.032 and acceptance corr +0.31 against the same-chart reference +0.55.
+  `formal4` was deliberately staged without it. **Do not add it back.**
 - **C2 — fine-resolution probe (decides the stride question).** On `dbg_ctrl`: (a) linear probe
   from encoder memory to the sub-token onset offset, and (b) teacher-forced position-head accuracy
   separated into 16th vs 24th rows. If a 16th and a 24th are linearly separable from the token
-  features, keep stride 8 and rely on C1; if not, add a **parallel fine branch** (stride 1–2
-  features concatenated into the token) rather than shrinking the main stem.
+  features, keep stride 8 and rely on workstream A; if not, add a **parallel fine branch** (stride
+  1–2 features concatenated into the token) rather than shrinking the main stem.
+- **C3 — split-temperature decoding (cheap, testable now).** Sample the *position* head hotter than
+  the *state* head (the development log's "sample the head hot and the states cooler"): this should
+  add fine rows without the spurious chords an independent-column sampler makes at high T. Test
+  directly on `dbg_ctrl` (add a state/position temperature split) and score the playtest 16th share
+  and notes/row. Decode knob, no training run.
+
+Workstream A is expected to help here too: when the state head stops over-chording, the same
+star-rated density is spent on rows (rhythm) instead of simultaneous notes.
 
 ## Metrics and protocol
 
