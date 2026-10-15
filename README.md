@@ -10,9 +10,11 @@ technical design is in `docs/ARCHITECTURE.md`.
 - **Stage 1 - first usable model**: `formal4_15000.pt` generates full-length,
   difficulty-conditioned 4K charts with **sparse banded self-attention**, **whole-song training by
   default**, single-pass KV-cache inference and a **decode-time hold guard**. On the 30-chart
-  held-out benchmark it reaches corr(rows/bar, bar energy) +0.484 vs the human reference +0.540. See
-  `docs/MODEL-CARD.md` and `docs/ABLATIONS.md`. Quality is not yet at the target, and there is no
-  Mapperatorinator head-to-head or human playtest yet.
+  held-out benchmark it reaches corr(rows/bar, bar energy) +0.485 vs the human reference +0.540.
+  Our best checkpoint (`dbg_ctrl.pt`, a short fine-tune of 15k) reaches +0.550 and **beats
+  Mapperatorinator V32 (+0.487) by +0.063 (t=2.32, 22/30 songs)**; plain 15k ties it. See
+  `docs/COMPARISON.md`, `docs/MODEL-CARD.md` and `docs/ABLATIONS.md`. Human playability is not yet
+  measured.
 - **Stage 2** (tempo / meter / triplet) is validated; **Stages 3-5** (difficulty fidelity, style
   control, polyrhythm / playability) are not started. See `docs/SERVER-READINESS.md`.
 

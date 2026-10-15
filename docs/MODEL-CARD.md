@@ -44,8 +44,9 @@ decodes every model on the same held-out charts and reports paired statistics.
 - **Holds**: without the guard, decoders occasionally never emit a tail and decode_notes closes the
   hold at the chart's last row (abandoned holds up to about 106 s). The guard bounds this; see
   [ABLATIONS.md](ABLATIONS.md).
-- **Not benchmarked against Mapperatorinator yet**: the original goal ("match or beat Mapperatorinator")
-  has not been measured head-to-head, and no human playability rating exists.
+- **Head-to-head with Mapperatorinator** is done on 30 held-out charts: `dbg_ctrl.pt` wins by
+  +0.063 corr (t=2.32, 22/30) and plain 15k ties; Mapperatorinator produces fewer rows and its holds
+  are usually shorter. See [COMPARISON.md](COMPARISON.md). No human playability rating exists yet.
 - **corr needs a reference chart** of the same song; reference-free metrics are not yet in place.
 
 ## Alternative checkpoints
