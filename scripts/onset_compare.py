@@ -64,6 +64,8 @@ def load_model(path):
         state_head=state_head,
         use_summaries=config.get("use_summaries", True),
         time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
+        model_version=config.get("model_version", "v1"),
+        cross_band=config.get("cross_band", 16),
     )
     load_state(model, state)
     model.eval()

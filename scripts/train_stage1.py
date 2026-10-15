@@ -276,6 +276,12 @@ def main() -> int:
     parser.add_argument("--use-summaries", action=argparse.BooleanOptionalAction, default=True,
                         help="include the per-bar pooled summary tokens in the encoder memory; "
                              "--no-use-summaries runs the encoder audio-only (summary ablation)")
+    parser.add_argument("--model-version", default="v1", choices=("v1", "v2"),
+                        help="v1 = dense cross-attention + per-bar summaries; v2 = banded "
+                             "cross-attention, audio-only encoder and a joint state head")
+    parser.add_argument("--cross-band", type=int, default=16,
+                        help="v2 cross-attention window: +/- this many audio tokens around the "
+                             "query's own musical position")
     parser.add_argument("--align-weight", type=float, default=0.0,
                         help="weight of the supervised cross-attention alignment loss (0 = off; ISS-27)")
     parser.add_argument("--align-sigma", type=float, default=1.5,
@@ -449,6 +455,9 @@ def main() -> int:
     if state_head == "auto":
         peek_state = (peek or {}).get("state_dict", {})
         state_head = "joint" if "state_joint_out.weight" in peek_state else "independent"
+    if args.model_version == "v2":
+        # v2 is the joint-head model; never resolve to an independent head for it.
+        state_head = "joint"
     args.state_head = state_head
     if peek is not None:
         args.difficulty_in_decoder = bool(peek.get("config", {}).get(
@@ -479,6 +488,8 @@ def main() -> int:
             state_head="joint" if "state_joint_out.weight" in state else "independent",
             use_summaries=config.get("use_summaries", True),
             time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
+            model_version=config.get("model_version", "v1"),
+            cross_band=config.get("cross_band", 16),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -497,6 +508,8 @@ def main() -> int:
             state_head=state_head,
             use_summaries=args.use_summaries,
             time_embed=args.time_embed,
+            model_version=args.model_version,
+            cross_band=args.cross_band,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)

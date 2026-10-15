@@ -1,0 +1,102 @@
+"""V2 decoder: banded cross-attention.
+
+The decoder cross-attention reads only a +/-band window of encoder memory around each query's own
+musical position. The window is centred on the query's (bar, in-bar) coordinate mapped to an audio
+token, so cost is O(rows * (2*band+1)) rather than O(rows * memory) -- linear in song length, and it
+makes the encoder fully audio-only (no summary tokens).
+
+Measured justification (docs/WS-B-ATTENTION.md): the trained cross-attention puts 99% of its mass
+within +/-8 audio tokens (95% within +/-16 for a deliberately widened model), so a band of 16-32
+loses almost nothing. The parameter names match v1's BandedDecoderLayer (multihead_attn etc.), so a
+v1 checkpoint loads and the band is the only functional change.
+"""
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from ..attention import BandedSelfAttention, _merge_heads, _project, _with_heads
+
+
+def _banded_cross_heads(attention: nn.MultiheadAttention, q, k, v, centers, band: int):
+    """Windowed cross-attention from already head-split q/k/v and per-query centers.
+
+    q: [B, H, Lq, dh]; k/v: [B, H, Lm, dh]; centers: [B, Lq] token indices. Keys outside
+    [center-band, center+band] are masked, so a query never reads the whole memory.
+    """
+    batch, heads, length, dim = q.shape
+    memory_len = k.shape[2]
+    offsets = torch.arange(-band, band + 1, device=q.device)
+    index = centers.unsqueeze(-1) + offsets.view(1, 1, -1)          # [B, Lq, 2W+1]
+    valid = (index >= 0) & (index < memory_len)
+    index = index.clamp(0, memory_len - 1)
+    gather = index.unsqueeze(1).unsqueeze(-1).expand(batch, heads, length, 2 * band + 1, dim)
+    key = torch.gather(
+        k.unsqueeze(2).expand(batch, heads, length, memory_len, dim), 3, gather)
+    value = torch.gather(
+        v.unsqueeze(2).expand(batch, heads, length, memory_len, dim), 3, gather)
+    scores = (q.unsqueeze(-2) * key).sum(-1) * (dim ** -0.5)        # [B, H, Lq, 2W+1]
+    scores = scores.masked_fill(~valid.unsqueeze(1), float("-inf"))
+    probs = F.dropout(F.softmax(scores, dim=-1), p=attention.dropout, training=attention.training)
+    out = (probs.unsqueeze(-1) * value).sum(-2)
+    return F.linear(_merge_heads(attention, out), attention.out_proj.weight, attention.out_proj.bias)
+
+
+def banded_cross_attention(attention: nn.MultiheadAttention, query, key, value, centers, band: int):
+    """Project q/k/v then run the windowed cross-attention (see _banded_cross_heads)."""
+    q = _with_heads(attention, _project(attention, query, "q"))
+    k = _with_heads(attention, _project(attention, key, "k"))
+    v = _with_heads(attention, _project(attention, value, "v"))
+    return _banded_cross_heads(attention, q, k, v, centers, band)
+
+
+class V2DecoderLayer(nn.Module):
+    """Pre-norm decoder layer: banded self-attention + banded cross-attention.
+
+    Same parameter names as v1's BandedDecoderLayer (self_attn, multihead_attn, linear1/2,
+    norm1/2/3, dropout1/2/3) so checkpoints are interchangeable.
+    """
+
+    def __init__(self, d_model: int, nhead: int, dim_feedforward: int, dropout: float, cross_band: int):
+        super().__init__()
+        self.cross_band = int(cross_band)
+        self.self_attn = BandedSelfAttention(d_model, nhead, dropout=dropout, batch_first=True)
+        self.multihead_attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout, batch_first=True)
+        self.linear1 = nn.Linear(d_model, dim_feedforward)
+        self.dropout = nn.Dropout(dropout)
+        self.linear2 = nn.Linear(dim_feedforward, d_model)
+        self.norm1 = nn.LayerNorm(d_model)
+        self.norm2 = nn.LayerNorm(d_model)
+        self.norm3 = nn.LayerNorm(d_model)
+        self.dropout1 = nn.Dropout(dropout)
+        self.dropout2 = nn.Dropout(dropout)
+        self.dropout3 = nn.Dropout(dropout)
+        self.activation = F.relu
+        self.norm_first = True
+
+    def forward(self, tgt, memory, centers, tgt_mask=None):
+        normed = self.norm1(tgt)
+        tgt = tgt + self.dropout1(
+            self.self_attn(normed, normed, normed, attn_mask=tgt_mask, need_weights=False)[0]
+        )
+        normed = self.norm2(tgt)
+        tgt = tgt + self.dropout2(
+            banded_cross_attention(self.multihead_attn, normed, memory, memory, centers, self.cross_band)
+        )
+        return tgt + self.dropout3(
+            self.linear2(self.dropout(self.activation(self.linear1(self.norm3(tgt)))))
+        )
+
+
+class V2DecoderStack(nn.Module):
+    """nn.TransformerDecoder-shaped container so dec.layers.N keys are preserved."""
+
+    def __init__(self, layers):
+        super().__init__()
+        self.layers = nn.ModuleList(layers)
+
+    def forward(self, tgt, memory, centers, tgt_mask=None):
+        for layer in self.layers:
+            tgt = layer(tgt, memory, centers, tgt_mask=tgt_mask)
+        return tgt

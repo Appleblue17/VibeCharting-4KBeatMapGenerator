@@ -311,6 +311,7 @@ class VC4KModel(nn.Module):
         if attention not in ("banded", "dense"):
             raise ValueError("attention must be 'banded' or 'dense'")
         self.attention = attention
+        self.model_version = "v1"
         self.max_pos = max_pos
         head_vocab = HEAD_POS_BASE + max_pos
         self.head_vocab = head_vocab

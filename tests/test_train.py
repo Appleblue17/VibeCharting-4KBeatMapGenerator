@@ -108,6 +108,17 @@ def tiny_example():
     return examples_for_chart(beatmap, schedule, mel, n_bars=2)[0]
 
 
+def test_batch_loss_with_v2_model_backpropagates():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1], model_version="v2",
+                        cross_band=2)
+    loss, _, _ = batch_loss(model, example, 'cpu', band=8, enc_band=64, align_weight=0.0)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.state_joint_out.weight.grad is not None
+
+
 def test_train_steps_reports_micro_batch_mean_loss():
     example = tiny_example()
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,

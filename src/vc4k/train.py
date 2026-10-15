@@ -268,6 +268,8 @@ def batch_loss(
         difficulty,
         memory=memory,
         band=band,
+        meter=example.meter,
+        bar_slots=example.bar_slots,
         return_attn=align_weight > 0.0,
     )
     if align_weight > 0.0:
@@ -420,7 +422,18 @@ def build_model(
     state_head: str = "independent",
     use_summaries: bool = True,
     time_embed: bool = False,
+    model_version: str = "v1",
+    cross_band: int = 16,
 ) -> VC4KModel:
+    if model_version == "v2":
+        from .v2 import V2Model
+        return V2Model(
+            n_mels=n_mels, d_model=d_model, nhead=nhead, enc_layers=enc_layers,
+            dec_layers=dec_layers, conv_stride=conv_stride, stem_strides=stem_strides,
+            dropout=dropout, attention=attention, max_bars=max_bars,
+            max_audio_tokens=max_audio_tokens, max_tokens=max_tokens,
+            difficulty_in_decoder=difficulty_in_decoder, head_mode=head_mode,
+            state_head=state_head, cross_band=cross_band, time_embed=time_embed)
     return VC4KModel(
         n_mels=n_mels,
         d_model=d_model,

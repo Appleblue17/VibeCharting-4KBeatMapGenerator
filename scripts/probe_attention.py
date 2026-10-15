@@ -53,6 +53,8 @@ def load_model(path):
         state_head=state_head,
         use_summaries=cfg.get("use_summaries", True),
         time_embed=cfg.get("time_embed", "dec_bar_pos.weight" in st),
+        model_version=cfg.get("model_version", "v1"),
+        cross_band=cfg.get("cross_band", 16),
     )
     load_state(model, st)
     model.eval()
@@ -81,6 +83,10 @@ def main():
     ex = whole_song_example(bm, schedule, mel, difficulty=5.0, window="audio")
     path = args.checkpoint
     model = load_model(path)
+    if getattr(model, "model_version", "v1") == "v2":
+        print("checkpoint", path, "is v2 (banded cross-attention); the dense attention probe does "
+              "not apply -- use style_report.py and audio_alignment_report.py")
+        return
     print("checkpoint", path, "time_embed", model.time_embed)
     stride = model.conv_stride
     audio_len = len(ex.mel) // stride
