@@ -403,6 +403,23 @@ def test_batch_loss_with_chord_weight_backpropagates():
 
 
 
+def test_attention_alignment_loss_summary_mass_removes_the_summary_penalty():
+    from vc4k.train import attention_alignment_loss
+    audio_len, n_bars = 8, 2
+    on_summary = torch.zeros(1, 1, audio_len + n_bars)
+    on_summary[0, 0, -1] = 1.0
+    center, valid = torch.tensor([0]), torch.tensor([True])
+    perverse = float(attention_alignment_loss([on_summary], center, valid, audio_len, 1.5, "cpu"))
+    allowed = float(attention_alignment_loss([on_summary], center, valid, audio_len, 1.5, "cpu",
+                                             summary_mass=0.2))
+    assert allowed < perverse
+    assert perverse > 5.0                     # with no summary mass q_audio ~ 1e-9 -> huge loss
+    on_audio = torch.zeros(1, 1, audio_len + n_bars)
+    on_audio[0, 0, 0] = 1.0
+    # Attending to the true audio token beats attending to a summary even with no summary mass.
+    assert float(attention_alignment_loss([on_audio], center, valid, audio_len, 1.5, "cpu")) < perverse
+
+
 def test_joint_state_ce_equals_the_independent_ce_at_the_product_init():
     import torch.nn.functional as F
     from vc4k.model import joint_state_index_tensor

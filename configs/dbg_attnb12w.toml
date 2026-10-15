@@ -1,0 +1,50 @@
+# WS-B arm: B1+B2 with reduced strength (align_weight 0.3)
+#
+# Base is the accepted WS-A model (dbg_joint15, joint state head). Only the attention alignment
+# target changes: align_summary_mass puts that share of the target on the per-bar summaries (so
+# attending to them is no longer a loss increase); align_sigma / align_weight are the usual knobs.
+# See docs/PLAN-STYLE-FIXES.md workstream B.
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/dbg_attnb12w.pt"
+init_from = "data/vc4k/out/dbg_joint15.pt"
+state_head = "joint"
+cached_only = true
+top_n = 10000
+rank_by = "playcount"
+limit = 4000
+seed = 0
+steps = 500
+accum = 4
+lr = 2.0e-4
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+amp = true
+max_enc_tokens = 12288
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 0.3
+align_sigma = 8
+align_summary_mass = 0.1
+difficulty_reweight_rate = 1.0
+difficulty_reweight_knee = 4.0
+chord_weight = 0.0
+jack_weight = 0.0
+tail_weight = 0.0
+log_every = 50
+save_every = 250
+val_every = 250
+val_loss_examples = 4
+eval_examples = 4
+eval_temperature = 1.0
+eval_temperatures = "1.0"

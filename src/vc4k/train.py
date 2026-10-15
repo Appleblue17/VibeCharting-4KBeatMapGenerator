@@ -77,13 +77,17 @@ def alignment_index(example: Example, head_target: torch.Tensor, conv_stride: in
     return center, valid
 
 
-def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, device):
-    """Cross-entropy between cross-attention and a Gaussian target at the row's true slot.
+def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, device,
+                             summary_mass: float = 0.0):
+    """Cross-entropy between cross-attention and a target over the whole memory.
 
-    The target is a normalised Gaussian over the audio tokens centred on the row's true token and
-    carries no mass on the per-bar summaries, so the loss also asks the summaries to stop
-    absorbing attention. audio_len is the number of audio tokens, i.e. the memory length minus
-    the summaries. Each decoder layer is supervised with the same target and the losses averaged.
+    The target is a normalised Gaussian over the audio tokens centred on the row's true token.
+    summary_mass is the share of target mass spread uniformly over the per-bar summaries; the
+    historic 0.0 puts none there, which -- because the loss was scored on a softmax slice -- drives
+    their attention to exactly zero (STYLE-AUDIT.md 1). With summary_mass > 0, attending to a
+    summary is no longer a loss increase, so the decoder can keep the local alignment and use the
+    global context. audio_len is the number of audio tokens (memory length minus summaries). Each
+    decoder layer is supervised with the same target and the losses averaged.
     """
     if not attn_layers or center is None or not bool(valid.any()):
         return torch.zeros((), device=device)
@@ -91,9 +95,16 @@ def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, devic
     chosen = center[valid].float().unsqueeze(1)
     target = torch.exp(-0.5 * ((tokens.unsqueeze(0) - chosen) / sigma) ** 2)
     target = target / target.sum(dim=1, keepdim=True).clamp_min(1e-9)
+    n_summaries = attn_layers[0].shape[-1] - audio_len
+    if n_summaries > 0:
+        pad = target.new_zeros((target.shape[0], n_summaries))
+        if summary_mass > 0.0:
+            target = target * (1.0 - summary_mass)
+            pad.fill_(summary_mass / n_summaries)
+        target = torch.cat([target, pad], dim=1)
     losses = []
     for attn in attn_layers:
-        q = attn[0][valid][:, :audio_len].float().clamp_min(1e-9)
+        q = attn[0][valid].float().clamp_min(1e-9)
         losses.append(-(target * torch.log(q)).sum(dim=1).mean())
     return torch.stack(losses).mean()
 
@@ -197,6 +208,7 @@ def batch_loss(
     difficulty_dropout: float = 0.0,
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
+    align_summary_mass: float = 0.0,
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
@@ -300,7 +312,8 @@ def batch_loss(
         if target is not None:
             center, valid = target
             align_loss = attention_alignment_loss(
-                attn, center, valid, audio_len, align_sigma, device
+                attn, center, valid, audio_len, align_sigma, device,
+                summary_mass=align_summary_mass,
             )
     onset_loss = torch.zeros((), device=device)
     if onset_weight and example.bar_onset_prior and bool(is_pos.any()):
@@ -430,6 +443,7 @@ def train_steps(
     difficulty_dropout: float = 0.0,
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
+    align_summary_mass: float = 0.0,
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
@@ -466,6 +480,7 @@ def train_steps(
                     state_weight=state_weight,
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
                     align_weight=align_weight, align_sigma=align_sigma,
+                    align_summary_mass=align_summary_mass,
                     onset_weight=onset_weight, chord_weight=chord_weight,
                     jack_weight=jack_weight, tail_weight=tail_weight,
                     generator=generator,

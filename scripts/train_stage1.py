@@ -281,6 +281,9 @@ def main() -> int:
                         help="exponentially downweight charts harder than --difficulty-reweight-knee "
                              "when sampling (0 = uniform). Counters the hard-tail pattern leak.")
     parser.add_argument("--difficulty-reweight-knee", type=float, default=4.0)
+    parser.add_argument("--align-summary-mass", type=float, default=0.0,
+                        help="share of the alignment target spread over the per-bar summaries; "
+                             "0 keeps the historic audio-only target that zeroes their attention")
     parser.add_argument("--onset-weight", type=float, default=0.0,
                         help="weight of the output-side onset prior on the position head: the "
                              "position distribution is pulled toward the bar's positive mel flux "
@@ -559,6 +562,7 @@ def main() -> int:
             state_weight=state_weight,
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
             align_weight=args.align_weight, align_sigma=args.align_sigma,
+            align_summary_mass=args.align_summary_mass,
             onset_weight=args.onset_weight, chord_weight=args.chord_weight,
             jack_weight=args.jack_weight, tail_weight=args.tail_weight,
             sample_weights=sample_weights,
