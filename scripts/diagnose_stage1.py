@@ -128,6 +128,7 @@ def load_model(args):
         max_tokens=state["dec_pos.weight"].shape[0],
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         head_mode="single" if "head_out.weight" in state else "factored",
+        state_head="joint" if "state_joint_out.weight" in state else "independent",
         time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
     )
     load_state(model, state)
@@ -156,9 +157,12 @@ def diagnose_example(model, example, args):
         # Recombine the factored head into the joint distribution over [BAR, POS_p] so every
         # downstream metric keeps its previous meaning.
         logits = model.head_log_probs(struct_logits, pos_logits)[0]
-        state_logits = state_logits[0]
-        if state_logits.dim() == 2:
-            state_logits = state_logits.reshape(len(logits), 4, STATE_CLASSES)
+        if getattr(model, "state_head", "independent") == "joint":
+            state_logits = model.state_marginal_logits(state_logits)[0]
+        else:
+            state_logits = state_logits[0]
+            if state_logits.dim() == 2:
+                state_logits = state_logits.reshape(len(logits), 4, STATE_CLASSES)
         probabilities = torch.softmax(logits.float(), dim=-1)
         target_head = heads[1:]
         target_state = states[1:]

@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from .dataset import Example
-from .model import STATE_CLASSES, VC4KModel
+from .model import STATE_CLASSES, VC4KModel, joint_state_index_tensor, joint_class_weight
 from .tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_TAIL, NONE, R
 
 
@@ -266,11 +266,22 @@ def batch_loss(
         pos_loss = torch.zeros((), device=device)
     head_loss = struct_loss + pos_loss
     if bool(is_pos.any()):
-        state_loss = F.cross_entropy(
-            state_logits[is_pos].reshape(-1, STATE_CLASSES),
-            state_target[is_pos].reshape(-1),
-            weight=state_weight,
-        )
+        if model.state_head == "joint":
+            weight = joint_class_weight(state_weight) if state_weight is not None else None
+            # The joint CE is a sum over the four columns, while the independent head's CE is a
+            # mean over cells; divide by COLUMNS so the two objectives have the same scale (at the
+            # product initialisation the two losses are then exactly equal).
+            state_loss = F.cross_entropy(
+                state_logits[is_pos],
+                joint_state_index_tensor(state_target[is_pos]),
+                weight=weight,
+            ) / state_target.shape[-1]
+        else:
+            state_loss = F.cross_entropy(
+                state_logits[is_pos].reshape(-1, STATE_CLASSES),
+                state_target[is_pos].reshape(-1),
+                weight=state_weight,
+            )
     else:
         state_loss = torch.zeros((), device=device)
     density_loss = torch.zeros((), device=device)
@@ -299,19 +310,24 @@ def batch_loss(
         onset_loss = onset_prior_loss(
             pos_logits[is_pos], bar_index, example.bar_onset_prior, weight=pos_weight
         )
+    # Auxiliary per-column state losses always see per-column distributions; for a joint head that
+    # is the log-marginal, so softmax over it recovers the column marginals exactly.
+    aux_state = state_logits
+    if model.state_head == "joint" and (chord_weight or jack_weight or tail_weight):
+        aux_state = model.state_marginal_logits(state_logits)
     chord_loss = torch.zeros((), device=device)
     if chord_weight and bool(is_pos.any()):
-        chord_loss = chord_count_loss(state_logits[is_pos], state_target[is_pos])
+        chord_loss = chord_count_loss(aux_state[is_pos], state_target[is_pos])
     jack_loss = torch.zeros((), device=device)
     if jack_weight and bool(is_pos.any()):
         # Absolute grid slot of each POS row: bar index * grid-per-bar + in-bar position.
         bar = torch.cumsum((head_target == HEAD_BAR).long(), dim=0)[is_pos]
         pos = head_target[is_pos] - HEAD_POS_BASE
         slots = bar * (R * (example.meter or 4)) + pos
-        jack_loss = jack_penalty(state_logits[is_pos], state_target[is_pos], slots)
+        jack_loss = jack_penalty(aux_state[is_pos], state_target[is_pos], slots)
     tail_loss = torch.zeros((), device=device)
     if tail_weight and bool(is_pos.any()):
-        tail_loss = hold_tail_loss(state_logits[is_pos], state_target[is_pos])
+        tail_loss = hold_tail_loss(aux_state[is_pos], state_target[is_pos])
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss
              + chord_weight * chord_loss + jack_weight * jack_loss
@@ -369,6 +385,7 @@ def build_model(
     max_tokens: int = 16384,
     difficulty_in_decoder: bool = True,
     head_mode: str = "factored",
+    state_head: str = "independent",
     time_embed: bool = False,
 ) -> VC4KModel:
     return VC4KModel(
@@ -386,6 +403,7 @@ def build_model(
         max_tokens=max_tokens,
         difficulty_in_decoder=difficulty_in_decoder,
         head_mode=head_mode,
+        state_head=state_head,
         time_embed=time_embed,
     )
 

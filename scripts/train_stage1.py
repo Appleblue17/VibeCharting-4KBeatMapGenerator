@@ -43,7 +43,7 @@ from vc4k.samples import (
     select_charts,
     set_key,
 )
-from vc4k.model import load_state
+from vc4k.model import init_joint_head_from_independent, load_state
 from vc4k.train import build_model, class_weights, mean_loss, resolve_device, train_steps
 
 
@@ -327,6 +327,12 @@ def main() -> int:
     parser.add_argument("--head-mode", default="auto", choices=("auto", "factored", "single"),
                         help="output head; 'auto' adopts the checkpoint architecture when resuming "
                              "and uses the factored head for a fresh run")
+    parser.add_argument("--state-head", default="auto",
+                        choices=("auto", "independent", "joint"),
+                        help="state head: four independent 5-way softmaxes or one 5^4-way joint "
+                             "softmax; 'auto' adopts the checkpoint's head, else independent. An "
+                             "explicit 'joint' with an independent --init-from warm-starts the joint "
+                             "head as the product of the checkpoint's per-column marginals")
     parser.add_argument("--init-from", default=None,
                         help="initialize weights from this checkpoint but keep a fresh optimizer and "
                              "step 0 (fine-tune on a larger dataset); --head-mode=auto adopts its "
@@ -433,6 +439,11 @@ def main() -> int:
     if head_mode == "auto":
         peek_state = (peek or {}).get("state_dict", {})
         head_mode = "single" if "head_out.weight" in peek_state else "factored"
+    state_head = args.state_head
+    if state_head == "auto":
+        peek_state = (peek or {}).get("state_dict", {})
+        state_head = "joint" if "state_joint_out.weight" in peek_state else "independent"
+    args.state_head = state_head
     if peek is not None:
         args.difficulty_in_decoder = bool(peek.get("config", {}).get(
             "difficulty_in_decoder", args.difficulty_in_decoder))
@@ -459,6 +470,7 @@ def main() -> int:
             max_tokens=state["dec_pos.weight"].shape[0],
             difficulty_in_decoder=config.get("difficulty_in_decoder", True),
             head_mode="single" if "head_out.weight" in state else "factored",
+            state_head="joint" if "state_joint_out.weight" in state else "independent",
             time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
         )
         args.band = config.get("band", args.band)
@@ -475,6 +487,7 @@ def main() -> int:
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
             difficulty_in_decoder=args.difficulty_in_decoder,
             head_mode=head_mode,
+            state_head=state_head,
             time_embed=args.time_embed,
         )
         model.to(args.device)
@@ -486,9 +499,17 @@ def main() -> int:
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
         start_step = 0
         if init_checkpoint is not None:
-            load_state(model, init_checkpoint["state_dict"])
+            init_state = init_checkpoint["state_dict"]
+            init_state_head = "joint" if "state_joint_out.weight" in init_state else "independent"
+            if init_state_head != state_head:
+                # Changing the state head: keep everything else and start the new head from the old
+                # one's product distribution so the fine-tune begins at the same function.
+                load_state(model, init_state, allow_state_head=True)
+                init_joint_head_from_independent(model, init_state)
+            else:
+                load_state(model, init_state)
             print("initialized from", args.init_from, "head_mode", head_mode,
-                  "(fresh optimizer, step 0)")
+                  "state_head", state_head, "(fresh optimizer, step 0)")
         if resume_checkpoint is not None:
             load_state(model, resume_checkpoint["state_dict"])
             if "optimizer" in resume_checkpoint:

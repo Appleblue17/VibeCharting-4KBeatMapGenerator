@@ -49,6 +49,7 @@ def load_model(path):
     config = checkpoint.get("config", {})
     state = checkpoint["state_dict"]
     head_mode = "single" if "head_out.weight" in state else "factored"
+    state_head = "joint" if "state_joint_out.weight" in state else "independent"
     model = build_model(
         d_model=config.get("d_model", 160), nhead=4,
         enc_layers=config.get("layers", 3), dec_layers=config.get("layers", 3),
@@ -60,6 +61,7 @@ def load_model(path):
         max_tokens=state["dec_pos.weight"].shape[0],
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         head_mode=head_mode,
+        state_head=state_head,
         time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
     )
     load_state(model, state)

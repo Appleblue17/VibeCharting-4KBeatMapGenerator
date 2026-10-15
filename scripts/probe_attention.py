@@ -37,6 +37,7 @@ def load_model(path):
     cfg = ck.get("config", {})
     st = ck["state_dict"]
     head_mode = "single" if "head_out.weight" in st else "factored"
+    state_head = "joint" if "state_joint_out.weight" in st else "independent"
     model = build_model(
         d_model=cfg.get("d_model", 160), nhead=4,
         enc_layers=cfg.get("layers", 3), dec_layers=cfg.get("layers", 3),
@@ -48,6 +49,7 @@ def load_model(path):
         max_tokens=st["dec_pos.weight"].shape[0],
         difficulty_in_decoder=cfg.get("difficulty_in_decoder", True),
         head_mode=head_mode,
+        state_head=state_head,
         time_embed=cfg.get("time_embed", "dec_bar_pos.weight" in st),
     )
     load_state(model, st)
@@ -106,7 +108,7 @@ def main():
             slots.append(None)
         else:
             slots.append(sum(ex.bar_slots[:bar]) + (h - 1))
-    print("song", SONG, "rows", len(ex.head_ids), "memory audio", audio_len, "summaries", n_bars)
+    print("song", args.song, "rows", len(ex.head_ids), "memory audio", audio_len, "summaries", n_bars)
     pooled_ent, pooled_dist, pooled_near, pooled_corr = [], [], [], []
     pooled_signed, pooled_future, pooled_past, pooled_summary = [], [], [], []
     for layer_index, weights in enumerate(captured):

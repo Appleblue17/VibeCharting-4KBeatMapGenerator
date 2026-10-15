@@ -401,6 +401,34 @@ def test_batch_loss_with_chord_weight_backpropagates():
     assert model.state_out.weight.grad is not None
     assert torch.isfinite(model.state_out.weight.grad).all()
 
+
+
+def test_joint_state_ce_equals_the_independent_ce_at_the_product_init():
+    import torch.nn.functional as F
+    from vc4k.model import joint_state_index_tensor
+    torch.manual_seed(0)
+    ind = torch.randn(7, 4, 5)
+    target = torch.randint(0, 5, (7, 4))
+    product = (ind[:, 0, :, None, None, None] + ind[:, 1, None, :, None, None]
+               + ind[:, 2, None, None, :, None] + ind[:, 3, None, None, None, :])
+    ind_ce = float(F.cross_entropy(ind.reshape(-1, 5), target.reshape(-1)))
+    joint_ce = float(F.cross_entropy(product.reshape(7, 625),
+                                     joint_state_index_tensor(target))) / 4
+    assert joint_ce == pytest.approx(ind_ce, rel=1e-4)
+
+
+def test_batch_loss_with_joint_state_head_backpropagates():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1], state_head="joint")
+    loss, head, state = batch_loss(model, example, 'cpu', band=8, enc_band=64,
+                                   chord_weight=0.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.state_joint_out.weight.grad is not None
+    assert torch.isfinite(model.state_joint_out.weight.grad).all()
+
+
 def test_jack_penalty_penalises_excess_same_column_repeats():
     def row(active_col):
         logits = torch.zeros(4, 5)

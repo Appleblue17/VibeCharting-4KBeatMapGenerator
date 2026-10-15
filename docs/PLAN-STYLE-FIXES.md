@@ -68,8 +68,15 @@ T=1.0 (recovering the greedy structure under sampling, STYLE-AUDIT §2); val los
 control; corr(rows/bar, energy) not worse by >0.02 absolute; and a blind listen that the randomness
 is gone.
 
-**Ablation.** 600-step arm from `formal4_15000` (same recipe as `dbg_tail15`) with A2 vs the
-unmodified control, scored with `style_report.py` and `probe_attention.py`.
+**Staged for the debug queue (2026-10-15).** `configs/dbg_joint15.toml` (A2) and
+`configs/dbg_jointctrl.toml` (unchanged head) are identical except `state_head`; both warm-start
+from `formal4_15000`, train 500 steps at limit 4000 / accum 4 / lr 2e-4, then generate 3 songs at
+T=1.0/0.5 and run `style_report.py` + `probe_state_calibration.py`. The joint head is initialised
+as the **product of the checkpoint's per-column marginals** (`init_joint_head_from_independent`), so
+both arms start at the same row distribution, and the joint CE is divided by `COLUMNS` so the state
+term has the same scale as the independent head's per-cell CE (locked by
+`test_joint_state_ce_equals_the_independent_ce_at_the_product_init`). Jobs 13092816 (ctrl) /
+13092817 (joint).
 
 ## Workstream B — neutralise the attention loss (second)
 

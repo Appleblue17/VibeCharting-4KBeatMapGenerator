@@ -495,6 +495,97 @@ def test_generate_hold_guard_closes_a_hold_that_never_ends():
         head_index = next(i for i, row in enumerate(states) if row[0] == HOLD_HEAD)
         assert tails[0] - head_index >= 48
 
+def tiny_joint_model():
+    return VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                     conv_stride=4, dropout=0.0, state_head="joint")
+
+
+def test_joint_state_head_forward_shape_and_backward():
+    from vc4k.model import STATE_JOINT
+    model = tiny_joint_model()
+    mel = torch.randn(2, 32, 80)
+    head_in = torch.randint(0, model.head_vocab, (2, 6))
+    head_in[:, 0] = HEAD_BAR
+    state_in = torch.randint(0, 5, (2, 6, 4))
+    _, _, state = model(mel, head_in, state_in, torch.rand(2, 1))
+    assert state.shape == (2, 6, STATE_JOINT)
+    state.sum().backward()
+    assert model.state_joint_out.weight.grad is not None
+
+
+def test_joint_head_product_init_reproduces_the_independent_head():
+    from vc4k.model import init_joint_head_from_independent
+    independent = tiny_model()
+    joint = tiny_joint_model()
+    init_joint_head_from_independent(joint, {
+        "state_out.weight": independent.state_out.weight.detach().clone(),
+        "state_out.bias": independent.state_out.bias.detach().clone(),
+    })
+    x = torch.randn(3, 4, 16)
+    with torch.no_grad():
+        p_ind = torch.softmax(independent._state_logits(x), dim=-1)     # [3,4,4,5]
+        joint_logits = joint._state_logits(x)
+        p_joint = torch.softmax(joint_logits, dim=-1).view(3, 4, 5, 5, 5, 5)
+        marginals = torch.softmax(joint.state_marginal_logits(joint_logits), dim=-1)
+    product = (p_ind[..., 0, :, None, None, None] * p_ind[..., 1, None, :, None, None]
+               * p_ind[..., 2, None, None, :, None] * p_ind[..., 3, None, None, None, :])
+    assert torch.allclose(p_joint, product, atol=1e-5)
+    assert torch.allclose(marginals, p_ind, atol=1e-5)
+
+
+def test_joint_legal_mask_matches_hold_transitions():
+    from vc4k.model import STATE_JOINT, joint_state_tuple
+    legal = VC4KModel._joint_legal({0}, torch.device("cpu"))
+    assert legal.shape == (STATE_JOINT,)
+    assert not bool(legal[0])                      # a POS row may not be all-NONE
+    assert int(legal.sum()) == 2 * 3 ** 3          # column 0 continues, the other three start
+    for index in range(STATE_JOINT):
+        states = joint_state_tuple(index)
+        expected = all(
+            (value in (HOLD_BODY, HOLD_TAIL)) if column == 0
+            else (value in (NONE, TAP, HOLD_HEAD))
+            for column, value in enumerate(states)
+        )
+        assert bool(legal[index]) == expected
+
+
+def test_joint_pick_states_respects_holds_and_never_empty():
+    model = tiny_joint_model()
+    generator = torch.Generator().manual_seed(0)
+    logits = torch.randn(1, 1, 625)
+    for open_holds in ([], [0], [1, 2], [0, 1, 2, 3]):
+        for _ in range(50):
+            states = model._pick_states_joint(logits, set(open_holds), True, 1.0, 0, generator)
+            assert any(states), "a POS row must carry at least one note"
+            for column, value in enumerate(states):
+                if column in open_holds:
+                    assert value in (HOLD_BODY, HOLD_TAIL)
+                else:
+                    assert value in (NONE, TAP, HOLD_HEAD)
+
+
+def test_joint_generate_cached_matches_uncached():
+    model = tiny_joint_model()
+    mel = torch.randn(1, 32, 80)
+    cached = model.generate(mel, torch.zeros(1, 1), bars=3, meter=4,
+                            temperature=1.0, seed=0, use_cache=True)
+    plain = model.generate(mel, torch.zeros(1, 1), bars=3, meter=4,
+                           temperature=1.0, seed=0, use_cache=False)
+    assert cached == plain
+    for head, row in zip(*cached):
+        if head >= HEAD_POS_BASE:
+            assert any(row)
+
+
+def test_load_state_allows_a_state_head_swap_only_when_asked():
+    from vc4k.model import load_state
+    independent = tiny_model()
+    joint = tiny_joint_model()
+    with pytest.raises(RuntimeError):
+        load_state(joint, independent.state_dict())
+    load_state(joint, independent.state_dict(), allow_state_head=True)
+
+
 
 
 

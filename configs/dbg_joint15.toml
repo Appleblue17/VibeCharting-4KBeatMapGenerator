@@ -1,0 +1,56 @@
+# WS-A arm: 5^4-way joint state head, warm-started from formal4_15000.
+#
+# WS-A of docs/PLAN-STYLE-FIXES.md: isolate the state head. Everything else is the formal4
+# objective and the formal4_15000 warm start; the only difference between this and
+# configs/dbg_jointctrl.toml is state_head. The joint head is initialised as the *product* of the
+# warm-start checkpoint's per-column marginals, so both arms begin at the same row distribution
+# (init_joint_head_from_independent); the joint arm then learns the true column correlations.
+#
+#   python scripts/train_stage1.py --config configs/dbg_joint15.toml --device cuda
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/dbg_joint15.pt"
+init_from = "data/vc4k/out/formal4_15000.pt"
+state_head = "joint"
+
+cached_only = true
+top_n = 10000
+rank_by = "playcount"
+limit = 4000
+seed = 0
+steps = 500
+accum = 4
+lr = 2.0e-4
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+amp = true
+max_enc_tokens = 12288
+
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 1.0
+align_sigma = 1.5
+difficulty_reweight_rate = 1.0
+difficulty_reweight_knee = 4.0
+chord_weight = 0.0
+jack_weight = 0.0
+tail_weight = 0.0
+
+log_every = 50
+save_every = 250
+val_every = 250
+val_loss_examples = 4
+eval_examples = 4
+eval_temperature = 1.0
+eval_temperatures = "1.0"

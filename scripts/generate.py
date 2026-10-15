@@ -100,6 +100,7 @@ def main() -> int:
         max_tokens=state["dec_pos.weight"].shape[0],
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         head_mode="single" if "head_out.weight" in state else "factored",
+        state_head="joint" if "state_joint_out.weight" in state else "independent",
         time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
     )
     load_state(model, state)
