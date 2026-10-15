@@ -279,7 +279,7 @@ def main() -> int:
     parser.add_argument("--model-version", default="v1", choices=("v1", "v2"),
                         help="v1 = dense cross-attention + per-bar summaries; v2 = banded "
                              "cross-attention, audio-only encoder and a joint state head")
-    parser.add_argument("--cross-band", type=int, default=16,
+    parser.add_argument("--cross-band", type=int, default=32,
                         help="v2 cross-attention window: +/- this many audio tokens around the "
                              "query's own musical position")
     parser.add_argument("--align-weight", type=float, default=0.0,
@@ -489,7 +489,7 @@ def main() -> int:
             use_summaries=config.get("use_summaries", True),
             time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
             model_version=config.get("model_version", "v1"),
-            cross_band=config.get("cross_band", 16),
+            cross_band=config.get("cross_band", 32),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)

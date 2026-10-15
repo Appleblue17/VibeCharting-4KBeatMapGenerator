@@ -72,7 +72,7 @@ class V2DecoderKVCache:
 
 class V2Model(VC4KModel):
     def __init__(self, *, d_model: int = 128, nhead: int = 4, enc_layers: int = 2,
-                 dec_layers: int = 2, cross_band: int = 16, dropout: float = 0.1,
+                 dec_layers: int = 2, cross_band: int = 32, dropout: float = 0.1,
                  state_head: str = "joint", **kwargs):
         # use_summaries is not a v2 option: the encoder is always audio-only. The band centre
         # needs the query's (bar, in-bar) coordinate, so time_embed is mandatory.

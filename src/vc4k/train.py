@@ -423,7 +423,7 @@ def build_model(
     use_summaries: bool = True,
     time_embed: bool = False,
     model_version: str = "v1",
-    cross_band: int = 16,
+    cross_band: int = 32,
 ) -> VC4KModel:
     if model_version == "v2":
         from .v2 import V2Model
