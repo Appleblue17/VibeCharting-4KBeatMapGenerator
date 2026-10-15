@@ -78,20 +78,37 @@ unmodified control, scored with `style_report.py` and `probe_attention.py`.
 has. See [ATTENTION-SURVEY.md](ATTENTION-SURVEY.md): no surveyed method combines full weight, a
 spike, a self-position target and a restricted key set.
 
+**Evidence — "no attention" has already been tried.** The ISS-27 sweep (jobs 12976222-12976226,
+`ISSUE-RECORD.md`) has two `align_weight=0` arms: `formal2` (no `time_embed`) corr +0.10 / near
+0.001, and `teonly` (`time_embed` on) corr +0.04 / near 0.001 — both at chance. So plain CE does
+**not** force alignment here, unlike NMT: the next position is largely predictable from the prefix
+plus the difficulty (the audio-independent marginal, ISS-25), so the loss is satisfied without
+reading the audio. The align loss is therefore not gratuitous; the mistake was its *form*, not its
+existence. B5 is worth a try because the leak is a plausible part of why audio is unneeded, but
+`formal2` had no `time_embed` at all and still failed, so **do not expect "just drop the loss" to
+work.**
+
 **Options (cheapest first).**
 
-- **B1 — renormalise the target over the full memory** and let the Gaussian include the summaries.
+- **B1 — renormalise over the full memory.** Today `q = attn[:, :audio_len]` is an un-renormalised
+  slice and the target sums to 1 over audio, so the CE minimum sets the audio mass to 1, i.e. forces
+  the summaries to 0. Instead score the **full** attention vector (which already sums to 1) against a
+  target that itself carries summary mass, e.g. `(1−ε)·Gaussian_on_audio +
+  ε·uniform_over_summaries`; then using a summary is not a loss increase.
 - **B2 — widen σ** 1.5 → 6–10 audio tokens (≈1–1.7 beats) so it is a soft prior, not a lock.
-- **B3 — decay/stop `align_weight` after warm-up**, as guided alignment is used as a scaffold.
+- **B3 — decay/drop `align_weight` after warm-up.** Schedule it down (e.g. linear 1.0 → 0 over
+  steps 5k–15k, or 0 after a warm-up) so alignment is a scaffold that teaches the decoder where to
+  look, after which the CE re-allocates attention (to summaries and wider context). Risk: with the
+  leak still present, attention may drift back to uniform; pair with B4/B5 and gate on the probes.
 - **B4 — replace the value target with a coverage/monotonic regulariser** (Tu et al. 2016; Raffel et
   al. 2017) once the spike is gone.
-- **B5 — break the position leak:** drop or weaken `dec_inbar_pos` on the query (keep the coarse
-  `dec_bar_pos`), or use it as a cross-attention *bias* rather than an additive input, and
-  retrain with `align_weight=0`. This is the principled experiment (makes plain CE work as it does
-  in NMT).
+- **B5 — reduce the position leak:** drop or weaken `dec_inbar_pos` on the query (keep the coarse
+  `dec_bar_pos`), or use it as a cross-attention *bias* rather than an additive input, and retrain
+  with a much smaller `align_weight`. This is the NMT-like setup, but per the evidence above it is a
+  **hypothesis**, not an expected quick win.
 
 **Order.** B1+B2 first (one config change, current checkpoints still trainable); measure with the
-probes; if the summaries stay unused, do B5.
+probes; then B3/B4; B5 last and only as a fresh run.
 
 **Acceptance.** `summary_mass > 0.05` in at least one decoder layer (now 0.000);
 `probe_context` summary-mean ablation `mean KL > 1e-3` (now 0.000000); attention norm
