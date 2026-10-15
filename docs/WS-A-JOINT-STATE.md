@@ -58,6 +58,21 @@ improvement therefore comes from drawing the chord from the joint instead of the
 marginals — exactly the STYLE-AUDIT §2 diagnosis and the DEVELOPMENT-LOG note that "sampling the
 joint pattern should be better".
 
+## WS-A does not touch cross-attention (WS-B is still needed)
+
+Measured on both arm checkpoints, same song (`587439_1243935`, teacher-forced):
+
+| arm | summary_mass | norm. entropy | near_mass | corr(att, true) |
+|---|---|---|---|---|
+| control | **0.002** | 0.618 | 0.038 | +0.98 |
+| joint | **0.002** | 0.616 | 0.038 | +0.98 |
+
+The joint head is the final linear layer on the decoder hidden state; it does not change the align
+loss or its zero-mass-on-summaries target, so the decoder's access to the global context is
+unchanged. WS-A fixes the *chord/state* defects; WS-B (summary mass, attention spread) remains a
+separate, still-open problem. (The short-song numbers differ in scale from the long-song probe in
+STYLE-AUDIT §1 — entropy 0.62 vs 0.23 — but the arm-vs-arm comparison is the point.)
+
 ## Caveats
 
 - 3 songs, 1 seed, 500 steps, one warm start. The val gain is large and consistent but this is not

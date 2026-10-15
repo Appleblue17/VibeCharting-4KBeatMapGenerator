@@ -87,6 +87,10 @@ term has the same scale as the independent head's per-cell CE (locked by
 has. See [ATTENTION-SURVEY.md](ATTENTION-SURVEY.md): no surveyed method combines full weight, a
 spike, a self-position target and a restricted key set.
 
+**WS-A does not resolve this (measured).** The joint-state-head ablation leaves cross-attention
+unchanged (summary_mass 0.002 in both arms, entropy 0.618 vs 0.616, corr +0.98 both); it is the
+output state head, not the attention. WS-B is independent and still open.
+
 **Evidence — "no attention" has already been tried.** The ISS-27 sweep (jobs 12976222-12976226,
 `ISSUE-RECORD.md`) has two `align_weight=0` arms: `formal2` (no `time_embed`) corr +0.10 / near
 0.001, and `teonly` (`time_embed` on) corr +0.04 / near 0.001 — both at chance. So plain CE does
