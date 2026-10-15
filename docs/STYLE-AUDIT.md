@@ -125,17 +125,21 @@ reasons:
   3000-step fine-tune (`configs/onset_ft.toml`) and is absent from `formal4.toml`; the
   objective still admits the audio-independent difficulty-conditioned marginal (ISS-25).
 
-## 5. Proposed experiments, ranked
+## 5. Decisions and plan
 
-1. **Joint state head + joint sampling.** Predict the 4-key state jointly (a 15-way chord mask
+The agreed work and acceptance criteria are in [PLAN-STYLE-FIXES.md](PLAN-STYLE-FIXES.md). As of the 2026-10-15 review:
+
+1. **Joint state head + joint sampling — accepted, start here.** Predict the 4-key state jointly (a 15-way chord mask
    followed by the per-column states, or a 625-way joint state) instead of four independent
    softmaxes; sample from the joint. This directly targets shape entropy, chord count and jacks,
    and it is the cheapest change with the largest expected effect. Gate it on `style_report.py`
    (mask entropy, notes/row, jack) *and* listening, not on the corr proxy.
-2. **Output-side onset objective + finer encoder.** Add `onset_weight * onset_prior_loss`
-   to the full run (weight sweep) and reduce the stem total stride 8→4 so a 16th is one token.
-   Targets the plain-8th regime.
-3. **Neutralise the attention loss.** Either widen σ (1.5 → 6–10 tokens) and fold the summaries
+2. **Output-side onset objective — accepted; stem-stride reduction — rejected.** Add
+   `onset_weight * onset_prior_loss` to the full run (weight sweep). The stride stays 8: the stem
+   receptive field is 0.69 beat at an 8-frame stride (ARCHITECTURE.md §5), so fine detail is
+   aliased into the tokens and the stride-3/6 experiments did not generalise; a probe (plan C2)
+   decides whether a parallel fine branch is needed.
+3. **Neutralise the attention loss — accepted.** Either widen σ (1.5 → 6–10 tokens) and fold the summaries
    into the target (renormalise over the full memory), or replace it with the output onset term and
    decay it after warm-up. The current loss buys alignment at the cost of the entire global-context
    channel and is circular for the position decision.

@@ -95,7 +95,12 @@ a much lower rate than 1/48:
    blocks (`--stem-strides`, e.g. `1,2,2,2` or `4,2,2`) drops the rate to ~**4–6 tokens/beat**; the
    total stride is their product and stride-1 blocks keep a residual. Cost is linear in frames. The
    legacy two-conv stem (one stride-1, one strided) remains available with `--stem-strides ""` for
-   old checkpoints.
+   old checkpoints. **All tokens share the same conv weights** (one `nn.Conv1d` kernel applied at
+   every step); `GroupNorm(1, C)` is a per-sample global normalisation, and only `enc_pos` is
+   position-specific. With strides `1,2,2,2` and kernel 5 the receptive field is
+   `1 + Σ(k-1)·Πs = 33` mel frames ≈ **0.69 beat**, ~4× the 8-frame stride, so sub-token onset
+   detail is aliased into the token features rather than discarded. Why the stride is left at 8 and
+   where the fine-rhythm fix lives: [PLAN-STYLE-FIXES.md](PLAN-STYLE-FIXES.md) workstream C.
 2. **Banded self-attention** (implemented; `attention.py`): each token attends to a local band,
    symmetric in time because audio is non-causal, and only the allowed keys are scored.
 3. **Bar-level summaries**: one pooled summary per bar, attended globally. Quadratic in *bars*, not
