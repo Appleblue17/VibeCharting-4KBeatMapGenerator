@@ -273,6 +273,9 @@ def main() -> int:
     parser.add_argument("--time-embed", action=argparse.BooleanOptionalAction, default=False,
                         help="add an absolute (bar, in-bar subdivision) embedding to every decoder "
                              "query, so cross-attention can localise the music (ISS-27)")
+    parser.add_argument("--use-summaries", action=argparse.BooleanOptionalAction, default=True,
+                        help="include the per-bar pooled summary tokens in the encoder memory; "
+                             "--no-use-summaries runs the encoder audio-only (summary ablation)")
     parser.add_argument("--align-weight", type=float, default=0.0,
                         help="weight of the supervised cross-attention alignment loss (0 = off; ISS-27)")
     parser.add_argument("--align-sigma", type=float, default=1.5,
@@ -474,6 +477,7 @@ def main() -> int:
             difficulty_in_decoder=config.get("difficulty_in_decoder", True),
             head_mode="single" if "head_out.weight" in state else "factored",
             state_head="joint" if "state_joint_out.weight" in state else "independent",
+            use_summaries=config.get("use_summaries", True),
             time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
         )
         args.band = config.get("band", args.band)
@@ -491,6 +495,7 @@ def main() -> int:
             difficulty_in_decoder=args.difficulty_in_decoder,
             head_mode=head_mode,
             state_head=state_head,
+            use_summaries=args.use_summaries,
             time_embed=args.time_embed,
         )
         model.to(args.device)

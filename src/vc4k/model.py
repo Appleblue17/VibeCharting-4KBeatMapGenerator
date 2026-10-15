@@ -304,6 +304,7 @@ class VC4KModel(nn.Module):
         difficulty_in_decoder: bool = True,
         head_mode: str = "factored",
         state_head: str = "independent",
+        use_summaries: bool = True,
         time_embed: bool = False,
     ):
         super().__init__()
@@ -333,6 +334,7 @@ class VC4KModel(nn.Module):
         # two tables give it the bar index and the in-bar subdivision directly. In-bar index max_pos
         # is reserved for a BAR row. Off by default so pre-ISS-27 checkpoints still load; the next
         # full run turns it on.
+        self.use_summaries = bool(use_summaries)
         self.time_embed = time_embed
         if time_embed:
             self.dec_bar_pos = nn.Embedding(max_bars, d_model)
@@ -426,7 +428,7 @@ class VC4KModel(nn.Module):
 
         # Local band + one global summary token per bar. bar_slots gives each bar's mel slots
         # (R * meter), so meter changes work; without it we assume one constant meter.
-        if enc_band is not None and (bar_slots or meter):
+        if self.use_summaries and enc_band is not None and (bar_slots or meter):
             if bar_slots:
                 # A bar shorter than one stem token would mean-pool an empty slice -> NaN, so drop
                 # those bars instead of letting a NaN reach the encoder.

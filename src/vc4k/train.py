@@ -56,7 +56,9 @@ def alignment_index(example: Example, head_target: torch.Tensor, conv_stride: in
     running count of BAR targets up to t; its in-bar token is pos // conv_stride, matching the
     per-bar mean-pool boundaries in VC4KModel.encode. A BAR target points at the first audio
     token of the bar it opens. Rows whose target falls past the audio (e.g. the closing BAR) are
-    dropped via `valid`. Returns (center, valid), or None when there is no alignment to impose.
+    dropped via `valid`. Returns (center, valid, bar) -- bar is the per-row content-bar index,
+    used to put the summary-target mass on the row's own bar -- or None when there is nothing to
+    impose.
     """
     bar_slots = example.bar_slots
     if not bar_slots:
@@ -74,11 +76,11 @@ def alignment_index(example: Example, head_target: torch.Tensor, conv_stride: in
     bar_clamped = bar.clamp(max=len(offset) - 1)
     center = offset_t[bar_clamped] + pos
     valid = (bar < len(offset)) & (center < audio_len)
-    return center, valid
+    return center, valid, bar
 
 
 def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, device,
-                             summary_mass: float = 0.0):
+                             summary_mass: float = 0.0, summary_center=None):
     """Cross-entropy between cross-attention and a target over the whole memory.
 
     The target is a normalised Gaussian over the audio tokens centred on the row's true token.
@@ -100,7 +102,20 @@ def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, devic
         pad = target.new_zeros((target.shape[0], n_summaries))
         if summary_mass > 0.0:
             target = target * (1.0 - summary_mass)
-            pad.fill_(summary_mass / n_summaries)
+            if summary_center is None:
+                # Uniform over every bar: this is what the B1 arm did, and it teaches a spread over
+                # all summaries -- a global average that is invariant to which bar is which (the
+                # measured sink). Kept as the fallback.
+                pad.fill_(summary_mass / n_summaries)
+            else:
+                # Put the mass on the row's OWN bar (0.6) and its neighbours (0.2 each), so the
+                # decoder has to read the bar-specific summary rather than a constant average.
+                own = summary_center.clamp(0, n_summaries - 1).unsqueeze(1)
+                pad.scatter_add_(1, own, torch.full_like(own, summary_mass * 0.6, dtype=pad.dtype))
+                for delta, share in ((-1, 0.2), (1, 0.2)):
+                    shifted = (summary_center + delta).clamp(0, n_summaries - 1).unsqueeze(1)
+                    pad.scatter_add_(
+                        1, shifted, torch.full_like(shifted, summary_mass * share, dtype=pad.dtype))
         target = torch.cat([target, pad], dim=1)
     losses = []
     for attn in attn_layers:
@@ -306,14 +321,18 @@ def batch_loss(
             predicted = model.bar_count_out(summaries[0, :count]).squeeze(-1)
             density_loss = F.smooth_l1_loss(predicted, log_counts)
     align_loss = torch.zeros((), device=device)
-    if align_weight and summaries is not None and attn is not None:
-        audio_len = memory.shape[1] - summaries.shape[1]
+    if align_weight and attn is not None:
+        # Works with or without summaries: when encode returns none, the audio is the whole memory
+        # and the alignment target is audio-only (so a no-summary arm keeps the same supervision).
+        n_summaries = summaries.shape[1] if summaries is not None else 0
+        audio_len = memory.shape[1] - n_summaries
         target = alignment_index(example, head_target, model.conv_stride, audio_len, device)
         if target is not None:
-            center, valid = target
+            center, valid, bar = target
             align_loss = attention_alignment_loss(
                 attn, center, valid, audio_len, align_sigma, device,
                 summary_mass=align_summary_mass,
+                summary_center=bar[valid],
             )
     onset_loss = torch.zeros((), device=device)
     if onset_weight and example.bar_onset_prior and bool(is_pos.any()):
@@ -399,6 +418,7 @@ def build_model(
     difficulty_in_decoder: bool = True,
     head_mode: str = "factored",
     state_head: str = "independent",
+    use_summaries: bool = True,
     time_embed: bool = False,
 ) -> VC4KModel:
     return VC4KModel(
@@ -417,6 +437,7 @@ def build_model(
         difficulty_in_decoder=difficulty_in_decoder,
         head_mode=head_mode,
         state_head=state_head,
+        use_summaries=use_summaries,
         time_embed=time_embed,
     )
 

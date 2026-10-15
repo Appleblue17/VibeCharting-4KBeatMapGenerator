@@ -50,6 +50,7 @@ def load_model(path):
         difficulty_in_decoder=cfg.get("difficulty_in_decoder", True),
         head_mode=head_mode,
         state_head=state_head,
+        use_summaries=cfg.get("use_summaries", True),
         time_embed=cfg.get("time_embed", "dec_bar_pos.weight" in st),
     )
     load_state(model, st)

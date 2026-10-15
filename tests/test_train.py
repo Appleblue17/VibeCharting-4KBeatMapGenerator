@@ -286,9 +286,10 @@ def test_alignment_index_maps_rows_to_the_true_audio_token():
                       state_ids=[[0, 0, 0, 0]] * len(heads), difficulty=0.0, meter=4,
                       start_bar=0, n_bars=2, bar_slots=[16, 16])
     head_target = torch.tensor(heads[1:], dtype=torch.long)
-    center, valid = alignment_index(example, head_target, conv_stride=4, audio_len=8, device='cpu')
+    center, valid, bar = alignment_index(example, head_target, conv_stride=4, audio_len=8, device='cpu')
     assert valid.tolist() == [True, True, True, True, False]   # closing BAR has no audio token
     assert center[valid].tolist() == [1, 2, 4, 7]
+    assert bar[valid].tolist() == [0, 0, 1, 1]                  # each row's own content bar
     # POS 4 -> token 1, POS 8 -> token 2, BAR opens bar 1 -> token 4, POS 12 -> token 7.
 
 
@@ -401,6 +402,41 @@ def test_batch_loss_with_chord_weight_backpropagates():
     assert model.state_out.weight.grad is not None
     assert torch.isfinite(model.state_out.weight.grad).all()
 
+
+
+def test_encode_without_summaries_is_audio_only():
+    from vc4k.model import VC4KModel
+    model = VC4KModel(n_mels=80, d_model=16, nhead=2, enc_layers=1, dec_layers=1,
+                      conv_stride=4, dropout=0.0, use_summaries=False)
+    mel = torch.randn(1, 32, 80)
+    memory, summaries = model.encode(mel, torch.zeros(1, 1), enc_band=8, meter=4,
+                                     bar_slots=[16, 16], return_bar_summaries=True)
+    assert summaries is None
+    assert memory.shape[1] == 32 // 4
+
+
+def test_summary_mass_can_be_aimed_at_the_rows_own_bar():
+    from vc4k.train import attention_alignment_loss
+    audio_len, n_bars = 8, 4
+    center, valid = torch.tensor([0]), torch.tensor([True])
+    def loss_for(target_bar, attended_bar):
+        attn = torch.zeros(1, 1, audio_len + n_bars)
+        attn[0, 0, audio_len + attended_bar] = 1.0
+        return float(attention_alignment_loss(
+            [attn], center, valid, audio_len, 1.5, "cpu",
+            summary_mass=0.1, summary_center=torch.tensor([target_bar])))
+    assert loss_for(2, 2) < loss_for(2, 3)
+    assert loss_for(2, 2) < loss_for(2, 0)
+
+
+def test_batch_loss_without_summaries_backpropagates():
+    example = tiny_example()
+    model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                        dropout=0.0, n_mels=example.mel.shape[1], use_summaries=False)
+    loss, _, _ = batch_loss(model, example, 'cpu', band=8, enc_band=64, align_weight=1.0)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.state_out.weight.grad is not None
 
 
 def test_attention_alignment_loss_summary_mass_removes_the_summary_penalty():

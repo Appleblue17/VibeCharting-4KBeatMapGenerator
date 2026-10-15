@@ -63,6 +63,10 @@ def main() -> None:
         memory, summaries = model.encode(
             torch.tensor(ex.mel[None]), difficulty, args.enc_band, ex.meter, ex.bar_slots,
             return_bar_summaries=True)
+        if summaries is None:
+            print("checkpoint", args.checkpoint, "song", args.song,
+                  "has no summary tokens (use_summaries=False); nothing to ablate")
+            return
         audio_len = memory.shape[1] - summaries.shape[1]
         normal = joint_log_probs(model, ex, memory, args.difficulty)
 
