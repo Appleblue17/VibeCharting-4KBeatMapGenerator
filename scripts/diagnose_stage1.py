@@ -101,6 +101,8 @@ def build_examples(args, split: str, count: int):
                 beatmap, schedule, mel, difficulty=read_difficulty(folder),
                 window=args.window,
             )
+            if len(example.head_ids) - 1 > args.max_tokens:
+                continue
         except Exception as error:  # noqa: BLE001 - mirror the trainer's skip-on-error
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
             continue
@@ -558,6 +560,8 @@ def main() -> int:
     parser.add_argument("--conv-stride", type=int, default=8)
     parser.add_argument("--stem-strides", default="1,2,2,2")
     parser.add_argument("--max-enc-tokens", type=int, default=12288)
+    parser.add_argument("--max-tokens", type=int, default=16384,
+                        help="dec_pos rows: skip a whole song whose row count would exceed it")
     parser.add_argument("--band", type=int, default=16)
     parser.add_argument("--enc-band", type=int, default=64)
     parser.add_argument("--crop", action="store_true")

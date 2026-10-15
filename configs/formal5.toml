@@ -1,0 +1,59 @@
+# Formal 5 = the v2 architecture at full scale: banded cross-attention (+/-32), audio-only encoder
+# (no per-bar summaries), joint 5^4 state head, no supervised alignment loss. Same data recipe as
+# formal4: playcount top-10000, difficulty reweighting exp(-1.0 * max(0, d - 4.0)), whole songs.
+#
+#   python scripts/train_stage1.py --config configs/formal5.toml --device cuda
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+# New name: never overwrite the current best (formal4.pt) or the debug checkpoints.
+out = "data/vc4k/out/formal5.pt"
+
+cached_only = true
+top_n = 10000
+rank_by = "playcount"
+limit = 10000
+seed = 0
+steps = 15000
+
+# --- architecture (v2: docs/WS-D-V2.md) ---
+model_version = "v2"
+cross_band = 32
+state_head = "joint"
+d_model = 256
+layers = 4
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+lr = 3.0e-4
+accum = 8
+amp = true
+# 16000 keeps every song but four >16k-token marathon maps (of 16,400 cached) while staying under
+# the 16,384-row enc_pos table and its ceil(./8) stem rounding; see scripts/length_report.py.
+max_enc_tokens = 16000
+
+# --- objective: formal4 objective minus the alignment loss (v2 has no summaries to align) ---
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 0.0
+difficulty_reweight_rate = 1.0
+difficulty_reweight_knee = 4.0
+chord_weight = 0.0
+jack_weight = 0.0
+tail_weight = 0.0
+
+# --- reporting ---
+log_every = 25
+save_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"

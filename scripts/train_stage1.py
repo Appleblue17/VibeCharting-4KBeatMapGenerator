@@ -394,6 +394,7 @@ def main() -> int:
 
     train_examples, val_examples = [], []
     skipped_long = 0
+    skipped_rows = 0
     skipped_uncached = 0
     for folder, osu_path, audio in charts:
         if args.cached_only and not (Path(args.cache) / (folder.name + ".npy")).exists():
@@ -421,6 +422,12 @@ def main() -> int:
                     beatmap, schedule, mel, difficulty=read_difficulty(folder),
                     window=args.window,
                 )]
+            # dec_pos has max_tokens rows and the decoder input is head_ids[:-1], so a song whose
+            # row count exceeds the table would index out of range. The audio-length filter above
+            # bounds encoder memory, not rows, so check rows separately.
+            kept = [item for item in examples if len(item.head_ids) - 1 <= args.max_tokens]
+            skipped_rows += len(examples) - len(kept)
+            examples = kept
         except Exception as error:
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
             continue
@@ -430,8 +437,10 @@ def main() -> int:
             folder.name, sum(item.n_bars for item in examples), len(examples),
             time.time() - started))
 
-    print("train examples {}  val examples {}  ({} held-out songs, {} over length limit, {} uncached)".format(
-        len(train_examples), len(val_examples), len(val_sets), skipped_long, skipped_uncached))
+    print("train examples {}  val examples {}  ({} held-out songs, {} over length limit, "
+          "{} over row limit, {} uncached)".format(
+              len(train_examples), len(val_examples), len(val_sets), skipped_long,
+              skipped_rows, skipped_uncached))
 
     # A resume must rebuild the checkpoint's architecture, not the CLI's: a single-head checkpoint
     # cannot load into the factored model, and the decoder-side difficulty flag changes semantics.
