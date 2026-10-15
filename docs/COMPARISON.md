@@ -68,3 +68,11 @@ Corr winners across the 30: our_best 18, our_15k 6, Mapperatorinator 6.
 
 The raw log is /hpc2hdd/home/dsaa2012_056/vc4k_test/logs/mapper_full_13075859.out; the summary
 script is scripts/hpc/summarize_mapper.py.
+
+## Subjective follow-up
+
+A 5-song blind, difficulty-matched playtest was run after this benchmark. The listener preferred
+Mapperatorinator or the human chart over ours on every song where detail was given, despite our corr
+win: our charts were called jack-heavy/rhythmically plain with missed 16ths and over-long holds, while
+Mapperatorinator's were cleaner but had too many short holds and occasional overlapping holds. The
+corr metric does not capture this. See [PLAYTEST.md](PLAYTEST.md).
