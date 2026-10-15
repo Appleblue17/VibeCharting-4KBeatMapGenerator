@@ -63,11 +63,12 @@ def main():
     parser.add_argument("--temperature", type=float, default=1.0,
                         help="sampling temperature for --generate (0 = greedy)")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--song", default=SONG)
     parser.add_argument("--band", type=int, default=16, help="decoder self-attention band (rows)")
     parser.add_argument("--enc-band", type=int, default=64,
                         help="encoder band in audio tokens; a stride-3 model trained with 160 needs 160")
     args = parser.parse_args()
-    folder = Path("data/vc4k/samples") / SONG
+    folder = Path("data/vc4k/samples") / args.song
     osu = sorted(folder.glob("*.osu"))[0]
     audio = sorted(f for f in folder.iterdir() if f.suffix.lower() in (".mp3", ".ogg", ".wav", ".flac"))[0]
     bm = load(osu)
@@ -107,16 +108,20 @@ def main():
             slots.append(sum(ex.bar_slots[:bar]) + (h - 1))
     print("song", SONG, "rows", len(ex.head_ids), "memory audio", audio_len, "summaries", n_bars)
     pooled_ent, pooled_dist, pooled_near, pooled_corr = [], [], [], []
-    pooled_signed, pooled_future, pooled_past = [], [], []
+    pooled_signed, pooled_future, pooled_past, pooled_summary = [], [], [], []
     for layer_index, weights in enumerate(captured):
         w = weights[0].numpy()
         ent, dist, near, att, tgt = [], [], [], [], []
         signed, future, past = [], [], []
+        summ_pos, summ_bar = [], []
         for t in range(w.shape[0] - 1):
             target = slots[t + 1]
+            p = w[t] / max(w[t].sum(), 1e-9)
+            # Mass on the per-bar summary tokens (memory[audio_len:]) vs the audio tokens. The
+            # summaries are the encoder's only whole-song / whole-bar context channel.
+            (summ_bar if target is None else summ_pos).append(float(p[audio_len:].sum()))
             if target is None:
                 continue
-            p = w[t] / max(w[t].sum(), 1e-9)
             ent.append(float(-(p * np.log(p + 1e-12)).sum() / np.log(len(p))))
             pa = p[:audio_len] / max(p[:audio_len].sum(), 1e-9)
             attended = float((np.arange(audio_len) * pa).sum() * stride)
@@ -132,8 +137,8 @@ def main():
             future.append(float(pa[j + 2:].sum()))
             past.append(float(pa[: max(0, j - 1)].sum()))
         c = float(np.corrcoef(att, tgt)[0, 1]) if np.std(att) > 0 else float("nan")
-        print("layer %d  n=%d  norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f (chance %.3f)  future/past=%.3f/%.3f  corr(attended,true)=%+.2f"
-              % (layer_index, len(ent), np.mean(ent), np.mean(dist), np.mean(signed), np.mean(near), 3.0 / audio_len, np.mean(future), np.mean(past), c))
+        print("layer %d  n=%d  norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f (chance %.3f)  future/past=%.3f/%.3f  corr(attended,true)=%+.2f  summary_mass=%.3f (BAR %.3f/POS %.3f)"
+              % (layer_index, len(ent), np.mean(ent), np.mean(dist), np.mean(signed), np.mean(near), 3.0 / audio_len, np.mean(future), np.mean(past), c, np.mean(summ_bar + summ_pos) if (summ_bar or summ_pos) else 0.0, np.mean(summ_bar) if summ_bar else 0.0, np.mean(summ_pos) if summ_pos else 0.0))
         pooled_ent += ent
         pooled_dist += dist
         pooled_near += near
@@ -141,12 +146,13 @@ def main():
         pooled_signed += signed
         pooled_future += future
         pooled_past += past
+        pooled_summary += summ_bar + summ_pos
     att_all = np.concatenate([a for a, _ in pooled_corr])
     tgt_all = np.concatenate([t for _, t in pooled_corr])
-    print("POOLED norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f  future/past=%.3f/%.3f  corr=%+.2f"
+    print("POOLED norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f  future/past=%.3f/%.3f  corr=%+.2f  summary_mass=%.3f"
           % (np.mean(pooled_ent), np.mean(pooled_dist), np.mean(pooled_signed), np.mean(pooled_near),
              np.mean(pooled_future), np.mean(pooled_past),
-             float(np.corrcoef(att_all, tgt_all)[0, 1])))
+             float(np.corrcoef(att_all, tgt_all)[0, 1]), np.mean(pooled_summary)))
 
 
 if __name__ == "__main__":

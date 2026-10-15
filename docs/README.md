@@ -9,6 +9,7 @@ model; the reference docs below it are stable, and the logs are historical recor
 | [ABLATIONS.md](ABLATIONS.md) | What each training/data ablation did and what it means | **Current** |
 | [COMPARISON.md](COMPARISON.md) | Head-to-head vs Mapperatorinator on 30 held-out charts | **Current** |
 | [PLAYTEST.md](PLAYTEST.md) | Subjective 5-song blind playtest, decoded | **Current** |
+| [STYLE-AUDIT.md](STYLE-AUDIT.md) | Measured causes of the messy/jack-y/plain complaints (attention, chord entropy, rhythm) | **Current** |
 | [MAPPERATORINATOR.md](MAPPERATORINATOR.md) | How to set up and run Mapperatorinator for the comparison | Reference |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Model and pipeline design (sections cited by the code) | Reference |
 | [LITERATURE-REVIEW.md](LITERATURE-REVIEW.md) | Prior art and the authoritative tokenizer spec (section 7) | Reference |
