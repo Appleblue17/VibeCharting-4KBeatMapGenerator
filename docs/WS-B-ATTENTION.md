@@ -76,6 +76,37 @@ decoder to spread its summary attention over every bar, so the cross-attention v
 average — invariant to roll and permutation by construction. The "summary-mass fix" opens the
 channel but manufactures a sink; it cannot create per-bar memory.
 
+## B2 results — bar-conditioned target, and no summaries
+
+Jobs 13095526 (`b2a`, own-bar target) / 13095527 (`nosum`, `use_summaries=false`), both
+completed.
+
+**b2a (0.6 on the row's own bar, 0.2 each neighbour).** `summary_mass = 0.087` and the
+cross-bar-mean KL rises to **0.001299** (above the 1e-3 gate) — so aiming the mass at the own bar
+*does* make the decoder read the summary aggregate. But **roll and permutation are still exactly
+0.000000**. The decoder uses the summaries permutation-invariantly: a global average, never per-bar
+content. Aiming the target at the own bar did not create per-bar memory in 500 steps.
+
+**nosum (audio-only encoder, alignment loss kept).** Attention still tracks the music
+(corr +1.00, |att−true| 0.64 beats, 0.967 of the mass within ±8 tokens). Style at T=1.0, mean over
+the 3 songs, is if anything *better* on the named defects:
+
+| arm | notes/row | jack | mask_ent |
+|---|---|---|---|
+| ctrl | 1.26 | 0.023 | 0.753 |
+| nosum | 1.12 | 0.005 | 0.648 |
+| WS-A joint | 1.23 | 0.036 | 0.736 |
+
+but it is sparser and occasionally erratic (200552 T=1.0: 4.6 rows/bar, no 16ths; 1941403 T=0.5:
+0.61 triplet share). Val 0.8916 vs ctrl 0.8865. Whether it *follows the music* as well needs the
+per-bar energy correlation / listening check, not the token metrics.
+
+**Reading.** The summary mechanism is not per-bar memory in any configuration we have tried; it is a
+permutation-invariant global bias, and it can be dropped without an obvious style cost. Together with
+the ±8-token attention radius, the clean next architecture is **banded cross-attention** with the
+global channel either removed or replaced by a small fixed set of global tokens — not more attempts
+to make per-bar summaries work.
+
 ## Next — put the mass on the row's *own* bar
 
 The row's bar index is already computed in `train.alignment_index`. Return it and target the mass at
