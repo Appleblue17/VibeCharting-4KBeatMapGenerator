@@ -38,7 +38,9 @@ The likely real bottlenecks are (i) `alignment_index` quantising the target with
 and (ii) no output-side onset term at all. Both are cheap and are planned below; the stride stays 8
 unless the probe in C2 shows the encoder genuinely cannot separate 16th from 24th.
 
-## Workstream A — joint state head (start here)
+## Workstream A — joint state head (start here) — **DONE, accepted** (see [WS-A-JOINT-STATE.md](WS-A-JOINT-STATE.md))
+
+Paired debug ablation (jobs 13092816/13092817): the joint head cuts generated `mask_ent` 0.946→0.736 and jacks 0.151→0.036 at T=1.0 and 0.835→0.638 / 0.093→0.000 at T=0.5, with notes/row 1.71→1.23, while the teacher-forced per-column marginals are unchanged — the win is the joint sampling. It over-corrects at T=0.5, so the operating point needs a short tune.
 
 **Problem.** `state_out` is four independent 5-way softmaxes. Sampling draws each column from
 its own marginal, i.e. from the **product** of marginals, not from the joint; at temperature the

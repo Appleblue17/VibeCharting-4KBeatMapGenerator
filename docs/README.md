@@ -11,6 +11,7 @@ model; the reference docs below it are stable, and the logs are historical recor
 | [PLAYTEST.md](PLAYTEST.md) | Subjective 5-song blind playtest, decoded | **Current** |
 | [STYLE-AUDIT.md](STYLE-AUDIT.md) | Measured causes of the messy/jack-y/plain complaints (attention, chord entropy, rhythm) | **Current** |
 | [PLAN-STYLE-FIXES.md](PLAN-STYLE-FIXES.md) | Branch plan and acceptance contract for the joint state head / attention / onset work | **Current** |
+| [WS-A-JOINT-STATE.md](WS-A-JOINT-STATE.md) | Result: paired joint-vs-independent state-head ablation | **Current** |
 | [ATTENTION-SURVEY.md](ATTENTION-SURVEY.md) | How NMT/ASR supervise cross-attention, and what to copy for the ISS-27 fix | Reference |
 | [MAPPERATORINATOR.md](MAPPERATORINATOR.md) | How to set up and run Mapperatorinator for the comparison | Reference |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Model and pipeline design (sections cited by the code) | Reference |
