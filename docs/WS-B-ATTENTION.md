@@ -51,13 +51,36 @@ T=1.0 mean over the 3 songs (WS-A joint reference in the last row):
 All within the ctrl's own run-to-run spread, so the target change is style-neutral — but it also
 does not improve placement, consistent with the KL being ~0.
 
-## Next
+## The sink is confirmed — and the target design causes it
 
-1. **Test whether the 0.08 mass is a sink** — extend `probe_context.py` to roll/permute the
-   summaries across bars (not just average them). If that is also KL ≈ 0, the decoder neither knows
-   nor cares which summary it reads, and more training will not help.
-2. If the sink is confirmed, change the *vehicle*: a learned (or phrase-level) summary token instead
-   of a mean-pooled one, and/or widen the decoder self-attention band, before spending on a long run.
-3. Otherwise, a 2,000-step b12w run to see whether causal use grows with training.
-4. Keep the summary-mass target (B1) in the next objective either way: it is free, it reopens a
-   provably-dead channel, and it does not regress style.
+`probe_context.py` now also **rolls** the summaries one bar and applies a fixed random
+**permutation** (both keep the summary content but move it to the wrong bar), short song
+`587439_1243935`:
+
+| checkpoint | cross-bar mean KL | roll 1 bar KL | permutation KL | zero KL |
+|---|---|---|---|---|
+| dbg_joint15 (WS-A base) | 0.000000 | **0.000000** | **0.000000** | 0.113780 |
+| dbg_attnctrl | 0.000000 | **0.000000** | **0.000000** | 0.092763 |
+| dbg_attnb1 | 0.000372 | **0.000000** | **0.000000** | 0.077718 |
+| dbg_attnb12 | 0.000314 | **0.000000** | **0.000000** | 0.022222 |
+| dbg_attnb12w | 0.000172 | **0.000000** | **0.000000** | 0.025027 |
+
+Rolling and permuting are **exactly zero**: the decoder cannot tell which bar's summary sits where.
+Only zeroing the summaries moves the output, and only because they are also inputs to the *encoder*
+(every audio token attends to every summary), not because the decoder reads them. The WS-B arms gain
+a small sensitivity to the summary *average* (0 → ~3e-4) but none to per-bar content.
+
+**Why — and this is a design error in B1 as written.** The target is
+`0.9·Gaussian(audio) + 0.1·uniform(all summaries)`. Uniform mass over *all* summaries teaches the
+decoder to spread its summary attention over every bar, so the cross-attention value is a global
+average — invariant to roll and permutation by construction. The "summary-mass fix" opens the
+channel but manufactures a sink; it cannot create per-bar memory.
+
+## Next — put the mass on the row's *own* bar
+
+The row's bar index is already computed in `train.alignment_index`. Return it and target the mass at
+`audio_len + bar` (optionally a ±1-bar window) instead of uniformly. Then re-run this probe: if roll
+and permutation become non-zero while the mean stays small, the decoder is reading per-bar content
+and WS-B is genuinely fixed. If the per-bar target still leaves permute at zero, the mean-pooled
+summary is too homogeneous and the vehicle itself (a learned/phrase-level summary, a wider decoder
+band) is the next thing to change — a 2,000-step run is not.
