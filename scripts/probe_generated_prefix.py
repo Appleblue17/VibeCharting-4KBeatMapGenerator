@@ -26,7 +26,14 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from probe_state_bias import category, forward_state_logits, joint_probs, state_tables  # noqa: E402
+from probe_state_bias import (  # noqa: E402
+    category,
+    entropy_meanmaxp,
+    forward_state_logits,
+    joint_probs,
+    mean_ce,
+    state_tables,
+)
 from onset_compare import load_model  # noqa: E402
 from vc4k.dataset import whole_song_example  # noqa: E402
 from vc4k.osu import load  # noqa: E402
@@ -74,8 +81,10 @@ def main():
             own_pair = pair[np.ravel_multi_index(target.T, (5, 5, 5, 5))].mean()
             print("\n== {}  pos rows {}  generated pair share {:.3f}  prev-pair rows {}".format(
                 Path(chart).name, len(target), own_pair, int(prev_pair.sum())))
+            logits_pos = logits[is_pos]
+            target_tensor = torch.tensor(target, dtype=torch.long, device=logits.device)
             for temperature in temperatures:
-                probabilities = joint_probs(model, logits[is_pos], tuples, temperature)
+                probabilities = joint_probs(model, logits_pos, tuples, temperature)
                 opposite = np.zeros_like(probabilities, dtype=bool)
                 opposite[prev_cat == "L"] = right
                 opposite[prev_cat == "R"] = left
@@ -84,8 +93,12 @@ def main():
                 pair_opp = float((probabilities * opposite)[prev_pair].sum() /
                                  max(int(prev_pair.sum()), 1))
                 single = float(probabilities[:, size == 1].sum(axis=1).mean())
+                entropy, maxp = entropy_meanmaxp(probabilities)
+                cross_entropy = mean_ce(model, logits_pos, target_tensor, temperature)
                 print("   T {:4.1f}  exp pair% {:.3f}  argmax pair% {:.3f}  pair->opp {:.3f}"
-                      "  single {:.3f}".format(temperature, exp_pair, argmax_pair, pair_opp, single))
+                      "  single {:.3f}  maxp {:.3f}  Hjoint {:.3f}  CE {:.3f}".format(
+                          temperature, exp_pair, argmax_pair, pair_opp, single,
+                          float(maxp.mean()), float(entropy.mean()), cross_entropy))
 
 
 if __name__ == "__main__":

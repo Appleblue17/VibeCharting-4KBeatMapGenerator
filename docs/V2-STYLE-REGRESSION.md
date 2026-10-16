@@ -226,3 +226,65 @@ scale, or a dense/wider fine-tune of formal5 itself.
 Also note the full-corpus human numbers: runs>=8 are 0.42 per chart, 0.53% of rows, build-up
 association 87%, and the longest human run is 128. The figure is unambiguously human; the model's
 problem is frequency and context, not the pattern existing at all.
+
+## Predictive-sharpness / calibration probe (job 13132574): not over-confidence
+
+If the over-use were "the model became too confident" (sharpening == over-fitting), formal5's state
+head should be the *most* over-confident model and the clean checkpoints the least. The held-out data
+say the opposite.
+
+Full 5^4 joint read out on 8 held-out charts (5490 POS rows), so the independent (formal4) and joint
+(formal5, v2) heads are directly comparable. T* is the temperature that minimises teacher-forced CE
+on those rows; T* > 1 means the raw softmax is too peaked (over-confident). CE is in nats.
+
+| model | head | init / steps | T* | CE(T=1) | CE gain | Hjoint | maxp | exp pair |
+|---|---|---|---|---|---|---|---|---|
+| formal5 | joint | fresh 15k | 1.35 | 2.598 | 0.078 | 2.038 | 0.381 | 0.144 |
+| formal4 | independent | fresh 21k | 1.50 | 3.503 | 0.144 | 2.722 | 0.240 | 0.130 |
+| formal4_15000 | independent | fresh 15k | 1.35 | 3.415 | 0.087 | 2.808 | 0.234 | 0.125 |
+| dbg_joint15 | joint | warm 500 | 1.60 | 3.343 | 0.228 | 2.281 | 0.337 | 0.122 |
+| timing_v2ctrl | joint | warm 500 | 1.55 | 3.260 | 0.196 | 2.294 | 0.330 | 0.119 |
+| timing_v2_32 | joint | warm 500 | 1.40 | 2.961 | 0.104 | 2.291 | 0.337 | 0.123 |
+| dbg_v2 | joint | warm 500 | 1.35 | 2.876 | 0.094 | 2.243 | 0.346 | 0.125 |
+| data (target) | - | - | - | - | - | 4.144 | - | 0.139 |
+
+1. **Every model is over-confident (T* > 1), and formal5 is the least so** (T* 1.35, smallest CE
+   gain). Its absolute entropy is the lowest (2.04 vs 2.24-2.29 for the joint debug models) but that
+   sharpness is earned: it is by far the most accurate (CE 2.60 vs 2.88-3.50), hence the
+   best-calibrated model, not the worst.
+2. **The clean warm 500-step checkpoints are the most over-confident** (T* 1.55-1.60, CE gains
+   0.20-0.23): they are too peaked for their accuracy. If over-confidence produced the alternation
+   loop these are the models that should loop, and they do not.
+3. So the loop does **not** track predictive sharpness or over-confidence. The "sharpening = the model
+   over-fitted into a pair attractor" story is not supported by the per-step distribution.
+
+What does separate the families is the conditional on the model's **own** generated context
+(teacher-forced over the chart it produced; song 1412241_2911240; true-prefix row for reference):
+
+| model | prefix | chart pair share | exp pair(T=1) | pair->opp(T=1) | Hjoint | maxp |
+|---|---|---|---|---|---|---|
+| formal5 | true | 0.139 | 0.144 | 0.109 | 2.038 | 0.381 |
+| formal5 | own T0.7 | 0.314 | 0.255 | 0.595 | 1.310 | 0.569 |
+| formal5 | own T1.0 | 0.412 | 0.357 | 0.567 | 1.479 | 0.508 |
+| formal4 | true | 0.139 | 0.130 | 0.155 | 2.722 | 0.240 |
+| formal4 | own T0.7 | 0.136 | 0.174 | 0.612 | 1.775 | 0.429 |
+| formal4 | own T1.0 | 0.176 | 0.208 | 0.611 | 1.778 | 0.433 |
+| timing_v2ctrl | true | 0.139 | 0.119 | 0.065 | 2.294 | 0.330 |
+| timing_v2ctrl | own T0.7 | 0.124 | 0.130 | 0.194 | 1.468 | 0.455 |
+| timing_v2ctrl | own T1.0 | 0.146 | 0.123 | 0.097 | 1.907 | 0.378 |
+
+The fresh long-trained models (formal4, formal5) roughly **quadruple to quintuple** their
+pair->opposite on their own context (0.11-0.16 -> 0.57-0.61); the warm 500-step model keeps it near
+the data rate (0.065 -> 0.10-0.19) and its expected pair share does not move at all (0.12 ->
+0.12-0.13). formal4 already has the self-reinforcement (0.61) but rarely triggers it, because its own
+context only reaches a 0.14-0.18 pair share, so its free-running output stays mild. The pair ->
+opposite circuit is built by long fresh training, not by the state head being globally too peaked.
+
+Caveat: the clean checkpoints are 500-step warm fine-tunes while the over-using models are 15k/21k
+fresh runs, so "fresh init" and "long training" are still confounded. This establishes that the cause
+is a training-dynamics effect and not calibration / over-confidence, but not yet which of the two.
+
+Next test that separates them: continue a clean warm checkpoint (timing_v2ctrl or timing_v2_32) for a
+few thousand steps and re-run the own-prefix probe. If the pair->opposite amplification appears, the
+effect is training length and a warm start does not protect; if it stays near the data rate, fresh
+init is the cause.
