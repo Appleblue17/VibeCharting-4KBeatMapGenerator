@@ -96,3 +96,32 @@ sampling tail), and corpus selection (same top-10000 recipe as formal4).
 The one measurement that separates cause 1 from cause 3 is a teacher-forced probe on formal5: if
 P(pair -> opposite pair) is already ~0.57 with true prefixes it is a model-distribution bias; if it
 is near 0.25 it is exposure bias. That needs only the checkpoint, not training.
+
+
+## Probe result (job 13129798): no per-step bias; the loop is free-running
+
+Teacher-forced state distribution on 8 held-out charts with true prefixes (data pair share 0.139,
+data P(opposite | previous pair) 0.134):
+
+| model | exp pair% T=1.0 | argmax pair% | pair->opp T=1.0 | singles share |
+|---|---|---|---|---|
+| formal4 (independent) | 0.125 | 0.098 | 0.155 | 0.338 |
+| **formal5 (joint)** | **0.132** | **0.132** | **0.109** | **0.515** |
+| data | 0.139 | - | 0.134 | 0.540 |
+
+The joint head's per-step distribution is **not** biased toward pairs: its expected and modal pair
+shares match the data, its pair->opp is *below* the data, and its chord-size mix (51.5% singles) is
+closer to the data than the independent head's (33.8%). Yet the free-running pair share is 0.327,
+about 2.5x the teacher-forced 0.132, and free-running pair->opp is 0.572 against a teacher-forced
+0.109. The over-production is a **self-conditioning / free-running effect**, not a per-step bias.
+
+Temperature: the teacher-forced expected pair share is nearly flat, 0.131 at T=0.5 to 0.139 at
+T=2.0, while pair->opp falls 0.125 -> 0.071 (same direction as v1). So temperature does not remove
+a bias -- there is none in the conditional -- it only trades entropy. Free-running, lower T makes
+the loop worse (0.270 at T=1.0 vs 0.304 at T=0.7), consistent with a sharper trajectory locking
+harder. The joint head draws one 625-way state per row rather than four independent per-column
+draws, so its trajectory is more deterministic and nothing in v2 (no summaries, no alignment loss,
+banded attention) breaks a pair-heavy context once it arises.
+
+Correction to the section above: the "joint head true bias" hypothesis is not supported by this
+probe. The head is calibrated; what differs is the free-running trajectory.
