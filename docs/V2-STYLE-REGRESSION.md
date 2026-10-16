@@ -156,3 +156,35 @@ generated chart, the alternation rate is far above the true-prefix value:
 Both families amplify on their own context; that is the positive feedback that free-running can
 run away on. (The formal5 T=1.0 own-prefix run pointed at the wrong directory and produced no
 numbers; the T=1.6 run above is the valid one.)
+
+
+## Correction: human charts DO use long alternations, in build-ups
+
+The earlier claim that human charts never contain long alternations was wrong. In the 205-chart
+local corpus (3,814 runs, 199,070 rows):
+
+| run length | >=4 | >=6 | >=8 | >=12 | >=16 | >=24 | >=32 |
+|---|---|---|---|---|---|---|---|
+| runs | 646 | 249 | 139 | 60 | 43 | 4 | 3 |
+| share of runs | 16.9% | 6.5% | 3.6% | 1.6% | 1.1% | 0.10% | 0.08% |
+
+The figure is real (longest run 48) and it is a **build-up device**: for runs of length >=8 the note
+density rises across the run in 81% of cases. It is just rare -- only 0.86% of human rows sit inside
+a run >=8, and 50 of 205 charts contain one.
+
+The model over-applies the figure but keeps the build-up association:
+
+| group | % rows in runs>=8 | runs>=8 / chart | density rising across the run |
+|---|---|---|---|
+| human | 0.86% | 0.68 | 81% |
+| formal4 T=1.0 | 1.07% | 1.00 | 75% |
+| formal5 T=1.0 | **9.58%** | 4.50 | 78% |
+| formal5 T=1.6 | 0.27% | 0.25 | **0%** |
+
+So formal5 uses the build-up figure about 11x too often, but still preferentially where density is
+rising (78% vs the human 81%) -- it is not random. Raising temperature removes the over-use, but at
+T=1.6 the few surviving long runs are no longer build-up-associated (0% rising): it destroys the
+intentional figure together with the runaway loop. **A blanket repetition penalty would do the
+same**, so the fix must preserve the build-up use rather than suppress the pattern outright. A
+length-gated penalty (continuation gets more expensive the longer the run) or a fine-tune on
+over-long runs only is the shape to aim for.
