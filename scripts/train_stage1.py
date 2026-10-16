@@ -162,6 +162,11 @@ def save_checkpoint(
     temporary.replace(path)
 
 
+def snapshot_path(path: Path, step: int) -> Path:
+    """Step-numbered sibling of --out, so a run can keep every saved checkpoint (--snapshot-every)."""
+    return path.with_name("{}_step{:06d}{}".format(path.stem, step, path.suffix))
+
+
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
     """Decode validation examples at every --eval-temperatures value and report both metrics.
 
@@ -316,6 +321,9 @@ def main() -> int:
                         help="clip for inverse-frequency class weights")
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--save-every", type=int, default=200)
+    parser.add_argument("--snapshot-every", type=int, default=0,
+                        help="if > 0, also keep a step-numbered checkpoint every N steps "
+                             "(out_step000500.pt ...) instead of only the in-place --out")
     parser.add_argument("--val-every", type=int, default=0,
                         help="validation loss cadence (0 = only before/after)")
     parser.add_argument("--val-loss-examples", type=int, default=8)
@@ -562,6 +570,9 @@ def main() -> int:
                     step, total, head, state, time.time() - began), flush=True)
             if args.save_every and step % args.save_every == 0:
                 save_checkpoint(out, model, opt, step, config, struct_weight, pos_weight, state_weight)
+                if args.snapshot_every and step % args.snapshot_every == 0:
+                    save_checkpoint(snapshot_path(out, step), model, opt, step, config,
+                                    struct_weight, pos_weight, state_weight)
             if args.val_every and step % args.val_every == 0:
                 value = mean_loss(
                     model, validation, band=args.band, enc_band=args.enc_band, device=args.device
@@ -600,6 +611,9 @@ def main() -> int:
         print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
             history[0], history[-1], before, after))
         save_checkpoint(out, model, optimizer, args.steps, config, struct_weight, pos_weight, state_weight)
+        if args.snapshot_every:
+            save_checkpoint(snapshot_path(out, args.steps), model, optimizer, args.steps, config,
+                            struct_weight, pos_weight, state_weight)
         print("saved", out)
 
     if val_examples:
