@@ -54,3 +54,45 @@ If dbg_v2ctrl matches formal5, the band is not the cause and the objective (no s
 head) is. Candidate fixes, in rough order of cost: a sampling-time penalty on repeated pair
 alternation; restoring a lightweight global context token; or a training regulariser on the state
 head's pair-alternation mode.
+
+
+## Possible causes (analysis, no ablation run)
+
+The 205-chart human joint-state marginal (POS rows, 209,514) is a heavy-tailed 625-way target: only
+361 states ever occur, **5 states cover 50%** of rows, 64 cover 90%; entropy 3.64 nats (max 6.44).
+Its pair share is 0.140 and its chord-size mix is single 0.540 / 2-note 0.321 / 3-note 0.115 /
+4-note 0.024. formal5 samples 0.449 / 0.327 / 0.040 / 0.002: mass moved off singles and triples onto
+2-note chords, and specifically onto the two mirror pairs. Its conditional is biased too: after a
+pair chord it plays the opposite pair 0.572 of the time (human 0.255) and a single only 0.206
+(human 0.533).
+
+Ranked causes:
+
+1. **The joint state head over-commits to the mirror pair states.** This is the one architectural
+   difference we can pin: formal4 uses the independent head, formal5 the joint head. Fitting a
+   heavy-tailed 625-way categorical from a shared trunk concentrates mass on the few dominant
+   states; the pair states are the attractor among the multi-note states, and the tail (35 triples,
+   4 quads) is starved. This matches the whole vocabulary shift, not just the pair share.
+2. **Loss of global context.** v2 carries no per-bar summary; cross-attention is banded to +/-32
+   audio tokens (~5 beats) and self-attention to 16 rows. Nothing tells the decoder it has alternated
+   for 20 rows, so a per-step alternation bias becomes an unbounded loop. v1's summaries + dense
+   cross-attention could see the phrase; formal4 shows only a mild bias (pair->opposite 0.383).
+3. **Exposure bias / error accumulation.** Teacher-forced CE never shows the model its own long pair
+   runs, so it is never taught to escape them; each opposite-pair output raises the probability of
+   the next. The measured bias is per-step 0.57 vs 0.255 but compounds because the model conditions
+   on its own output and (2) removes any counter-weight. This is the most likely amplifier.
+4. **The supervised alignment loss was dropped.** It tied each row's cross-attention to its true
+   audio token and so kept the decoder policy tied to the audio. In v2 it is off (the band replaced
+   it). Consistent with the worst song: formal5's pair share is ~flat across audio novelty
+   (low-flux 0.42, high-flux 0.43), i.e. decoupled from the music, where the reference uses pairs
+   selectively (low-flux 0.30, high-flux 0.13).
+5. **The shipped checkpoint is overfit** (val min at 10k, final 15k is +0.03 past it). Overfitting
+   sharpens modes and would amplify an existing attractor; it is not the root cause.
+
+Ruled out: the data (human pair share 0.140, and v1 on the same recipe matches it), temperature alone
+(the pattern strengthens as T falls, 0.270 at 1.0 to 0.304 at 0.7, so it is the model's mode, not a
+sampling tail), and corpus selection (same top-10000 recipe as formal4).
+
+The one measurement that separates cause 1 from cause 3 is a teacher-forced probe on formal5: if
+P(pair -> opposite pair) is already ~0.57 with true prefixes it is a model-distribution bias; if it
+is near 0.25 it is exposure bias. That needs only the checkpoint, not training.
