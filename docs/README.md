@@ -14,6 +14,7 @@ model; the reference docs below it are stable, and the logs are historical recor
 | [WS-A-JOINT-STATE.md](WS-A-JOINT-STATE.md) | Result: paired joint-vs-independent state-head ablation | **Current** |
 | [WS-B-ATTENTION.md](WS-B-ATTENTION.md) | Result: summary-attention target reopens the channel; use is not yet causal | **Current** |
 | [WS-D-V2.md](WS-D-V2.md) | Result: v2 banded cross-attention works (best energy corr); chunked-union SDPA kernel, cross_band=32 | **Current** |
+| [V2-STYLE-REGRESSION.md](V2-STYLE-REGRESSION.md) | Playtest follow-up: pair-chord alternation abuse and its density collapse | **Current** |
 | [ATTENTION-SURVEY.md](ATTENTION-SURVEY.md) | How NMT/ASR supervise cross-attention, and what to copy for the ISS-27 fix | Reference |
 | [MAPPERATORINATOR.md](MAPPERATORINATOR.md) | How to set up and run Mapperatorinator for the comparison | Reference |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Model and pipeline design (sections cited by the code) | Reference |
