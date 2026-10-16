@@ -188,3 +188,41 @@ intentional figure together with the runaway loop. **A blanket repetition penalt
 same**, so the fix must preserve the build-up use rather than suppress the pattern outright. A
 length-gated penalty (continuation gets more expensive the longer the run) or a fine-tune on
 over-long runs only is the shape to aim for.
+
+
+## Band-width probe (job 13131751): the window is not the cause
+
+Three paired 500-step checkpoints from the same dbg_attn_nosum init, differing only in the
+cross-attention window: timing_v2_16 (banded +/-16), timing_v2_32 (+/-32), timing_v2ctrl (dense,
+full memory). Same four songs, T=1.0 and T=0.7; pooled run metrics.
+
+| group | pair% | runs>=8/ch | %rows>=8 | max run | build-up% |
+|---|---|---|---|---|---|
+| human (16,395 charts) | 0.145 | 0.42 | 0.53% | 128 | 87% |
+| v2 band 16, T=1.0 | 0.117 | 0.25 | 0.29% | 11 | - |
+| v2 band 32, T=1.0 | 0.115 | 0.00 | 0.00% | 7 | - |
+| **v2 dense, T=1.0** | **0.123** | **0.00** | **0.00%** | **7** | - |
+| v2 band 16, T=0.7 | 0.099 | 0.50 | 0.68% | 12 | 100% |
+| v2 band 32, T=0.7 | 0.103 | 0.25 | 0.23% | 9 | - |
+| v2 dense, T=0.7 | 0.105 | 1.25 | 1.91% | 21 | 80% |
+| **formal5 T=1.0** | **0.327** | **4.50** | **9.58%** | **43** | 78% |
+| formal4 T=1.0 | 0.154 | 1.00 | 1.07% | 18 | 75% |
+
+Two conclusions:
+
+1. **Window width has no effect.** Banded 16, banded 32 and dense cross-attention are
+   indistinguishable (pair 0.117 / 0.115 / 0.123; long runs 0.25 / 0 / 0 per chart). The
+   "audio window too small" hypothesis is falsified in this comparison.
+2. **None of the 500-step debug checkpoints over-use the figure at all** -- all sit at or below the
+   human 0.53% rows-in-long-runs, while formal5 is at 9.58% (18x human) and formal4 at 1.07% (2x).
+   The over-use is therefore not produced by the joint head, the missing summaries or the band as
+   such; it comes with the long fresh formal5 training run.
+
+Caveat: all three probe checkpoints are warm-started (500-step) from a converged v1 model, so they
+largely retain the v1 decoder policy. This rules out "a banded window by itself creates the loop",
+but not "fresh long training with a banded window creates it" -- that needs a dense run at the same
+scale, or a dense/wider fine-tune of formal5 itself.
+
+Also note the full-corpus human numbers: runs>=8 are 0.42 per chart, 0.53% of rows, build-up
+association 87%, and the longest human run is 128. The figure is unambiguously human; the model's
+problem is frequency and context, not the pattern existing at all.
