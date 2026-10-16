@@ -125,3 +125,34 @@ banded attention) breaks a pair-heavy context once it arises.
 
 Correction to the section above: the "joint head true bias" hypothesis is not supported by this
 probe. The head is calibrated; what differs is the free-running trajectory.
+
+
+## Temperature sweep and own-prefix probe (job 13130623)
+
+Free-running formal5, four songs, mean over songs:
+
+| T | 0.7 | 1.0 | 1.3 | 1.6 | 2.0 | human |
+|---|---|---|---|---|---|---|
+| pair-chord share | 0.304 | 0.270 | 0.255 | 0.217 | 0.190 | 0.138 |
+| runs >= 8 per chart | 5.5 | 4.5 | 1.75 | 0.25 | 0.0 | 0.68 |
+| longest run | 25.2 | 17.5 | 8.0 | 5.5 | 5.0 | 5.9 |
+
+Raising temperature does break the runaway loop: at T=1.6 the long alternations are gone
+(0.25 runs>=8 per chart, longest run 5.5, both at the human level) and the pair share falls to
+0.217 from 0.270. T=2.0 goes further but starts thinning the charts. So temperature is a usable
+mitigation, not a fix: the teacher-forced expected pair share is flat in T (0.131 at 0.5 to 0.139
+at 2.0), so this is entropy breaking a feedback loop, and it pays in note-selection noise.
+
+The own-prefix probe confirms the feedback is context-driven. Teacher-forced on the model's OWN
+generated chart, the alternation rate is far above the true-prefix value:
+
+| model | prefix | exp pair% | pair->opp |
+|---|---|---|---|
+| formal4 | true | 0.125 | 0.155 |
+| formal4 | own chart (pair 0.176) | 0.208 | 0.611 |
+| formal5 | true | 0.132 | 0.109 |
+| formal5 | own chart T=1.6 (pair 0.178) | 0.192 | 0.302 |
+
+Both families amplify on their own context; that is the positive feedback that free-running can
+run away on. (The formal5 T=1.0 own-prefix run pointed at the wrong directory and produced no
+numbers; the T=1.6 run above is the valid one.)
