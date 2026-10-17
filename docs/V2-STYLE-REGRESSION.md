@@ -333,3 +333,33 @@ Conclusion: the "unlucky basin" framing is roughly right -- a fine-tune can move
 3000-step same-objective fine-tune only halves the defect. The practical shape is a short warm-start
 fine-tune that early-stops at its val minimum, possibly iterated (fine-tune -> check -> fine-tune),
 and/or a small length-gated penalty for the residual long runs.
+
+## 8-song held-out evaluation of ft1500 (job 13141391): at human at T=1.3
+
+Same 8 held-out songs for the model and for their human reference charts (human8), so the style
+comparison is apples to apples (the earlier 4-song table compared the model to the whole-corpus human
+mean, which overstates the baseline for these easier songs):
+
+| group | pair% | runs>=8/ch | %rows>=8 | max run | build-up% |
+|---|---|---|---|---|---|
+| human, same 8 songs | 0.172 | 0.12 | 0.22% | 11 | 100% |
+| ft1500, T=1.0 | 0.120 | 0.00 | 0.00% | 5 | - |
+| ft1500, T=1.3 | 0.168 | 0.12 | 0.29% | 15 | 100% |
+
+At T=1.3 the fine-tuned model matches the human alternation statistics on the same songs almost
+exactly (pair 0.168 vs 0.172, 0.12 vs 0.12 long runs per chart, 0.29% vs 0.22% rows, build-up 100%);
+at T=1.0 it is slightly conservative. So the earlier 4-song residual (2.03% rows) was concentrated in
+the one dense 4.94* song, not the typical case. **The loop is resolved on the held-out set.**
+
+Accuracy and audio alignment on the same 8 charts (formal5 row from the earlier compare45 run):
+
+| model | event micro-F1 T=0 | T=1.0 | onset F1 T=1.0 | energy corr | onset ratio | swap corr |
+|---|---|---|---|---|---|---|
+| formal5 | 0.241 | 0.221 | 0.793 | 0.58 | 0.646 | 0.00 |
+| ft1500 | 0.229 | 0.195 | 0.789 | 0.54 | 0.646 | -0.03 |
+| ft3000 | 0.236 | 0.193 | 0.817 | 0.54 | 0.638 | +0.01 |
+
+The fine-tune costs ~0.02-0.03 event F1 and ~0.04 energy corr, keeps onset F1 and the audio
+alignment, and fixes the style. ft3000 over-generates at T=1.0 (1659 events/chart vs the 1332
+reference), confirming 1500 is the better stopping point. T=1.3 is the operating point that matches
+the human alternation rate; T=1.0 is a slightly conservative alternative.
