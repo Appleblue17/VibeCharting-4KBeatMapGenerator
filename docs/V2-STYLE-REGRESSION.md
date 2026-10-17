@@ -288,3 +288,48 @@ Next test that separates them: continue a clean warm checkpoint (timing_v2ctrl o
 few thousand steps and re-run the own-prefix probe. If the pair->opposite amplification appears, the
 effect is training length and a warm start does not protect; if it stays near the data rate, fresh
 init is the cause.
+
+## Fine-tune of formal5 (job 13133154): the basin is escapable, but 3k steps only partly
+
+`ft_f5` = formal5 weights, fresh optimizer, step 0, 3000 steps at lr 1e-4, same architecture
+(cross_band 32) and data. Step-numbered checkpoints every 500 (`--snapshot-every`) make the
+trajectory visible; the in-place `--out` had destroyed formal5's 10k weights.
+
+Validation loss: 0.9578 (start) -> 0.9529 (500) -> 0.9482 (1000) -> **0.9468 (1500)** -> 0.9640
+(2000) -> 0.9885 (2500) -> 0.9831 (3000). The fine-tune first recovers part of formal5's
+over-fitting gap, then over-fits again; the val minimum is 1500, not 3000.
+
+Pooled style on the same four songs, T=1.0 (human for reference):
+
+| group | pair% | runs>=8/ch | %rows>=8 | max run | build-up% |
+|---|---|---|---|---|---|
+| human | 0.145 | 0.42 | 0.53% | 128 | 87% |
+| formal5 | 0.327 | 4.50 | 9.58% | 43 | 78% |
+| formal4 | 0.154 | 1.00 | 1.07% | 18 | 75% |
+| ft 500 | 0.219 | 2.75 | 4.49% | 30 | 82% |
+| ft 1000 | 0.205 | 2.50 | 4.76% | 20 | 90% |
+| **ft 1500** | 0.189 | 1.25 | **2.03%** | 17 | 100% |
+| ft 2000 | 0.220 | 2.00 | 2.69% | 18 | 88% |
+| ft 2500 | 0.199 | 1.75 | 3.31% | 23 | 86% |
+| ft 3000 | 0.175 | 1.50 | 2.94% | 34 | 83% |
+| ft 3000, T=0.7 | 0.156 | 2.75 | 5.44% | 32 | 91% |
+
+1. **The fine-tune does escape most of the loop.** Pair share 0.327 -> 0.175, runs>=8/ch 4.50 ->
+   1.50, %rows>=8 9.58% -> 2.94% (3x lower); build-up association is preserved (83% vs 78%, and
+   human-level 100% at 1500). The loop is a basin a fresh-optimizer fine-tune can leave, not a fixed
+   point.
+2. **But it is not resolved.** The final still sits at 5.5x the human long-run rate (2.94% vs 0.53%)
+   and above formal4 (1.07%); at T=0.7 it is 5.44%. The residual is a few long runs (max 34), not
+   pairs everywhere -- pair share is near human (0.175 vs 0.145).
+3. **The trajectory is noisy and over-fits again after 1500.** Val loss bottoms at 1500 (0.9468) and
+   rises to 0.9831 by 3000; per-song note counts swing across snapshots (one song: 2210 -> 4003 ->
+   2899 at 1500/2000/3000). Fine-tuning to the val minimum (early stop ~1500) is the better recipe
+   than a fixed 3000 steps.
+4. **The self-reinforcement itself weakened.** Own-prefix pair->opposite on the model's own chart fell
+   from 0.555-0.596 (formal5) to 0.409-0.555 at step 500 and 0.326-0.375 at step 3000 (true prefix
+   ~0.11). So this is not just extra entropy: the context -> opposite-pair circuit is smaller.
+
+Conclusion: the "unlucky basin" framing is roughly right -- a fine-tune can move the model -- but one
+3000-step same-objective fine-tune only halves the defect. The practical shape is a short warm-start
+fine-tune that early-stops at its val minimum, possibly iterated (fine-tune -> check -> fine-tune),
+and/or a small length-gated penalty for the residual long runs.
