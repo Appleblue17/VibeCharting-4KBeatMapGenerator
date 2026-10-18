@@ -43,7 +43,7 @@ from vc4k.samples import (
     select_charts,
     set_key,
 )
-from vc4k.model import load_state
+from vc4k.model import init_joint_head_from_independent, load_state
 from vc4k.train import build_model, class_weights, mean_loss, resolve_device, train_steps
 
 
@@ -162,6 +162,11 @@ def save_checkpoint(
     temporary.replace(path)
 
 
+def snapshot_path(path: Path, step: int) -> Path:
+    """Step-numbered sibling of --out, so a run can keep every saved checkpoint (--snapshot-every)."""
+    return path.with_name("{}_step{:06d}{}".format(path.stem, step, path.suffix))
+
+
 def evaluate_examples(model, examples, args, count: int | None = None) -> None:
     """Decode validation examples at every --eval-temperatures value and report both metrics.
 
@@ -273,6 +278,15 @@ def main() -> int:
     parser.add_argument("--time-embed", action=argparse.BooleanOptionalAction, default=False,
                         help="add an absolute (bar, in-bar subdivision) embedding to every decoder "
                              "query, so cross-attention can localise the music (ISS-27)")
+    parser.add_argument("--use-summaries", action=argparse.BooleanOptionalAction, default=True,
+                        help="include the per-bar pooled summary tokens in the encoder memory; "
+                             "--no-use-summaries runs the encoder audio-only (summary ablation)")
+    parser.add_argument("--model-version", default="v1", choices=("v1", "v2"),
+                        help="v1 = dense cross-attention + per-bar summaries; v2 = banded "
+                             "cross-attention, audio-only encoder and a joint state head")
+    parser.add_argument("--cross-band", type=int, default=32,
+                        help="v2 cross-attention window: +/- this many audio tokens around the "
+                             "query's own musical position")
     parser.add_argument("--align-weight", type=float, default=0.0,
                         help="weight of the supervised cross-attention alignment loss (0 = off; ISS-27)")
     parser.add_argument("--align-sigma", type=float, default=1.5,
@@ -281,6 +295,9 @@ def main() -> int:
                         help="exponentially downweight charts harder than --difficulty-reweight-knee "
                              "when sampling (0 = uniform). Counters the hard-tail pattern leak.")
     parser.add_argument("--difficulty-reweight-knee", type=float, default=4.0)
+    parser.add_argument("--align-summary-mass", type=float, default=0.0,
+                        help="share of the alignment target spread over the per-bar summaries; "
+                             "0 keeps the historic audio-only target that zeroes their attention")
     parser.add_argument("--onset-weight", type=float, default=0.0,
                         help="weight of the output-side onset prior on the position head: the "
                              "position distribution is pulled toward the bar's positive mel flux "
@@ -304,6 +321,9 @@ def main() -> int:
                         help="clip for inverse-frequency class weights")
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--save-every", type=int, default=200)
+    parser.add_argument("--snapshot-every", type=int, default=0,
+                        help="if > 0, also keep a step-numbered checkpoint every N steps "
+                             "(out_step000500.pt ...) instead of only the in-place --out")
     parser.add_argument("--val-every", type=int, default=0,
                         help="validation loss cadence (0 = only before/after)")
     parser.add_argument("--val-loss-examples", type=int, default=8)
@@ -327,6 +347,12 @@ def main() -> int:
     parser.add_argument("--head-mode", default="auto", choices=("auto", "factored", "single"),
                         help="output head; 'auto' adopts the checkpoint architecture when resuming "
                              "and uses the factored head for a fresh run")
+    parser.add_argument("--state-head", default="auto",
+                        choices=("auto", "independent", "joint"),
+                        help="state head: four independent 5-way softmaxes or one 5^4-way joint "
+                             "softmax; 'auto' adopts the checkpoint's head, else independent. An "
+                             "explicit 'joint' with an independent --init-from warm-starts the joint "
+                             "head as the product of the checkpoint's per-column marginals")
     parser.add_argument("--init-from", default=None,
                         help="initialize weights from this checkpoint but keep a fresh optimizer and "
                              "step 0 (fine-tune on a larger dataset); --head-mode=auto adopts its "
@@ -376,6 +402,7 @@ def main() -> int:
 
     train_examples, val_examples = [], []
     skipped_long = 0
+    skipped_rows = 0
     skipped_uncached = 0
     for folder, osu_path, audio in charts:
         if args.cached_only and not (Path(args.cache) / (folder.name + ".npy")).exists():
@@ -403,6 +430,12 @@ def main() -> int:
                     beatmap, schedule, mel, difficulty=read_difficulty(folder),
                     window=args.window,
                 )]
+            # dec_pos has max_tokens rows and the decoder input is head_ids[:-1], so a song whose
+            # row count exceeds the table would index out of range. The audio-length filter above
+            # bounds encoder memory, not rows, so check rows separately.
+            kept = [item for item in examples if len(item.head_ids) - 1 <= args.max_tokens]
+            skipped_rows += len(examples) - len(kept)
+            examples = kept
         except Exception as error:
             print("  skipping {}: {}".format(folder.name, str(error)[:120]))
             continue
@@ -412,8 +445,10 @@ def main() -> int:
             folder.name, sum(item.n_bars for item in examples), len(examples),
             time.time() - started))
 
-    print("train examples {}  val examples {}  ({} held-out songs, {} over length limit, {} uncached)".format(
-        len(train_examples), len(val_examples), len(val_sets), skipped_long, skipped_uncached))
+    print("train examples {}  val examples {}  ({} held-out songs, {} over length limit, "
+          "{} over row limit, {} uncached)".format(
+              len(train_examples), len(val_examples), len(val_sets), skipped_long,
+              skipped_rows, skipped_uncached))
 
     # A resume must rebuild the checkpoint's architecture, not the CLI's: a single-head checkpoint
     # cannot load into the factored model, and the decoder-side difficulty flag changes semantics.
@@ -433,6 +468,14 @@ def main() -> int:
     if head_mode == "auto":
         peek_state = (peek or {}).get("state_dict", {})
         head_mode = "single" if "head_out.weight" in peek_state else "factored"
+    state_head = args.state_head
+    if state_head == "auto":
+        peek_state = (peek or {}).get("state_dict", {})
+        state_head = "joint" if "state_joint_out.weight" in peek_state else "independent"
+    if args.model_version == "v2":
+        # v2 is the joint-head model; never resolve to an independent head for it.
+        state_head = "joint"
+    args.state_head = state_head
     if peek is not None:
         args.difficulty_in_decoder = bool(peek.get("config", {}).get(
             "difficulty_in_decoder", args.difficulty_in_decoder))
@@ -459,7 +502,11 @@ def main() -> int:
             max_tokens=state["dec_pos.weight"].shape[0],
             difficulty_in_decoder=config.get("difficulty_in_decoder", True),
             head_mode="single" if "head_out.weight" in state else "factored",
+            state_head="joint" if "state_joint_out.weight" in state else "independent",
+            use_summaries=config.get("use_summaries", True),
             time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
+            model_version=config.get("model_version", "v1"),
+            cross_band=config.get("cross_band", 32),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -475,7 +522,11 @@ def main() -> int:
             max_audio_tokens=args.max_audio_tokens, max_tokens=args.max_tokens,
             difficulty_in_decoder=args.difficulty_in_decoder,
             head_mode=head_mode,
+            state_head=state_head,
+            use_summaries=args.use_summaries,
             time_embed=args.time_embed,
+            model_version=args.model_version,
+            cross_band=args.cross_band,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
@@ -486,9 +537,17 @@ def main() -> int:
         optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
         start_step = 0
         if init_checkpoint is not None:
-            load_state(model, init_checkpoint["state_dict"])
+            init_state = init_checkpoint["state_dict"]
+            init_state_head = "joint" if "state_joint_out.weight" in init_state else "independent"
+            if init_state_head != state_head:
+                # Changing the state head: keep everything else and start the new head from the old
+                # one's product distribution so the fine-tune begins at the same function.
+                load_state(model, init_state, allow_state_head=True)
+                init_joint_head_from_independent(model, init_state)
+            else:
+                load_state(model, init_state)
             print("initialized from", args.init_from, "head_mode", head_mode,
-                  "(fresh optimizer, step 0)")
+                  "state_head", state_head, "(fresh optimizer, step 0)")
         if resume_checkpoint is not None:
             load_state(model, resume_checkpoint["state_dict"])
             if "optimizer" in resume_checkpoint:
@@ -511,6 +570,9 @@ def main() -> int:
                     step, total, head, state, time.time() - began), flush=True)
             if args.save_every and step % args.save_every == 0:
                 save_checkpoint(out, model, opt, step, config, struct_weight, pos_weight, state_weight)
+                if args.snapshot_every and step % args.snapshot_every == 0:
+                    save_checkpoint(snapshot_path(out, step), model, opt, step, config,
+                                    struct_weight, pos_weight, state_weight)
             if args.val_every and step % args.val_every == 0:
                 value = mean_loss(
                     model, validation, band=args.band, enc_band=args.enc_band, device=args.device
@@ -538,6 +600,7 @@ def main() -> int:
             state_weight=state_weight,
             aux_weight=args.aux_weight, difficulty_dropout=args.difficulty_dropout,
             align_weight=args.align_weight, align_sigma=args.align_sigma,
+            align_summary_mass=args.align_summary_mass,
             onset_weight=args.onset_weight, chord_weight=args.chord_weight,
             jack_weight=args.jack_weight, tail_weight=args.tail_weight,
             sample_weights=sample_weights,
@@ -548,6 +611,9 @@ def main() -> int:
         print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
             history[0], history[-1], before, after))
         save_checkpoint(out, model, optimizer, args.steps, config, struct_weight, pos_weight, state_weight)
+        if args.snapshot_every:
+            save_checkpoint(snapshot_path(out, args.steps), model, optimizer, args.steps, config,
+                            struct_weight, pos_weight, state_weight)
         print("saved", out)
 
     if val_examples:

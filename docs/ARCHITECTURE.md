@@ -95,7 +95,12 @@ a much lower rate than 1/48:
    blocks (`--stem-strides`, e.g. `1,2,2,2` or `4,2,2`) drops the rate to ~**4–6 tokens/beat**; the
    total stride is their product and stride-1 blocks keep a residual. Cost is linear in frames. The
    legacy two-conv stem (one stride-1, one strided) remains available with `--stem-strides ""` for
-   old checkpoints.
+   old checkpoints. **All tokens share the same conv weights** (one `nn.Conv1d` kernel applied at
+   every step); `GroupNorm(1, C)` is a per-sample global normalisation, and only `enc_pos` is
+   position-specific. With strides `1,2,2,2` and kernel 5 the receptive field is
+   `1 + Σ(k-1)·Πs = 33` mel frames ≈ **0.69 beat**, ~4× the 8-frame stride, so sub-token onset
+   detail is aliased into the token features rather than discarded. Why the stride is left at 8 and
+   where the fine-rhythm fix lives: [PLAN-STYLE-FIXES.md](PLAN-STYLE-FIXES.md) workstream C.
 2. **Banded self-attention** (implemented; `attention.py`): each token attends to a local band,
    symmetric in time because audio is non-causal, and only the allowed keys are scored.
 3. **Bar-level summaries**: one pooled summary per bar, attended globally. Quadratic in *bars*, not
@@ -127,12 +132,16 @@ window and no decoder pre-fill**. The whole song is encoded once and the whole c
   cross-attention is dense over the whole encoder memory.
 - **Receptive field.** With `L` layers and band `B`, the local receptive field is ≈`L·B` rows; the
   global summaries supply everything older in compressed form.
-- **KV cache.** Because attention is banded, inference needs only a **rolling KV buffer of the last
-  `B` rows** plus **persistent KV for bar summaries** — memory is `O(B + bars)`, not `O(rows)`.
-  Per-row latency is ~constant; total time is linear in rows. Cross-attention reads only the local
-  slice of encoder memory.
-- **Cost.** For a 10-minute 4/4 song at 180 BPM (~7.2 k rows, 450 bars, `B`≈16), flat attention is
-  ~52 M entries/layer versus ~3.4 M for band + summaries.
+- **KV cache.** The **self-attention** KV is banded, so inference keeps a rolling buffer of the
+  last `B` rows plus every preceding `BAR` row. **Cross-attention is dense over the whole encoder
+  memory** (no `memory_mask` is passed to the decoder layer), so each row scores all
+  `audio_tokens + bars` memory keys: per-row cost is `O(memory)`, not constant, and a whole-song
+  decode is `O(rows × memory)` — **quadratic in song length**, unlike the banded self-attention.
+  The encoder memory is bounded by `max_audio_tokens + max_bars`.
+- **Cost.** The banded figure below is for **self-attention only**. For a 10-minute 4/4 song at
+  180 BPM (~7.2 k rows, 450 bars, `B`≈16), flat self-attention is ~52 M entries/layer versus
+  ~3.4 M for band + summaries; cross-attention is a further `rows × (audio + bars)` ≈ 27 M
+  entries/layer, and the align loss materialises those weights (`need_weights=True`).
 - **Why not windows.** Windowed generation with pre-fill introduces hard seams, recomputes
   overlapping audio, trains on ground-truth prefixes that are model outputs at inference (exposure
   bias), and has no global state at all. Band + summaries keeps the good part (bounded attention) and

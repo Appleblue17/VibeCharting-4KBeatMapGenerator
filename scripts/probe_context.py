@@ -2,8 +2,8 @@
 """Do the decoder's per-bar summary tokens actually change its output?
 
 Teacher-force a chart and compare the joint head's top-1 token with the real memory against the same
-memory with the summary rows (memory[:, audio_len:]) replaced by either the cross-bar mean or zeros.
-Two causally clean numbers:
+memory with the summary rows (memory[:, audio_len:]) replaced by the cross-bar mean, a one-bar roll,
+a fixed random permutation, or zeros. Two causally clean numbers:
 
   agree   fraction of rows whose top-1 token is unchanged by the ablation (1.0 = summaries unused);
   KL      mean per-row KL( P_normal || P_ablated ) over the joint head (0 = summaries unused).
@@ -63,15 +63,30 @@ def main() -> None:
         memory, summaries = model.encode(
             torch.tensor(ex.mel[None]), difficulty, args.enc_band, ex.meter, ex.bar_slots,
             return_bar_summaries=True)
+        if summaries is None:
+            print("checkpoint", args.checkpoint, "song", args.song,
+                  "has no summary tokens (use_summaries=False); nothing to ablate")
+            return
         audio_len = memory.shape[1] - summaries.shape[1]
         normal = joint_log_probs(model, ex, memory, args.difficulty)
 
-        mean = memory[:, audio_len:].mean(dim=1, keepdim=True).expand_as(memory[:, audio_len:])
+        summaries = memory[:, audio_len:]
+        n_bars = summaries.shape[1]
+        mean = summaries.mean(dim=1, keepdim=True).expand_as(summaries)
+        permutation = torch.randperm(
+            n_bars, generator=torch.Generator().manual_seed(0), device=summaries.device)
+        # mean removes the content, roll/permutation keep the content but move it to the wrong bar:
+        # if the decoder truly reads summary identity, roll and permutation must change the output
+        # as much as (or more than) the mean; if all three are ~0 it is an attention sink.
         ablations = {
             "control (identity)": memory.clone(),
             "summaries = cross-bar mean": torch.cat([memory[:, :audio_len], mean], dim=1),
+            "summaries = rolled 1 bar": torch.cat(
+                [memory[:, :audio_len], summaries.roll(1, dims=1)], dim=1),
+            "summaries = random permutation": torch.cat(
+                [memory[:, :audio_len], summaries[:, permutation]], dim=1),
             "summaries = zero": torch.cat(
-                [memory[:, :audio_len], torch.zeros_like(memory[:, audio_len:])], dim=1),
+                [memory[:, :audio_len], torch.zeros_like(summaries)], dim=1),
         }
     print("checkpoint", args.checkpoint, "song", args.song, "rows", normal.shape[0],
           "audio tokens", audio_len, "summaries", summaries.shape[1])

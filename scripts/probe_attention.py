@@ -30,6 +30,7 @@ from vc4k.tokenizer import HEAD_BAR
 from vc4k.train import build_model
 
 SONG = "1412241_2911240"
+RADII = (1, 2, 4, 8, 16, 32, 64, 128)  # cross-attention mass within +/-r audio tokens
 
 
 def load_model(path):
@@ -37,6 +38,7 @@ def load_model(path):
     cfg = ck.get("config", {})
     st = ck["state_dict"]
     head_mode = "single" if "head_out.weight" in st else "factored"
+    state_head = "joint" if "state_joint_out.weight" in st else "independent"
     model = build_model(
         d_model=cfg.get("d_model", 160), nhead=4,
         enc_layers=cfg.get("layers", 3), dec_layers=cfg.get("layers", 3),
@@ -48,7 +50,11 @@ def load_model(path):
         max_tokens=st["dec_pos.weight"].shape[0],
         difficulty_in_decoder=cfg.get("difficulty_in_decoder", True),
         head_mode=head_mode,
+        state_head=state_head,
+        use_summaries=cfg.get("use_summaries", True),
         time_embed=cfg.get("time_embed", "dec_bar_pos.weight" in st),
+        model_version=cfg.get("model_version", "v1"),
+        cross_band=cfg.get("cross_band", 32),
     )
     load_state(model, st)
     model.eval()
@@ -77,6 +83,10 @@ def main():
     ex = whole_song_example(bm, schedule, mel, difficulty=5.0, window="audio")
     path = args.checkpoint
     model = load_model(path)
+    if getattr(model, "model_version", "v1") == "v2":
+        print("checkpoint", path, "is v2 (banded cross-attention); the dense attention probe does "
+              "not apply -- use style_report.py and audio_alignment_report.py")
+        return
     print("checkpoint", path, "time_embed", model.time_embed)
     stride = model.conv_stride
     audio_len = len(ex.mel) // stride
@@ -106,14 +116,16 @@ def main():
             slots.append(None)
         else:
             slots.append(sum(ex.bar_slots[:bar]) + (h - 1))
-    print("song", SONG, "rows", len(ex.head_ids), "memory audio", audio_len, "summaries", n_bars)
+    print("song", args.song, "rows", len(ex.head_ids), "memory audio", audio_len, "summaries", n_bars)
     pooled_ent, pooled_dist, pooled_near, pooled_corr = [], [], [], []
     pooled_signed, pooled_future, pooled_past, pooled_summary = [], [], [], []
+    pooled_within = {r: [] for r in RADII}
     for layer_index, weights in enumerate(captured):
         w = weights[0].numpy()
         ent, dist, near, att, tgt = [], [], [], [], []
         signed, future, past = [], [], []
         summ_pos, summ_bar = [], []
+        within = {r: [] for r in RADII}
         for t in range(w.shape[0] - 1):
             target = slots[t + 1]
             p = w[t] / max(w[t].sum(), 1e-9)
@@ -127,6 +139,8 @@ def main():
             attended = float((np.arange(audio_len) * pa).sum() * stride)
             j = min(target // stride, audio_len - 1)
             near.append(float(p[max(0, j - 1):j + 2].sum()))
+            for r in RADII:
+                within[r].append(float(pa[max(0, j - r): j + r + 1].sum()))
             att.append(attended)
             tgt.append(target)
             dist.append(abs(attended - target) / 48.0)
@@ -139,6 +153,8 @@ def main():
         c = float(np.corrcoef(att, tgt)[0, 1]) if np.std(att) > 0 else float("nan")
         print("layer %d  n=%d  norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f (chance %.3f)  future/past=%.3f/%.3f  corr(attended,true)=%+.2f  summary_mass=%.3f (BAR %.3f/POS %.3f)"
               % (layer_index, len(ent), np.mean(ent), np.mean(dist), np.mean(signed), np.mean(near), 3.0 / audio_len, np.mean(future), np.mean(past), c, np.mean(summ_bar + summ_pos) if (summ_bar or summ_pos) else 0.0, np.mean(summ_bar) if summ_bar else 0.0, np.mean(summ_pos) if summ_pos else 0.0))
+        print("  mass within radius (audio tokens): "
+              + "  ".join("<=%d %.3f" % (r, np.mean(within[r])) for r in RADII))
         pooled_ent += ent
         pooled_dist += dist
         pooled_near += near
@@ -147,12 +163,16 @@ def main():
         pooled_future += future
         pooled_past += past
         pooled_summary += summ_bar + summ_pos
+        for r in RADII:
+            pooled_within[r] += within[r]
     att_all = np.concatenate([a for a, _ in pooled_corr])
     tgt_all = np.concatenate([t for _, t in pooled_corr])
     print("POOLED norm_entropy=%.3f  |attended-true|=%.2f beats  signed=%+.2f  near_mass=%.3f  future/past=%.3f/%.3f  corr=%+.2f  summary_mass=%.3f"
           % (np.mean(pooled_ent), np.mean(pooled_dist), np.mean(pooled_signed), np.mean(pooled_near),
              np.mean(pooled_future), np.mean(pooled_past),
              float(np.corrcoef(att_all, tgt_all)[0, 1]), np.mean(pooled_summary)))
+    print("POOLED mass within radius (audio tokens): "
+          + "  ".join("<=%d %.3f" % (r, np.mean(pooled_within[r])) for r in RADII))
 
 
 if __name__ == "__main__":

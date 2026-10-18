@@ -120,6 +120,8 @@ def main() -> int:
                         band=args.band, enc_band=args.enc_band, meter=ex.meter,
                         bar_slots=ex.bar_slots)
         state_logits = out[2][0]
+        if getattr(model, "state_head", "independent") == "joint":
+            state_logits = model.state_marginal_logits(out[2])[0]
         target_heads, target_states = ex.head_ids[1:], ex.state_ids[1:]
         mask = [h >= HEAD_POS_BASE for h in target_heads]
         pred = state_logits[[i for i, m in enumerate(mask) if m]]

@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -38,6 +39,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--osu", required=True, help="source chart (timing is taken from it)")
     parser.add_argument("--out", required=True, help="rendered .osu to write")
+    parser.add_argument("--version", default=None,
+                        help="override the chart's Version: line (difficulty name), e.g. to tag the run")
     parser.add_argument("--ckpt", default="data/vc4k/out/stage1_real.pt")
     parser.add_argument("--n-bars", type=int, default=2,
                         help="window size in bars when --crop is used")
@@ -100,7 +103,11 @@ def main() -> int:
         max_tokens=state["dec_pos.weight"].shape[0],
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         head_mode="single" if "head_out.weight" in state else "factored",
+        state_head="joint" if "state_joint_out.weight" in state else "independent",
+        use_summaries=config.get("use_summaries", True),
         time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
+        model_version=config.get("model_version", "v1"),
+        cross_band=config.get("cross_band", 32),
     )
     load_state(model, state)
     model.to(args.device)
@@ -217,6 +224,8 @@ def main() -> int:
         notes_to_hitobject_lines(notes, schedule),
     )
     text = strip_online_ids(text)
+    if args.version is not None:
+        text = re.sub(r"(?m)^Version:.*$", lambda _: "Version:" + args.version, text)
     if args.format_version is not None:
         text = set_format_version(text, args.format_version)
     Path(args.out).write_text(text, encoding="utf-8")

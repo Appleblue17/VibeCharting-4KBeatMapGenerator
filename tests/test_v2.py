@@ -1,0 +1,118 @@
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import torch.nn as nn
+
+from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE
+from vc4k.v2 import V2Model
+from vc4k.v2.attention import banded_cross_attention
+
+
+def tiny_v2(cross_band=3):
+    return V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                   dropout=0.0, n_mels=80, cross_band=cross_band)
+
+
+def test_v2_forward_shapes_and_backward():
+    model = tiny_v2()
+    mel = torch.randn(1, 32, 80)
+    heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_POS_BASE + 4, HEAD_BAR]])
+    states = torch.randint(0, 5, (1, 4, 4))
+    struct, pos, state = model(mel, heads, states, torch.zeros(1, 1), meter=4, bar_slots=[8, 8])
+    assert struct.shape == (1, 4, 2)
+    assert pos.shape == (1, 4, model.max_pos)
+    assert state.shape == (1, 4, 625)
+    state.sum().backward()
+    assert model.state_joint_out.weight.grad is not None
+
+
+def test_v2_band_centres_follow_the_musical_position():
+    model = tiny_v2(cross_band=2)
+    heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_POS_BASE + 4, HEAD_BAR]])
+    centers = model._band_centers(heads, [8, 8], 4, 8)
+    assert centers.tolist() == [[0, 0, 1, 2]]
+
+
+def test_v2_cross_attention_ignores_keys_outside_the_band():
+    attention = nn.MultiheadAttention(16, 2, dropout=0.0, batch_first=True)
+    query = torch.randn(1, 1, 16)
+    memory = torch.randn(1, 20, 16)
+    centers = torch.tensor([[10]])
+    base = banded_cross_attention(attention, query, memory, memory, centers, 2)
+    far = memory.clone()
+    far[0, 0] += 100.0                       # outside [8, 12]
+    assert torch.allclose(base, banded_cross_attention(attention, query, far, far, centers, 2),
+                          atol=1e-6)
+    near = memory.clone()
+    near[0, 10] += 100.0                     # inside the window
+    assert not torch.allclose(
+        base, banded_cross_attention(attention, query, near, near, centers, 2))
+
+
+def test_v2_cached_generate_matches_uncached():
+    model = tiny_v2()
+    mel = torch.randn(1, 32, 80)
+    cached = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, bar_slots=[16, 16],
+                            temperature=1.0, seed=0, use_cache=True)
+    plain = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, bar_slots=[16, 16],
+                           temperature=1.0, seed=0, use_cache=False)
+    assert cached == plain
+
+
+def _centers_spanning(length, memory):
+    centers = (torch.arange(length) * (memory - 1) // (length - 1)).clamp(0, memory - 1)
+    return centers.view(1, length)
+
+
+def test_v2_sdpa_and_gather_windows_agree():
+    """The chunked-SDPA and per-query-gather kernels compute the same softmax over the same keys."""
+    from vc4k.v2.attention import _window_gather, _window_sdpa
+
+    attention = nn.MultiheadAttention(16, 2, dropout=0.0, batch_first=True)
+    batch, heads, length, memory, dim, band = 1, 2, 200, 300, 8, 5
+    q = torch.randn(batch, heads, length, dim)
+    k = torch.randn(batch, heads, memory, dim)
+    v = torch.randn(batch, heads, memory, dim)
+    # Centres span the whole memory, so both clamps and both band edges are exercised.
+    centers = _centers_spanning(length, memory)
+    gather = _window_gather(attention, q, k, v, centers, band, attention.out_proj)
+    sdpa = _window_sdpa(attention, q, k, v, centers, band, attention.out_proj)
+    assert torch.allclose(gather, sdpa, atol=1e-5)
+
+
+def test_v2_sdpa_path_ignores_keys_outside_the_band():
+    from vc4k.v2.attention import _window_sdpa
+
+    attention = nn.MultiheadAttention(16, 2, dropout=0.0, batch_first=True)
+    length, memory, band = 160, 240, 4
+    q = torch.randn(1, 2, length, 8)
+    memory_tensor = torch.randn(1, 2, memory, 8)
+    centers = ((torch.arange(length) // 2) + 20).clamp(0, memory - 1).view(1, length)
+    base = _window_sdpa(attention, q, memory_tensor, memory_tensor, centers, band,
+                        attention.out_proj)
+    # Every key at least band+1 away from every centre must be irrelevant.
+    distance = (torch.arange(memory).view(1, -1) - centers.view(-1, 1)).abs()
+    far = memory_tensor.clone()
+    far[:, :, (distance > band).all(dim=0)] += 100.0
+    assert torch.allclose(
+        base,
+        _window_sdpa(attention, q, far, far, centers, band, attention.out_proj),
+        atol=1e-5)
+
+
+def test_v2_banded_cross_attention_dispatches_to_sdpa_for_long_rows(monkeypatch):
+    from vc4k.v2 import attention as attention_module
+
+    used = []
+    original = attention_module._window_sdpa
+    monkeypatch.setattr(attention_module, "_window_sdpa",
+                        lambda *a, **k: used.append(True) or original(*a, **k))
+    attention = nn.MultiheadAttention(16, 2, dropout=0.0, batch_first=True)
+    length = attention_module._SDPA_MIN_ROWS
+    query = torch.randn(1, length, 16)
+    memory = torch.randn(1, 120, 16)
+    centers = _centers_spanning(length, 120)
+    banded_cross_attention(attention, query, memory, memory, centers, 4)
+    assert used, "long row counts must use the chunked SDPA path"
+

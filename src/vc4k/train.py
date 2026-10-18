@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 
 from .dataset import Example
-from .model import STATE_CLASSES, VC4KModel
+from .model import STATE_CLASSES, VC4KModel, joint_state_index_tensor, joint_class_weight
 from .tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_TAIL, NONE, R
 
 
@@ -56,7 +56,9 @@ def alignment_index(example: Example, head_target: torch.Tensor, conv_stride: in
     running count of BAR targets up to t; its in-bar token is pos // conv_stride, matching the
     per-bar mean-pool boundaries in VC4KModel.encode. A BAR target points at the first audio
     token of the bar it opens. Rows whose target falls past the audio (e.g. the closing BAR) are
-    dropped via `valid`. Returns (center, valid), or None when there is no alignment to impose.
+    dropped via `valid`. Returns (center, valid, bar) -- bar is the per-row content-bar index,
+    used to put the summary-target mass on the row's own bar -- or None when there is nothing to
+    impose.
     """
     bar_slots = example.bar_slots
     if not bar_slots:
@@ -74,16 +76,20 @@ def alignment_index(example: Example, head_target: torch.Tensor, conv_stride: in
     bar_clamped = bar.clamp(max=len(offset) - 1)
     center = offset_t[bar_clamped] + pos
     valid = (bar < len(offset)) & (center < audio_len)
-    return center, valid
+    return center, valid, bar
 
 
-def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, device):
-    """Cross-entropy between cross-attention and a Gaussian target at the row's true slot.
+def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, device,
+                             summary_mass: float = 0.0, summary_center=None):
+    """Cross-entropy between cross-attention and a target over the whole memory.
 
-    The target is a normalised Gaussian over the audio tokens centred on the row's true token and
-    carries no mass on the per-bar summaries, so the loss also asks the summaries to stop
-    absorbing attention. audio_len is the number of audio tokens, i.e. the memory length minus
-    the summaries. Each decoder layer is supervised with the same target and the losses averaged.
+    The target is a normalised Gaussian over the audio tokens centred on the row's true token.
+    summary_mass is the share of target mass spread uniformly over the per-bar summaries; the
+    historic 0.0 puts none there, which -- because the loss was scored on a softmax slice -- drives
+    their attention to exactly zero (STYLE-AUDIT.md 1). With summary_mass > 0, attending to a
+    summary is no longer a loss increase, so the decoder can keep the local alignment and use the
+    global context. audio_len is the number of audio tokens (memory length minus summaries). Each
+    decoder layer is supervised with the same target and the losses averaged.
     """
     if not attn_layers or center is None or not bool(valid.any()):
         return torch.zeros((), device=device)
@@ -91,9 +97,29 @@ def attention_alignment_loss(attn_layers, center, valid, audio_len, sigma, devic
     chosen = center[valid].float().unsqueeze(1)
     target = torch.exp(-0.5 * ((tokens.unsqueeze(0) - chosen) / sigma) ** 2)
     target = target / target.sum(dim=1, keepdim=True).clamp_min(1e-9)
+    n_summaries = attn_layers[0].shape[-1] - audio_len
+    if n_summaries > 0:
+        pad = target.new_zeros((target.shape[0], n_summaries))
+        if summary_mass > 0.0:
+            target = target * (1.0 - summary_mass)
+            if summary_center is None:
+                # Uniform over every bar: this is what the B1 arm did, and it teaches a spread over
+                # all summaries -- a global average that is invariant to which bar is which (the
+                # measured sink). Kept as the fallback.
+                pad.fill_(summary_mass / n_summaries)
+            else:
+                # Put the mass on the row's OWN bar (0.6) and its neighbours (0.2 each), so the
+                # decoder has to read the bar-specific summary rather than a constant average.
+                own = summary_center.clamp(0, n_summaries - 1).unsqueeze(1)
+                pad.scatter_add_(1, own, torch.full_like(own, summary_mass * 0.6, dtype=pad.dtype))
+                for delta, share in ((-1, 0.2), (1, 0.2)):
+                    shifted = (summary_center + delta).clamp(0, n_summaries - 1).unsqueeze(1)
+                    pad.scatter_add_(
+                        1, shifted, torch.full_like(shifted, summary_mass * share, dtype=pad.dtype))
+        target = torch.cat([target, pad], dim=1)
     losses = []
     for attn in attn_layers:
-        q = attn[0][valid][:, :audio_len].float().clamp_min(1e-9)
+        q = attn[0][valid].float().clamp_min(1e-9)
         losses.append(-(target * torch.log(q)).sum(dim=1).mean())
     return torch.stack(losses).mean()
 
@@ -197,6 +223,7 @@ def batch_loss(
     difficulty_dropout: float = 0.0,
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
+    align_summary_mass: float = 0.0,
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
@@ -241,6 +268,8 @@ def batch_loss(
         difficulty,
         memory=memory,
         band=band,
+        meter=example.meter,
+        bar_slots=example.bar_slots,
         return_attn=align_weight > 0.0,
     )
     if align_weight > 0.0:
@@ -266,11 +295,22 @@ def batch_loss(
         pos_loss = torch.zeros((), device=device)
     head_loss = struct_loss + pos_loss
     if bool(is_pos.any()):
-        state_loss = F.cross_entropy(
-            state_logits[is_pos].reshape(-1, STATE_CLASSES),
-            state_target[is_pos].reshape(-1),
-            weight=state_weight,
-        )
+        if model.state_head == "joint":
+            weight = joint_class_weight(state_weight) if state_weight is not None else None
+            # The joint CE is a sum over the four columns, while the independent head's CE is a
+            # mean over cells; divide by COLUMNS so the two objectives have the same scale (at the
+            # product initialisation the two losses are then exactly equal).
+            state_loss = F.cross_entropy(
+                state_logits[is_pos],
+                joint_state_index_tensor(state_target[is_pos]),
+                weight=weight,
+            ) / state_target.shape[-1]
+        else:
+            state_loss = F.cross_entropy(
+                state_logits[is_pos].reshape(-1, STATE_CLASSES),
+                state_target[is_pos].reshape(-1),
+                weight=state_weight,
+            )
     else:
         state_loss = torch.zeros((), device=device)
     density_loss = torch.zeros((), device=device)
@@ -283,13 +323,18 @@ def batch_loss(
             predicted = model.bar_count_out(summaries[0, :count]).squeeze(-1)
             density_loss = F.smooth_l1_loss(predicted, log_counts)
     align_loss = torch.zeros((), device=device)
-    if align_weight and summaries is not None and attn is not None:
-        audio_len = memory.shape[1] - summaries.shape[1]
+    if align_weight and attn is not None:
+        # Works with or without summaries: when encode returns none, the audio is the whole memory
+        # and the alignment target is audio-only (so a no-summary arm keeps the same supervision).
+        n_summaries = summaries.shape[1] if summaries is not None else 0
+        audio_len = memory.shape[1] - n_summaries
         target = alignment_index(example, head_target, model.conv_stride, audio_len, device)
         if target is not None:
-            center, valid = target
+            center, valid, bar = target
             align_loss = attention_alignment_loss(
-                attn, center, valid, audio_len, align_sigma, device
+                attn, center, valid, audio_len, align_sigma, device,
+                summary_mass=align_summary_mass,
+                summary_center=bar[valid],
             )
     onset_loss = torch.zeros((), device=device)
     if onset_weight and example.bar_onset_prior and bool(is_pos.any()):
@@ -299,19 +344,24 @@ def batch_loss(
         onset_loss = onset_prior_loss(
             pos_logits[is_pos], bar_index, example.bar_onset_prior, weight=pos_weight
         )
+    # Auxiliary per-column state losses always see per-column distributions; for a joint head that
+    # is the log-marginal, so softmax over it recovers the column marginals exactly.
+    aux_state = state_logits
+    if model.state_head == "joint" and (chord_weight or jack_weight or tail_weight):
+        aux_state = model.state_marginal_logits(state_logits)
     chord_loss = torch.zeros((), device=device)
     if chord_weight and bool(is_pos.any()):
-        chord_loss = chord_count_loss(state_logits[is_pos], state_target[is_pos])
+        chord_loss = chord_count_loss(aux_state[is_pos], state_target[is_pos])
     jack_loss = torch.zeros((), device=device)
     if jack_weight and bool(is_pos.any()):
         # Absolute grid slot of each POS row: bar index * grid-per-bar + in-bar position.
         bar = torch.cumsum((head_target == HEAD_BAR).long(), dim=0)[is_pos]
         pos = head_target[is_pos] - HEAD_POS_BASE
         slots = bar * (R * (example.meter or 4)) + pos
-        jack_loss = jack_penalty(state_logits[is_pos], state_target[is_pos], slots)
+        jack_loss = jack_penalty(aux_state[is_pos], state_target[is_pos], slots)
     tail_loss = torch.zeros((), device=device)
     if tail_weight and bool(is_pos.any()):
-        tail_loss = hold_tail_loss(state_logits[is_pos], state_target[is_pos])
+        tail_loss = hold_tail_loss(aux_state[is_pos], state_target[is_pos])
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss
              + chord_weight * chord_loss + jack_weight * jack_loss
@@ -369,8 +419,21 @@ def build_model(
     max_tokens: int = 16384,
     difficulty_in_decoder: bool = True,
     head_mode: str = "factored",
+    state_head: str = "independent",
+    use_summaries: bool = True,
     time_embed: bool = False,
+    model_version: str = "v1",
+    cross_band: int = 32,
 ) -> VC4KModel:
+    if model_version == "v2":
+        from .v2 import V2Model
+        return V2Model(
+            n_mels=n_mels, d_model=d_model, nhead=nhead, enc_layers=enc_layers,
+            dec_layers=dec_layers, conv_stride=conv_stride, stem_strides=stem_strides,
+            dropout=dropout, attention=attention, max_bars=max_bars,
+            max_audio_tokens=max_audio_tokens, max_tokens=max_tokens,
+            difficulty_in_decoder=difficulty_in_decoder, head_mode=head_mode,
+            state_head=state_head, cross_band=cross_band, time_embed=time_embed)
     return VC4KModel(
         n_mels=n_mels,
         d_model=d_model,
@@ -386,6 +449,8 @@ def build_model(
         max_tokens=max_tokens,
         difficulty_in_decoder=difficulty_in_decoder,
         head_mode=head_mode,
+        state_head=state_head,
+        use_summaries=use_summaries,
         time_embed=time_embed,
     )
 
@@ -412,6 +477,7 @@ def train_steps(
     difficulty_dropout: float = 0.0,
     align_weight: float = 0.0,
     align_sigma: float = 1.5,
+    align_summary_mass: float = 0.0,
     onset_weight: float = 0.0,
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
@@ -448,6 +514,7 @@ def train_steps(
                     state_weight=state_weight,
                     aux_weight=aux_weight, difficulty_dropout=difficulty_dropout,
                     align_weight=align_weight, align_sigma=align_sigma,
+                    align_summary_mass=align_summary_mass,
                     onset_weight=onset_weight, chord_weight=chord_weight,
                     jack_weight=jack_weight, tail_weight=tail_weight,
                     generator=generator,

@@ -42,8 +42,74 @@ from .tokenizer import (
 logger = logging.getLogger(__name__)
 
 STATE_CLASSES = 5
+# A joint state head predicts the four column states in one 5^4-way softmax, so sampling draws the
+# chord shape from the joint instead of the product of the four per-column marginals -- the
+# independent head's failure mode (nearly uniform chord shapes at temperature; STYLE-AUDIT.md 2).
+STATE_JOINT = STATE_CLASSES ** COLUMNS
 MAX_METER = 16
 MAX_POS = R * MAX_METER
+
+
+def joint_state_index(states) -> int:
+    """(s0, s1, s2, s3) -> joint class id (row-major over the columns)."""
+    index = 0
+    for state in states:
+        index = index * STATE_CLASSES + int(state)
+    return index
+
+
+def joint_state_tuple(index: int) -> list:
+    """Inverse of joint_state_index."""
+    states = [0] * COLUMNS
+    for column in range(COLUMNS - 1, -1, -1):
+        states[column] = index % STATE_CLASSES
+        index //= STATE_CLASSES
+    return states
+
+
+def joint_state_index_tensor(states: torch.Tensor) -> torch.Tensor:
+    """[N, COLUMNS] long states -> [N] joint class ids (vectorised)."""
+    index = torch.zeros(states.shape[0], dtype=torch.long, device=states.device)
+    for column in range(COLUMNS):
+        index = index * STATE_CLASSES + states[:, column].long()
+    return index
+
+
+def joint_class_weight(weight: torch.Tensor) -> torch.Tensor:
+    """Expand a [STATE_CLASSES] per-class weight to the [STATE_JOINT] joint classes.
+
+    A per-(column,state) prior becomes a product over columns, so subtracting its log adjusts the
+    joint logits exactly as the per-column adjustment did for the independent head.
+    """
+    columns = weight.view(1, STATE_CLASSES).expand(COLUMNS, STATE_CLASSES)
+    out = torch.ones(STATE_JOINT, device=weight.device, dtype=weight.dtype)
+    for index in range(STATE_JOINT):
+        states = joint_state_tuple(index)
+        for column in range(COLUMNS):
+            out[index] = out[index] * columns[column, states[column]]
+    return out
+
+
+def init_joint_head_from_independent(model, state) -> None:
+    """Warm-start a joint state head from an independent one as the product distribution.
+
+    softmax over Z[(s0,s1,s2,s3)] = sum_c z[c, s_c] factorises exactly into the product of the four
+    per-column softmaxes, so the joint model starts from the same row distribution the independent
+    checkpoint had; training can then only improve it by learning the true correlations.
+    """
+    if model.state_head != "joint" or "state_out.weight" not in state:
+        raise ValueError("needs a joint model and a checkpoint with a state_out head")
+    weight = state["state_out.weight"]           # [COLUMNS * STATE_CLASSES, d_model]
+    bias = state["state_out.bias"]
+    joint_weight = torch.empty(STATE_JOINT, weight.shape[1], dtype=weight.dtype)
+    joint_bias = torch.empty(STATE_JOINT, dtype=bias.dtype)
+    for index in range(STATE_JOINT):
+        states = joint_state_tuple(index)
+        joint_weight[index] = sum(weight[c * STATE_CLASSES + states[c]] for c in range(COLUMNS))
+        joint_bias[index] = sum(bias[c * STATE_CLASSES + states[c]] for c in range(COLUMNS))
+    with torch.no_grad():
+        model.state_joint_out.weight.copy_(joint_weight)
+        model.state_joint_out.bias.copy_(joint_bias)
 
 
 class _DecoderKVCache:
@@ -193,16 +259,23 @@ def encoder_mask_with_summaries(audio_len: int, n_bars: int, band: int, device) 
     return mask
 
 
-def load_state(model, state) -> None:
+def load_state(model, state, *, allow_state_head: bool = False) -> None:
     """Load a checkpoint state dict, tolerating the training-only auxiliary density head.
 
     Checkpoints written before the aux head existed have no bar_count_out weights. That head is only
-    used by the training loss (and only when aux_weight > 0), so its absence is safe. Any other
-    missing or unexpected key is a real mismatch and raises.
+    used by the training loss (and only when aux_weight > 0), so its absence is safe. With
+    allow_state_head a state head of the other kind (independent vs joint) is also skipped, which the
+    --init-from path uses before converting the weights; any other missing/unexpected key raises.
     """
     missing, unexpected = model.load_state_dict(state, strict=False)
     allowed = {"bar_count_out.weight", "bar_count_out.bias"}
+    if allow_state_head:
+        allowed |= {"state_out.weight", "state_out.bias",
+                    "state_joint_out.weight", "state_joint_out.bias"}
     leftover = sorted(set(missing) - allowed)
+    if allow_state_head:
+        # The old head's keys are expected-but-unused, not a mismatch.
+        unexpected = sorted(set(unexpected) - allowed)
     if leftover or unexpected:
         raise RuntimeError(
             "checkpoint does not match the model: missing={} unexpected={}".format(
@@ -230,12 +303,15 @@ class VC4KModel(nn.Module):
         max_tokens: int = 16384,
         difficulty_in_decoder: bool = True,
         head_mode: str = "factored",
+        state_head: str = "independent",
+        use_summaries: bool = True,
         time_embed: bool = False,
     ):
         super().__init__()
         if attention not in ("banded", "dense"):
             raise ValueError("attention must be 'banded' or 'dense'")
         self.attention = attention
+        self.model_version = "v1"
         self.max_pos = max_pos
         head_vocab = HEAD_POS_BASE + max_pos
         self.head_vocab = head_vocab
@@ -259,6 +335,7 @@ class VC4KModel(nn.Module):
         # two tables give it the bar index and the in-bar subdivision directly. In-bar index max_pos
         # is reserved for a BAR row. Off by default so pre-ISS-27 checkpoints still load; the next
         # full run turns it on.
+        self.use_summaries = bool(use_summaries)
         self.time_embed = time_embed
         if time_embed:
             self.dec_bar_pos = nn.Embedding(max_bars, d_model)
@@ -279,7 +356,15 @@ class VC4KModel(nn.Module):
         else:
             self.struct_out = nn.Linear(d_model, 2)
             self.pos_out = nn.Linear(d_model, max_pos)
-        self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
+        # State head. "independent" is the historic four 5-way softmaxes; "joint" is one
+        # 5^4-way softmax over the four column states, so sampling keeps their correlation.
+        if state_head not in ("independent", "joint"):
+            raise ValueError("state_head must be 'independent' or 'joint'")
+        self.state_head = state_head
+        if state_head == "joint":
+            self.state_joint_out = nn.Linear(d_model, STATE_JOINT)
+        else:
+            self.state_out = nn.Linear(d_model, COLUMNS * STATE_CLASSES)
         # Auxiliary head: predict log1p(notes in bar) from the bar summary (before bar_pos is
         # added, so it cannot read the bar index instead of the audio). This forces the encoder
         # to represent *where the music is active*, which cross-attention can then use.
@@ -344,7 +429,7 @@ class VC4KModel(nn.Module):
 
         # Local band + one global summary token per bar. bar_slots gives each bar's mel slots
         # (R * meter), so meter changes work; without it we assume one constant meter.
-        if enc_band is not None and (bar_slots or meter):
+        if self.use_summaries and enc_band is not None and (bar_slots or meter):
             if bar_slots:
                 # A bar shorter than one stem token would mean-pool an empty slice -> NaN, so drop
                 # those bars instead of letting a NaN reach the encoder.
@@ -436,7 +521,7 @@ class VC4KModel(nn.Module):
             x = self.dec(x, memory, tgt_mask=causal)
             attn = None
         struct_logits, pos_logits = self._head_logits(x)
-        state_logits = self.state_out(x).view(batch, length, COLUMNS, STATE_CLASSES)
+        state_logits = self._state_logits(x)
         if return_attn:
             return struct_logits, pos_logits, state_logits, attn
         return struct_logits, pos_logits, state_logits
@@ -456,6 +541,57 @@ class VC4KModel(nn.Module):
             )
             return struct, joint[..., 1:]
         return self.struct_out(x), self.pos_out(x)
+
+    def _state_logits(self, x: torch.Tensor) -> torch.Tensor:
+        """Per-key state logits.
+
+        Independent head: [batch, length, COLUMNS, STATE_CLASSES]. Joint head:
+        [batch, length, STATE_JOINT], a single softmax over the four column states together.
+        """
+        if self.state_head == "joint":
+            return self.state_joint_out(x)
+        return self.state_out(x).view(*x.shape[:2], COLUMNS, STATE_CLASSES)
+
+    def state_marginal_logits(self, joint_logits: torch.Tensor) -> torch.Tensor:
+        """Per-column log-marginals of a joint head, shaped [..., COLUMNS, STATE_CLASSES].
+
+        The auxiliary state losses (chord count, jack, hold tail) work on per-column distributions;
+        log-softmax over these log-marginals recovers the true marginals of the joint.
+        """
+        probs = torch.softmax(joint_logits.float(), dim=-1).view(
+            *joint_logits.shape[:-1], STATE_CLASSES, STATE_CLASSES, STATE_CLASSES, STATE_CLASSES
+        )
+        marginals = torch.stack([
+            probs.sum(dim=(-3, -2, -1)),
+            probs.sum(dim=(-4, -2, -1)),
+            probs.sum(dim=(-4, -3, -1)),
+            probs.sum(dim=(-4, -3, -2)),
+        ], dim=-2)
+        return torch.log(marginals.clamp_min(1e-9))
+
+    @staticmethod
+    def _joint_legal(open_holds, device) -> torch.Tensor:
+        """[STATE_JOINT] bool: legal joint states for a POS row given the currently open holds.
+
+        Each open column may only continue (HOLD_BODY/HOLD_TAIL) and each closed column may only
+        start (NONE/TAP/HOLD_HEAD); the all-NONE state is illegal because a POS row must carry at
+        least one note (matching the independent head's post-hoc fix).
+        """
+        col_ok = torch.ones(COLUMNS, STATE_CLASSES, dtype=torch.bool, device=device)
+        for column in range(COLUMNS):
+            if column in open_holds:
+                col_ok[column, NONE] = False
+                col_ok[column, TAP] = False
+                col_ok[column, HOLD_HEAD] = False
+            else:
+                col_ok[column, HOLD_BODY] = False
+                col_ok[column, HOLD_TAIL] = False
+        legal = (col_ok[0].view(STATE_CLASSES, 1, 1, 1)
+                 & col_ok[1].view(1, STATE_CLASSES, 1, 1)
+                 & col_ok[2].view(1, 1, STATE_CLASSES, 1)
+                 & col_ok[3].view(1, 1, 1, STATE_CLASSES)).reshape(STATE_JOINT)
+        legal[0] = False
+        return legal
 
     @staticmethod
     def head_factors(struct_logits, pos_logits, struct_log=None, pos_log=None):
@@ -648,6 +784,10 @@ class VC4KModel(nn.Module):
         self, state_logits, open_holds, sampling, temperature, top_k, generator, state_log=None
     ):
         """Per-key states for one POS row, with the hold-transition mask (ISSUE-RECORD ISS-09)."""
+        if self.state_head == "joint":
+            return self._pick_states_joint(
+                state_logits, open_holds, sampling, temperature, top_k, generator, state_log
+            )
         states = state_logits[0, -1].clone()
         if state_log is not None:
             states = states - state_log
@@ -671,6 +811,25 @@ class VC4KModel(nn.Module):
             key = int(row.max(dim=-1).values.argmax())
             best[key] = int(row[key].argmax())
         return best
+
+    def _pick_states_joint(
+        self, state_logits, open_holds, sampling, temperature, top_k, generator, state_log=None
+    ):
+        """One draw from the 5^4-way joint state softmax, masked to the legal hold transitions.
+
+        This is the point of the joint head: the four column states are drawn together, so the
+        sampled chord shape comes from the joint rather than the product of four marginals.
+        """
+        joint = state_logits[0, -1].clone()
+        if state_log is not None:
+            joint = joint - state_log
+        legal = self._joint_legal(open_holds, joint.device)
+        joint = joint.masked_fill(~legal, float("-inf"))
+        if sampling:
+            index = self._sample(joint, temperature, top_k, generator)
+        else:
+            index = int(joint.argmax())
+        return joint_state_tuple(index)
 
     def _pick_next_marginal(
         self,
@@ -789,7 +948,8 @@ class VC4KModel(nn.Module):
             if pos_weight is not None:
                 pos_log = torch.log(pos_weight.clamp_min(1e-8))
             if state_weight is not None:
-                state_log = torch.log(state_weight.clamp_min(1e-8))
+                weight = joint_class_weight(state_weight) if self.state_head == "joint" else state_weight
+                state_log = torch.log(weight.clamp_min(1e-8))
         if role_decode not in ("marginal", "joint"):
             raise ValueError("role_decode must be 'marginal' or 'joint'")
         decode = self._generate_cached if use_cache else self._generate_uncached
@@ -908,7 +1068,7 @@ class VC4KModel(nn.Module):
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)
             struct_logits, pos_logits = self._head_logits(x)
-            state_logits = self.state_out(x).view(1, 1, COLUMNS, STATE_CLASSES)
+            state_logits = self._state_logits(x)
             if role_decode == "marginal":
                 struct_lp, pos_lp = self.head_factors(
                     struct_logits, pos_logits, struct_log, pos_log
