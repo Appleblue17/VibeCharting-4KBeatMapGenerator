@@ -24,12 +24,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from vc4k.audio import log_mel_for_song
-from vc4k.dataset import bar_slot_spans, crop_mel
+from vc4k.dataset import bar_slot_spans, crop_mel, tokens_by_bar, window_profile
 from vc4k.osu import load, set_format_version
 from vc4k.osu_writer import notes_to_hitobject_lines, replace_hitobjects, strip_online_ids
 from vc4k.osz import package_osz
 from vc4k.timing import TimingSchedule
-from vc4k.tokenizer import R, decode_notes, first_bar_of, from_ids
+from vc4k.tokenizer import R, decode_notes, encode_tokens, first_bar_of, from_ids
 from vc4k.samples import find_audio, parse_stem_strides, read_difficulty
 from vc4k.model import load_state
 from vc4k.train import build_model, resolve_device
@@ -55,6 +55,11 @@ def main() -> int:
     parser.add_argument("--osz-dir", default=None, help="also package an importable .osz here")
     parser.add_argument("--attention", default=None, choices=("banded", "dense"),
                         help="override the checkpoint's attention mode")
+    parser.add_argument("--plan-mode", default="predicted",
+                        choices=("predicted", "zero", "mean", "rolled", "oracle"),
+                        help="diagnostic intervention on the plan vector: predicted (default), "
+                             "zero, the window mean, windows rolled by one, or the human profile")
+
     parser.add_argument("--temperature", type=float, default=1.0,
                         help="sampling temperature (0 = greedy argmax). Greedy collapses to a "
                              "coarse-grid template, so sampling is the default for inference")
@@ -112,6 +117,7 @@ def main() -> int:
         cross_band=config.get("cross_band", 32),
         rope=config.get("rope", False),
         plan_window_bars=config.get("plan_window_bars", 0),
+        plan_inject=config.get("plan_inject", "hidden"),
     )
     load_state(model, state)
     model.to(args.device)
@@ -158,6 +164,30 @@ def main() -> int:
     notes = []
     seen = set()
 
+    def plan_for(crop, bar_slots, start, meter):
+        """Plan vector for one decode, possibly intervened on (diagnostic only)."""
+        if getattr(model, "plan_window_bars", 0) <= 0:
+            return None
+        width = model.plan_window_bars
+        if args.plan_mode == "oracle":
+            by_bar = tokens_by_bar(encode_tokens(beatmap, schedule), first)
+            profile = window_profile(by_bar, start, len(bar_slots), width)
+            return torch.tensor(profile, dtype=torch.float32, device=args.device)[None]
+        crop_tensor = torch.tensor(crop[None], dtype=torch.float32, device=args.device)
+        with torch.no_grad():
+            memory = model.encode(crop_tensor, difficulty_tensor, enc_band=enc_band,
+                                  meter=meter, bar_slots=bar_slots)
+            plan = model.predict_plan(memory, bar_slots)
+        if plan is None:
+            return None
+        if args.plan_mode == "zero":
+            return torch.zeros_like(plan)
+        if args.plan_mode == "mean":
+            return plan.mean(dim=1, keepdim=True).expand_as(plan).contiguous()
+        if args.plan_mode == "rolled":
+            return torch.roll(plan, shifts=1, dims=1)
+        return plan
+
     def collect(tokens, start):
         for note in decode_notes(tokens, schedule, first_bar=start):
             key = (round(note.beat, 6), note.column)
@@ -186,6 +216,7 @@ def main() -> int:
             role_decode=args.role_decode,
             max_hold_beats=max_hold_beats,
             guard_report=guard_report,
+            plan=plan_for(crop, bar_slots, first, schedule.meter_of_bar(first)),
         )
         collect(from_ids(heads, states), first)
         print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))
@@ -213,6 +244,7 @@ def main() -> int:
                 logit_adjust=logit_adjust,
                 max_hold_beats=max_hold_beats,
                 guard_report=guard_report,
+                plan=plan_for(crop, bar_slots, start, meter),
             )
             collect(from_ids(heads, states), start)
             print("  bar {:5d}  notes {}".format(start, len(notes)))

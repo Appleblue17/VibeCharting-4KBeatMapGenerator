@@ -194,6 +194,42 @@ def jack_penalty(state_logits, state_target, slots, max_gap=12):
 
 
 
+def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profile,
+                    n_bars, device):
+    """Moment matching of the realised density against the window plan (v4a.1 A2).
+
+    Rows: the expected number of POS rows in a window is the sum of P(POS) over that window's
+    decoder steps. Cells: each POS row contributes P(POS) * E[active columns] from the state
+    head. Both are differentiable, so this trains the decoder to *realise* the plan rather than
+    merely predict it. Compared in the plan's normalised space (log1p/scale), which is where the
+    regression target lives.
+    """
+    if not plan_profile or model.plan_window_bars <= 0:
+        return torch.zeros((), device=device)
+    windows = len(plan_profile)
+    width = model.plan_window_bars
+    bar = (torch.cumsum((head_target == HEAD_BAR).long(), dim=0) - 1).clamp_min(0)
+    window = (bar // width).clamp(max=windows - 1)
+    p_pos = F.softmax(struct_logits.float(), dim=-1)[:, 1]
+    if model.state_head == "joint":
+        p_state = F.softmax(state_logits.float(), dim=-1)
+        expected_k = (p_state * model.plan_state_k.unsqueeze(0)).sum(dim=-1)
+    else:
+        p_state = F.softmax(state_logits.float(), dim=-1)
+        expected_k = (1.0 - p_state[..., NONE]).sum(dim=-1)
+    rows = torch.zeros(windows, device=device).index_add(0, window, p_pos)
+    cells = torch.zeros(windows, device=device).index_add(0, window, p_pos * expected_k)
+    bars = torch.tensor(
+        [min(width, n_bars - index * width) for index in range(windows)],
+        dtype=torch.float32, device=device,
+    ).clamp_min(1.0)
+    target = torch.tensor(plan_profile, dtype=torch.float32, device=device)
+    rows_per_bar = rows / bars
+    cells_per_row = cells / rows.clamp_min(1e-6)
+    return (F.huber_loss(torch.log1p(rows_per_bar) / 3.0, target[:, 0], delta=1.0)
+            + F.huber_loss(torch.log1p(cells_per_row), target[:, 1], delta=1.0))
+
+
 def hold_tail_loss(state_logits, state_target):
     # Extra NLL on the HOLD_TAIL class only at columns whose true state is HOLD_TAIL.
     # The shared state CE treats every non-none state alike, so the rare tail can be outvoted by
@@ -231,6 +267,7 @@ def batch_loss(
     plan_weight: float = 0.0,
     plan_teacher_prob: float = 1.0,
     plan_dropout: float = 0.0,
+    match_weight: float = 0.0,
     return_parts: bool = False,
     generator=None,
 ):
@@ -394,12 +431,19 @@ def batch_loss(
     tail_loss = torch.zeros((), device=device)
     if tail_weight and bool(is_pos.any()):
         tail_loss = hold_tail_loss(aux_state[is_pos], state_target[is_pos])
+    match_loss = torch.zeros((), device=device)
+    if match_weight and example.plan_profile:
+        match_loss = plan_match_loss(
+            model, struct_logits, state_logits, head_target, example.plan_profile,
+            example.n_bars, device)
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss
              + chord_weight * chord_loss + jack_weight * jack_loss
-             + tail_weight * tail_loss + plan_weight * plan_loss)
+             + tail_weight * tail_loss + plan_weight * plan_loss
+             + match_weight * match_loss)
     if return_parts:
-        parts = {"plan": float(plan_loss.detach()), "windows": plan_windows}
+        parts = {"plan": float(plan_loss.detach()), "windows": plan_windows,
+                 "match": float(match_loss.detach())}
         return total, float(head_loss.detach()), float(state_loss.detach()), parts
     return total, float(head_loss.detach()), float(state_loss.detach())
 
@@ -461,6 +505,7 @@ def build_model(
     cross_band: int = 32,
     rope: bool = False,
     plan_window_bars: int = 0,
+    plan_inject: str = "hidden",
 ) -> VC4KModel:
     if model_version == "v2":
         from .v2 import V2Model
@@ -471,7 +516,7 @@ def build_model(
             max_audio_tokens=max_audio_tokens, max_tokens=max_tokens,
             difficulty_in_decoder=difficulty_in_decoder, head_mode=head_mode,
             state_head=state_head, cross_band=cross_band, time_embed=time_embed, rope=rope,
-            plan_window_bars=plan_window_bars)
+            plan_window_bars=plan_window_bars, plan_inject=plan_inject)
     return VC4KModel(
         n_mels=n_mels,
         d_model=d_model,
@@ -492,6 +537,7 @@ def build_model(
         time_embed=time_embed,
         rope=rope,
         plan_window_bars=plan_window_bars,
+        plan_inject=plan_inject,
     )
 
 
@@ -525,6 +571,7 @@ def train_steps(
     plan_weight: float = 0.0,
     plan_teacher_steps: int = 0,
     plan_dropout: float = 0.0,
+    match_weight: float = 0.0,
     sample_weights: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
@@ -547,6 +594,7 @@ def train_steps(
         total = head = state = 0.0
         plan_total = 0.0
         plan_windows = 0
+        match_total = 0.0
         # Plan teacher forcing decays linearly from the gold profile to the prediction over
         # plan_teacher_steps, then stays at the prediction (the inference-time regime).
         plan_teacher_prob = 0.0
@@ -568,7 +616,7 @@ def train_steps(
                     onset_weight=onset_weight, chord_weight=chord_weight,
                     jack_weight=jack_weight, tail_weight=tail_weight,
                     plan_weight=plan_weight, plan_teacher_prob=plan_teacher_prob,
-                    plan_dropout=plan_dropout, return_parts=True,
+                    plan_dropout=plan_dropout, match_weight=match_weight, return_parts=True,
                     generator=generator,
                 )
             scaled = micro_total / accum
@@ -581,6 +629,7 @@ def train_steps(
             state += micro_state / accum
             plan_total += parts["plan"] / accum
             plan_windows += parts["windows"]
+            match_total += parts["match"] / accum
         if scaler:
             scaler.step(optimizer)
             scaler.update()
@@ -589,7 +638,7 @@ def train_steps(
         history.append(total)
         if on_step is not None:
             on_step(step + 1, total, head, state, optimizer,
-                    {"plan": plan_total, "windows": plan_windows})
+                    {"plan": plan_total, "windows": plan_windows, "match": match_total})
     return history
 
 

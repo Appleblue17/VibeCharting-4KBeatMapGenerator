@@ -332,6 +332,12 @@ def main() -> int:
     parser.add_argument("--plan-dropout", type=float, default=0.1,
                         help="chance of zeroing the plan vector for a training example, so the "
                              "audio-only path stays alive")
+    parser.add_argument("--plan-inject", default="hidden", choices=("hidden", "logits"),
+                        help="where the plan acts: the decoder hidden state (v4a) or the "
+                             "BAR/POS and state decision logits (v4a.1)")
+    parser.add_argument("--plan-match-weight", type=float, default=0.0,
+                        help="weight of the moment-matching loss: expected rows/cells from the "
+                             "decoder's own probabilities against the plan (0 = off)")
     parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="also add the difficulty bias to every decoder row; "
@@ -522,6 +528,8 @@ def main() -> int:
             args.rope = bool(resume_checkpoint.get("config", {}).get("rope", args.rope))
             args.plan_window_bars = int(resume_checkpoint.get("config", {}).get(
                 "plan_window_bars", args.plan_window_bars))
+            args.plan_inject = resume_checkpoint.get("config", {}).get(
+                "plan_inject", args.plan_inject)
 
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
@@ -550,6 +558,7 @@ def main() -> int:
             cross_band=config.get("cross_band", 32),
             rope=config.get("rope", False),
             plan_window_bars=config.get("plan_window_bars", 0),
+            plan_inject=config.get("plan_inject", "hidden"),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -572,6 +581,7 @@ def main() -> int:
             cross_band=args.cross_band,
             rope=args.rope,
             plan_window_bars=args.plan_window_bars,
+            plan_inject=args.plan_inject,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
@@ -626,12 +636,15 @@ def main() -> int:
             with log_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(
                     {"step": step, "loss": total, "head": head, "state": state,
-                     "plan": parts.get("plan", 0.0), "windows": parts.get("windows", 0)}
+                     "plan": parts.get("plan", 0.0), "windows": parts.get("windows", 0),
+                     "match": parts.get("match", 0.0)}
                 ) + "\n")
             if step == start_step + 1 or step % args.log_every == 0:
                 extra = ""
                 if args.plan_weight > 0.0:
                     extra = "  plan {:.4f}".format(parts.get("plan", 0.0))
+                if args.plan_match_weight > 0.0:
+                    extra += "  match {:.4f}".format(parts.get("match", 0.0))
                 print("  step {:6d}  loss {:.4f}  head {:.4f}  state {:.4f}{}  ({:.0f}s)".format(
                     step, total, head, state, extra, time.time() - began), flush=True)
             if args.save_every and step % args.save_every == 0:
@@ -670,7 +683,7 @@ def main() -> int:
             onset_weight=args.onset_weight, chord_weight=args.chord_weight,
             jack_weight=args.jack_weight, tail_weight=args.tail_weight,
             plan_weight=args.plan_weight, plan_teacher_steps=args.plan_teacher_steps,
-            plan_dropout=args.plan_dropout,
+            plan_dropout=args.plan_dropout, match_weight=args.plan_match_weight,
             sample_weights=sample_weights,
         )
         after = mean_loss(

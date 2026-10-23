@@ -144,6 +144,23 @@ def test_plan_weight_requires_a_profile_target():
         batch_loss(model, example, "cpu", band=8, enc_band=64, plan_weight=1.0)
 
 
+def test_plan_match_loss_is_positive_and_differentiable():
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(0).randn(48 * 4 * 4, 80).astype(np.float32)
+    example = whole_song_example(beatmap, schedule, mel, plan_window_bars=2)
+    model = build_model(d_model=16, nhead=4, enc_layers=1, dec_layers=1, conv_stride=4,
+                        n_mels=80, model_version="v2", plan_window_bars=2,
+                        plan_inject="logits", time_embed=True, use_summaries=False)
+    loss, _, _, parts = batch_loss(
+        model, example, "cpu", band=8, enc_band=64, plan_weight=1.0,
+        match_weight=0.5, return_parts=True)
+    assert parts["match"] > 0.0
+    loss.backward()
+    assert model.struct_out.weight.grad is not None
+    assert model.state_joint_out.weight.grad is not None
+
+
 def test_batch_loss_with_v2_model_backpropagates():
     example = tiny_example()
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,

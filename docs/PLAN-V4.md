@@ -319,3 +319,156 @@ Snapshot probe 13263745 checks whether the final 3000-step checkpoint is past a 
 (four songs, every 500-step snapshot, plus the profile probe). If an earlier snapshot is better on
 1677199 without losing the calibration, the v4a checkpoint should be that one, not step 3000.
 
+
+### 11.1 Re-examination (2026-10-22 evening): is the plan actually doing anything?
+
+Two measurements change the interpretation of the audit above.
+
+**Per-window tracking is not better than v3.** Correlating generated rows/bar with the human
+rows/bar in the same 8-bar windows (`window_density.py`):
+
+| | mean per-song r | songs r>=0.5 | mean \|rows/bar error\| |
+|---|---|---|---|
+| v3 | **0.571** | 20/29 | **2.086** |
+| v4a | 0.537 | 19/29 | 2.327 |
+
+The plan head predicts the human profile well (r 0.90), but the decoded charts track the human
+sections no better than v3 did — if anything slightly worse. So the section-level plan is learned
+but not demonstrably reaching the output.
+
+**The residual star error is note count, not repetition.** Across the 30 songs, the v4a star error
+correlates with:
+
+| feature | r |
+|---|---|
+| notes ratio (v4a/human) | **+0.892** |
+| cells/row diff | +0.689 |
+| rep25 diff | +0.641 |
+| rows/bar diff | +0.635 |
+| jack diff | +0.527 |
+| density_sd diff | +0.477 |
+| one-hand diff | +0.150 |
+| ident_run diff | +0.125 |
+| hold diff | +0.075 |
+
+The two |err|>2 songs are over-dense, not repetitive: 434405 has 1.57x the human note count and
+rows/bar 15.0 vs 10.3 with one-hand 1.5 beats (human 2.5); 1386965 has 1.47x notes and cells/row
+1.94 vs 1.50. So "the model is hard because it locks a hand" is not the explanation here.
+
+**Shoujo is the mirror image**: 0.66x the human notes, cells/row 1.67 vs 2.38, jack 0.01 vs 0.28.
+Its human chart is jack-heavy; v4a regresses to the corpus-mean texture and under-fills it. The
+plan head's global rows/bar bias is negative (pred 0.660 vs true 0.733 normalised), so Shoujo is an
+extreme of a systematic under-prediction, not a one-off.
+
+These facts leave the plan's causal role unresolved, so two diagnostics run:
+
+- 13265025: five plan interventions on three failing songs (`predicted`, `zero`, `mean`,
+  `rolled`, `oracle`). If `rolled` and `predicted` are identical the decoder ignores the
+  per-window content; if `oracle` moves rows/bar toward the human the head is the bottleneck.
+- 13263745: every 500-step snapshot on the same songs, to see whether step 3000 is past the
+  sweet spot.
+
+A matched **no-plan** fine-tune from v3 (same data, steps, lr, lambda=0) is the missing control for
+attributing the audit gains to the plan rather than to another 3000 steps of training.
+
+
+## 12. v4a.1 A0/A1 result (2026-10-22, 200 steps)
+
+A0 = no plan head (true control), A1 = logit-aligned bias, both 200 steps from v3 on the same
+300-chart subset, evaluated on the three failure songs at T=1.0 seed 0.
+
+**The interface is causally active.** Rolling the plan windows changes the output, unlike v4a:
+
+| song | A1 predicted | A1 rolled | change |
+|---|---|---|---|
+| 1677199 | 3139 | 2788 | -11.2% |
+| 434405 | 664 | 840 | +26.5% |
+| 1386965 | 2647 | 2497 | -5.7% |
+
+**But the direction is wrong on density.** A1 is uniformly sparser than A0 and the human:
+
+| metric (3 songs) | human | A0 | A1 |
+|---|---|---|---|
+| notes | 2636 | 2615 | **2150** |
+| rows/bar | 12.69 | 12.66 | **11.10** |
+| cells/row | 1.726 | 1.689 | **1.494** |
+| jack | 0.101 | 0.167 | **0.048** |
+| one-hand max | 1.4 | **86.5** | **5.5** |
+| ident_run max | - | **320** | **8** |
+| star signed / abs | - | +0.34 / 0.97 | -0.44 / **0.92** |
+
+Two things stand out:
+
+- **A0 is not a neutral control at 200 steps**: it reintroduces a 320-row loop on Shoujo and an
+  86.5-beat one-hand run, worse than v3 (94). A1 suppresses both (8 and 5.5), so the bias (or the
+  plan loss acting on the encoder) is doing something real — but it may be doing it by making the
+  chart sparser (fewer chords), not by allocating density correctly.
+- **A1 under-generates**: 18% fewer notes than the human on this set, with 434405 at 664 vs 1176.
+  The centred bias cannot control the song-level budget by construction, so this is either the
+  decoder adapting to the bias or the plan head being low on these songs. The star errors remain
+  large in both directions.
+
+The window tracking on three songs is inconclusive (A0 mean r +0.10, A1 -0.21, but A1 is better on
+two of the three songs and worse on 434405).
+
+Diagnosis: the logit bias is the right kind of interface — it is used — but A1 alone does not fix
+the allocation because it has no term tying the *realised* counts to the plan, and no song-level
+budget. That is exactly what A2 (L_match + global budget) is for. The eval script was also missing
+`--ours-name pred.osu` in its star call (fixed after the run), so the job printed no star table;
+the numbers above were recomputed from the charts.
+
+
+
+**The injection is effectively dead.** The plan projection stayed at the scale of its zero
+initialisation: after 3000 steps, `plan_proj` has |W| sum 1.167 over 768 entries (mean |w| ~
+1.5e-3) and |b| sum 0.10. The plan vector is O(1), so its additive contribution to each decoder
+dimension is ~5e-3, against token/state/difficulty embeddings of O(1). Snapshot 1000 and 2000 are
+the same (0.75 and 0.98), so this is not a bad final checkpoint. The head itself did learn
+(`plan_out` weight norm 6.6, probe r 0.90): the decoder simply has no incentive to read a signal
+the audio already provides, and a zero-initialised path that must earn its keep never did.
+
+That explains the window-tracking null result and means the audit gains should be attributed to
+the extra 3000-step fine-tune (and the plan loss acting as an encoder regulariser), not to the
+conditioning. The intervention job 13265025 confirms it (section 11.2).
+
+
+### 11.2 Causal intervention: the decoder ignores the plan
+
+Job 13265025 generated three failing songs under five plan interventions (T=1.0, seed 0):
+
+| song | predicted | mean | rolled | zero | oracle |
+|---|---|---|---|---|---|
+| 1677199 | 2745 | 2745 | 2745 | 2821 | 2846 |
+| 434405 | 1847 | 1847 | 1847 | 1751 | 1847 |
+| 1386965 | 3690 | 3690 | 3690 | 3603 | 3316 |
+
+**predicted, mean and rolled are bit-identical** — replacing every window's plan with the global
+mean, or shifting the windows by one, changes nothing. Zero (which keeps only the projection bias)
+changes a few percent, and the oracle human plan changes one song's count and its ident_run
+(7 -> 3). So the per-window plan is not read at all; at most a constant bias survives, and even
+that is marginal.
+
+Scale comparison from the checkpoint:
+
+| tensor | mean abs weight | Frobenius |
+|---|---|---|
+| `plan_proj.weight` (256x3) | 0.00152 | 0.054 |
+| `diff.weight` (difficulty) | 0.25653 | 4.84 |
+| `state_proj.weight` | 0.01879 | 11.89 |
+| `head_emb.weight` | 0.80955 | 450.3 |
+
+The plan's contribution is bounded by ||W||_F * ||p|| ~ 0.064 for a typical ||p|| ~ 1.2, against a
+difficulty bias of order 4.84 * d ~ 20. It is ~0.3% of the difficulty signal, and under fp16
+autocast it is below the resolution of the hidden states.
+
+Conclusion: **the plan head is trained, but the conditioning path is dead**, and the audit gains
+belong to the fine-tune, not to the plan.
+
+Why the earlier checks missed it: the gates tested the head (profile r), not the decoder (does
+changing the plan change the output); the debug logs printed `plan_proj` |W| 0.60 without a scale
+reference; and there was no matched no-plan fine-tune, so the audit's improvement over v3 (which
+had 7,000 fewer steps on this recipe) was attributed to the plan. The missing gate was causal.
+
+
+
+

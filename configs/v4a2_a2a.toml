@@ -1,0 +1,55 @@
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+init_from = "data/vc4k/out/v3.pt"
+cached_only = true
+top_n = 0
+limit = 300
+rank_by = "playcount"
+exclude_sets = "1072867,1128596,1307846,1347618,1359424,1386965,1429714,1557840,1602476,1638216,1677199,1736080,1921040,1925249,1961221,1984411,2019520,2021201,2163301,2170099,2347454,272785,415886,424743,434405,587439,598277,642016,829383,928232"
+seed = 0
+
+model_version = "v2"
+rope = true
+cross_band = 128
+state_head = "joint"
+d_model = 256
+layers = 6
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+amp = true
+max_enc_tokens = 16000
+
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 0.0
+difficulty_reweight_rate = 0.3
+difficulty_reweight_knee = 5.0
+chord_weight = 0.0
+jack_weight = 0.0
+tail_weight = 0.0
+
+lr = 1.0e-4
+accum = 8
+log_every = 25
+val_every = 200
+val_loss_examples = 4
+eval_examples = 0
+steps = 200
+save_every = 100
+snapshot_every = 0
+
+plan_window_bars = 8
+plan_weight = 1.0
+plan_teacher_steps = 100
+plan_dropout = 0.1
+plan_inject = "logits"
+plan_match_weight = 0.5
+out = "data/vc4k/out/v4a2_a2a.pt"

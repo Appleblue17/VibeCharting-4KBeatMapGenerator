@@ -54,6 +54,7 @@ def load_model(checkpoint_path, device):
         cross_band=config.get("cross_band", 32),
         rope=config.get("rope", False),
         plan_window_bars=config.get("plan_window_bars", 0),
+        plan_inject=config.get("plan_inject", "hidden"),
     )
     load_state(model, state)
     model.to(device)

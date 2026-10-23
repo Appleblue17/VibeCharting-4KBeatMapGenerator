@@ -185,6 +185,31 @@ def test_v2_plan_head_shape_and_zero_init_injection():
     assert not torch.allclose(trained[0], predicted[0], atol=1e-4)
 
 
+def test_v2_logit_plan_bias_is_active_at_init_and_centred_per_song():
+    model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                    dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2,
+                    plan_inject="logits")
+    mel = torch.randn(1, 32, 80)
+    heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_POS_BASE + 4, HEAD_BAR]])
+    states = torch.randint(0, 5, (1, 4, 4))
+    constant = torch.tensor([[[0.7, 0.9, 0.1], [0.7, 0.9, 0.1]]])
+    varying = torch.tensor([[[0.6, 0.8, 0.1], [0.9, 1.0, 0.2]]])
+    kwargs = dict(meter=4, bar_slots=[8, 8, 8, 8])
+    with torch.no_grad():
+        flat = model(mel, heads, states, torch.zeros(1, 1), plan=constant, **kwargs)
+        same_shift = model(mel, heads, states, torch.zeros(1, 1),
+                           plan=constant + 0.2, **kwargs)
+        shifted = model(mel, heads, states, torch.zeros(1, 1), plan=varying, **kwargs)
+    # A constant plan is centred to zero: adding a constant level must not change anything.
+    for left, right in zip(flat, same_shift):
+        assert torch.allclose(left, right, atol=1e-6)
+    # A varying plan must move the decision logits, with no training at all.
+    assert not torch.allclose(flat[0], shifted[0], atol=1e-4)
+    assert not torch.allclose(flat[2], shifted[2], atol=1e-4)
+    # Scale starts at 1, so the path is active from step 0.
+    assert model.plan_bias_scale.tolist() == [1.0, 1.0, 1.0]
+
+
 def test_v2_plan_cached_decode_matches_uncached():
     model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
                     dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2)
