@@ -245,6 +245,19 @@ def banded_causal_mask(head_in: torch.Tensor, band: int) -> torch.Tensor:
     return mask
 
 
+def bar_token_offsets(bar_slots: list[int], conv_stride: int) -> list[int]:
+    """Audio-token offset of every bar boundary, in the same rounding as bar_slot_spans.
+
+    offsets[i] is the first audio token of bar i; offsets[-1] is the total token count the spans
+    imply. The encoder's mean-pooled bar summaries use the same arithmetic, so the plan windows
+    and the band centres agree under meter changes and truncated bars (ISSUE-RECORD ISS-03).
+    """
+    offsets = [0]
+    for slots in bar_slots:
+        offsets.append(offsets[-1] + max(int(slots) // conv_stride, 0))
+    return offsets
+
+
 def encoder_mask_with_summaries(audio_len: int, n_bars: int, band: int, device) -> torch.Tensor:
     """Audio tokens attend within a local band; summary tokens and every token<->summary pair are
     fully connected. Summary tokens live at indices [audio_len, audio_len + n_bars)."""
@@ -352,6 +365,7 @@ class VC4KModel(nn.Module):
         use_summaries: bool = True,
         time_embed: bool = False,
         rope: bool = False,
+        plan_window_bars: int = 0,
     ):
         super().__init__()
         if attention not in ("banded", "dense"):
@@ -394,6 +408,17 @@ class VC4KModel(nn.Module):
             self.dec_bar_pos = nn.Embedding(max_bars, d_model)
             self.dec_inbar_pos = nn.Embedding(max_pos + 1, d_model)
         self.diff = nn.Linear(1, d_model)
+        # Windowed plan profile (v4a): one (rows/bar, cells/row, hold fraction) vector per window,
+        # predicted from the pooled encoder memory and injected into every decoder query. The
+        # projection is zero-initialised so a v3 checkpoint keeps its exact function at step 0.
+        self.plan_window_bars = int(plan_window_bars)
+        if self.plan_window_bars > 0:
+            self.plan_out = nn.Sequential(
+                nn.Linear(d_model, d_model // 2), nn.GELU(), nn.Linear(d_model // 2, 3)
+            )
+            self.plan_proj = nn.Linear(3, d_model)
+            nn.init.zeros_(self.plan_proj.weight)
+            nn.init.zeros_(self.plan_proj.bias)
         self.dec = DecoderStack(
             [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout, rope=self.rope)
              for _ in range(dec_layers)]
@@ -434,7 +459,33 @@ class VC4KModel(nn.Module):
         parts = [self.state_emb(state_in[..., column]) for column in range(COLUMNS)]
         return self.state_proj(torch.cat(parts, dim=-1))
 
-    def _decoder_input(self, head, state, difficulty, position, bar_coord=None, inbar_coord=None):
+    def predict_plan(self, memory: torch.Tensor, bar_slots: list[int] | None):
+        """Predict the windowed plan profile from the encoder memory.
+
+        memory is [batch, tokens, d]; the window's token span comes from bar_slot_spans, so it
+        matches the encoder's own bar boundaries. Returns [batch, n_windows, 3], or None when the
+        head is off / there are no bar spans. An empty window (a bar shorter than one stem token)
+        repeats the previous window rather than dividing by zero; window 0 falls back to zeros.
+        """
+        if self.plan_window_bars <= 0 or not bar_slots:
+            return None
+        offsets = bar_token_offsets(bar_slots, self.conv_stride)
+        total = memory.shape[1]
+        pooled = []
+        for start in range(0, len(bar_slots), self.plan_window_bars):
+            end = min(start + self.plan_window_bars, len(bar_slots))
+            low = min(offsets[start], total)
+            high = min(offsets[end], total)
+            if high > low:
+                pooled.append(memory[:, low:high].mean(dim=1))
+            elif pooled:
+                pooled.append(pooled[-1])
+            else:
+                pooled.append(memory.new_zeros((memory.shape[0], memory.shape[-1])))
+        return self.plan_out(torch.stack(pooled, dim=1))
+
+    def _decoder_input(self, head, state, difficulty, position, bar_coord=None, inbar_coord=None,
+                       plan=None):
         """Embed one decoder input step, shared by forward() and the cached decode.
 
         The cached loop builds its input tensor one step at a time while forward() takes the
@@ -450,6 +501,14 @@ class VC4KModel(nn.Module):
             if bar_coord is None or inbar_coord is None:
                 bar_coord, inbar_coord = self._infer_time(head)
             x = x + self.dec_bar_pos(bar_coord) + self.dec_inbar_pos(inbar_coord)
+        if plan is not None and self.plan_window_bars > 0:
+            # plan is [batch, windows, 3]; window(t) = bar(t) // W, clamped to the last window so a
+            # decode that runs past the predicted span still gets a valid vector.
+            if bar_coord is None:
+                bar_coord, _ = self._infer_time(head)
+            window = (bar_coord // self.plan_window_bars).clamp_(max=plan.shape[1] - 1)
+            index = window.unsqueeze(-1).expand(-1, -1, plan.shape[-1])
+            x = x + self.plan_proj(plan.gather(1, index))
         if self.difficulty_in_decoder:
             x = x + self.diff(difficulty).unsqueeze(1)
         return x
@@ -563,6 +622,7 @@ class VC4KModel(nn.Module):
         meter: int | None = None,
         bar_slots: list[int] | None = None,
         return_attn: bool = False,
+        plan: torch.Tensor | None = None,
     ):
         if self.rope and band is None:
             raise ValueError(
@@ -570,9 +630,11 @@ class VC4KModel(nn.Module):
             )
         if memory is None:
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        if plan is None and self.plan_window_bars > 0:
+            plan = self.predict_plan(memory, bar_slots)
         batch, length = head_in.shape
         x = self._decoder_input(
-            head_in, state_in, difficulty, torch.arange(length, device=head_in.device)
+            head_in, state_in, difficulty, torch.arange(length, device=head_in.device), plan=plan
         )
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
@@ -975,6 +1037,7 @@ class VC4KModel(nn.Module):
         role_decode: str = "marginal",
         max_hold_beats: float | None = None,
         guard_report: list | None = None,
+        plan: torch.Tensor | None = None,
     ):
         """Decode exactly `bars` bars. Returns (head_ids, state_ids), starting with the first BAR.
 
@@ -1029,17 +1092,20 @@ class VC4KModel(nn.Module):
             enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
             generator=generator, struct_log=struct_log, pos_log=pos_log, state_log=state_log,
             role_decode=role_decode, max_hold_beats=max_hold_beats, guard_report=guard_report,
+            plan=plan,
         )
 
     @torch.no_grad()
     def _generate_uncached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
-        role_decode="marginal", max_hold_beats=None, guard_report=None,
+        role_decode="marginal", max_hold_beats=None, guard_report=None, plan=None,
     ):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        if plan is None and self.plan_window_bars > 0:
+            plan = self.predict_plan(memory, bar_slots)
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         heads = [HEAD_BAR]
@@ -1052,7 +1118,7 @@ class VC4KModel(nn.Module):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
             struct_logits, pos_logits, state_logits = self.forward(
-                mel, head_in, state_in, difficulty, memory=memory, band=band
+                mel, head_in, state_in, difficulty, memory=memory, band=band, plan=plan
             )
             if role_decode == "marginal":
                 struct_lp, pos_lp = self.head_factors(
@@ -1105,12 +1171,14 @@ class VC4KModel(nn.Module):
     def _generate_cached(
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
-        role_decode="marginal", max_hold_beats=None, guard_report=None,
+        role_decode="marginal", max_hold_beats=None, guard_report=None, plan=None,
     ):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        if plan is None and self.plan_window_bars > 0:
+            plan = self.predict_plan(memory, bar_slots)
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         cache = _DecoderKVCache(self.dec, memory)
@@ -1134,6 +1202,7 @@ class VC4KModel(nn.Module):
                 torch.tensor([position], device=device),
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
+                plan=plan,
             )
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):

@@ -52,6 +52,30 @@ def longest_hand(beatmap, schedule, columns):
     return best
 
 
+def longest_identical_rows(rows, times):
+    """Longest run of consecutive rows with the same column set (the repetition-loop metric)."""
+    best = run = 1
+    previous = None
+    for time in times:
+        key = tuple(sorted(rows[time]))
+        run = run + 1 if key == previous else 1
+        previous = key
+        best = max(best, run)
+    return best
+
+
+def repeat_fraction(rows, times, schedule, threshold):
+    """Share of close consecutive row pairs that share a column (the jack texture)."""
+    beats = [schedule.beat_at(t) for t in times]
+    total = hits = 0
+    for index in range(1, len(times)):
+        gap = beats[index] - beats[index - 1]
+        if 0 < gap <= threshold:
+            total += 1
+            hits += 1 if rows[times[index]] & rows[times[index - 1]] else 0
+    return hits / max(total, 1)
+
+
 def metrics(path):
     beatmap = load(path)
     schedule = TimingSchedule.from_beatmap(beatmap)
@@ -90,6 +114,11 @@ def metrics(path):
         "run_r": longest_hand(beatmap, schedule, {2, 3}),
         "lonly": sum(1 for c in rows.values() if c and c <= {0, 1}) / len(times),
         "ronly": sum(1 for c in rows.values() if c and c <= {2, 3}) / len(times),
+        "single": sum(1 for c in rows.values() if len(c) == 1) / len(times),
+        "three": sum(1 for c in rows.values() if len(c) >= 3) / len(times),
+        "rep25": repeat_fraction(rows, times, schedule, 0.25),
+        "rep50": repeat_fraction(rows, times, schedule, 0.5),
+        "ident_run": longest_identical_rows(rows, times),
         "stars": stars(path),
     }
 
@@ -112,7 +141,8 @@ def main():
 
     print("n", len(records))
     keys = ["notes", "rows_per_bar", "cells_per_row", "jack", "hold", "density_sd",
-            "one_hand", "run_l", "run_r", "lonly", "ronly", "stars"]
+            "one_hand", "run_l", "run_r", "lonly", "ronly", "single", "three",
+            "rep25", "rep50", "ident_run", "stars"]
     print("%-18s %6s | %-32s | %-32s | %-32s" % ("metric", "target", "human", "ft1500", "v3"))
     for key in keys:
         def fmt(group):
@@ -133,7 +163,7 @@ def main():
             print("%-18s %6s | %-32s | %-32s | %-32s" % (
                 key, "", fmt("human"), fmt("ft"), fmt("v3")))
 
-    for key in ("one_hand", "density_sd"):
+    for key in ("one_hand", "density_sd", "ident_run"):
         values = [r["v3"][key] for r in records]
         print("v3 %s max %.2f  >8: %d" % (key, max(values), sum(1 for v in values if v > 8)))
     for key in ("one_hand", "density_sd"):

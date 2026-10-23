@@ -9,6 +9,7 @@ POS grid, so a bar crop is a contiguous slice of mel rows.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,6 +19,9 @@ from .osu import Beatmap
 from .timing import TimingSchedule
 from .tokenizer import (
     BAR,
+    HOLD_BODY,
+    HOLD_HEAD,
+    HOLD_TAIL,
     NONE,
     POS,
     Token,
@@ -45,6 +49,7 @@ class Example:
     bar_slots: list[int] | None = None  # mel slots actually spanned by each bar (see bar_slot_spans)
     bar_activity: list[int] | None = None  # non-none key states per content bar (aux density target)
     bar_onset_prior: list | None = None  # per-bar onset distribution over slots (output-side prior)
+    plan_profile: list[list[float]] | None = None  # per-window (rows/bar, cells/row, hold frac), normalised
 
 
 def tokens_by_bar(tokens, first_bar: int) -> dict[int, list[Token]]:
@@ -135,6 +140,49 @@ def bar_activity_counts(by_bar: dict[int, list[Token]], first_bar: int, n_bars: 
     return counts
 
 
+PLAN_ROWS_SCALE = 3.0   # log1p(rows/bar) divisors: keep the three channels O(1)
+PLAN_CELLS_SCALE = 1.0
+
+
+def window_profile(by_bar: dict[int, list[Token]], first_bar: int, n_bars: int,
+                   window: int) -> list[list[float]] | None:
+    """Per-window difficulty/texture plan, normalised to O(1) channels.
+
+    One row per ``window`` bars (the last window may be partial):
+    ``log1p(rows/bar) / PLAN_ROWS_SCALE``, ``log1p(cells/row) / PLAN_CELLS_SCALE`` and the hold
+    fraction (hold cells / non-none cells).  Silent windows are 0/0/0 rather than dropped, so the
+    head is also taught where *not* to put notes.  The scales are approximate corpus scales; the
+    head learns the inverse mapping and the loss is Huber, so only the loss balance depends on them.
+    """
+    if window <= 0 or n_bars <= 0:
+        return None
+    profile: list[list[float]] = []
+    for start in range(first_bar, first_bar + n_bars, window):
+        end = min(start + window, first_bar + n_bars)
+        bars = end - start
+        rows = cells = holds = 0
+        for bar in range(start, end):
+            for token in by_bar.get(bar, []):
+                if token.kind != POS:
+                    continue
+                rows += 1
+                for state in token.states:
+                    if state == NONE:
+                        continue
+                    cells += 1
+                    if state in (HOLD_HEAD, HOLD_BODY, HOLD_TAIL):
+                        holds += 1
+        rows_per_bar = rows / bars if bars else 0.0
+        cells_per_row = cells / rows if rows else 0.0
+        hold_fraction = holds / cells if cells else 0.0
+        profile.append([
+            math.log1p(rows_per_bar) / PLAN_ROWS_SCALE,
+            math.log1p(cells_per_row) / PLAN_CELLS_SCALE,
+            hold_fraction,
+        ])
+    return profile
+
+
 def onset_prior_for_bars(mel: np.ndarray, bar_slots: list[int]) -> list[np.ndarray]:
     """Per-bar onset-strength distribution over the bar's 1/48 slots (output-side prior).
 
@@ -172,6 +220,7 @@ def examples_for_chart(
     n_bars: int,
     difficulty: float = 0.0,
     stride: int | None = None,
+    plan_window_bars: int = 0,
 ) -> list[Example]:
     """Crop a chart's mel + tokens into fixed-length bar examples."""
     first = first_bar_of(beatmap, schedule)
@@ -199,6 +248,7 @@ def examples_for_chart(
                 bar_slots=spans,
                 bar_activity=bar_activity_counts(by_bar, start, n_bars),
                 bar_onset_prior=onset_prior_for_bars(crop, spans),
+                plan_profile=window_profile(by_bar, start, n_bars, plan_window_bars),
             )
         )
     return examples
@@ -212,6 +262,7 @@ def whole_song_example(
     difficulty: float = 0.0,
     last_bar: int | None = None,
     window: str = "audio",
+    plan_window_bars: int = 0,
 ) -> Example:
     """One example covering the whole song (the design's training sequence).
 
@@ -252,4 +303,5 @@ def whole_song_example(
         bar_slots=spans,
         bar_activity=bar_activity_counts(by_bar, first, n_bars),
         bar_onset_prior=onset_prior_for_bars(crop, spans),
+        plan_profile=window_profile(by_bar, first, n_bars, plan_window_bars),
     )

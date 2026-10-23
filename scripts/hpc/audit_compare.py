@@ -1,0 +1,113 @@
+"""Compare a new arm against the human chart and the previous model on the 30-song set.
+
+Reuses the metric implementation from v3_compare.py (star rating via rosu_pp, rows/cells, one-hand
+runs, repetition). The only variable between arms is the chart, so the same timing and difficulty
+target apply.
+
+    PYTHONPATH=src ~/mapperatorinator/.venv/bin/python scripts/hpc/audit_compare.py \
+        --ours-root ~/vc4k_test/v4a --ours-name v4a.osu \
+        --base-root ~/vc4k_test/v3 --base-name v3.osu
+"""
+import argparse
+import json
+import statistics as st
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from v3_compare import REPO, SONGS, metrics
+
+
+def linear(xs, ys):
+    mx, my = st.mean(xs), st.mean(ys)
+    variance = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / variance if variance else 0.0
+    corr = slope * (st.pstdev(xs) / st.pstdev(ys)) if st.pstdev(ys) else 0.0
+    return corr, slope
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ours-root", required=True)
+    parser.add_argument("--ours-name", default="v4a.osu")
+    parser.add_argument("--base-root", default="")
+    parser.add_argument("--base-name", default="v3.osu")
+    parser.add_argument("--songs", default="")
+    args = parser.parse_args()
+
+    songs = args.songs.split() if args.songs else SONGS
+    records = []
+    for song in songs:
+        folder = REPO / "data/vc4k/samples" / song
+        human = sorted(folder.glob("*.osu"))
+        ours = Path(args.ours_root).expanduser() / song / args.ours_name
+        if not human or not ours.exists():
+            print("skip", song, bool(human), ours.exists())
+            continue
+        base = None
+        if args.base_root:
+            candidate = Path(args.base_root).expanduser() / song / args.base_name
+            base = candidate if candidate.exists() else None
+        target = float(json.load(open(folder / "meta.json"))["difficultyrating"])
+        record = {"song": song, "target": target, "human": metrics(human[0]),
+                  "ours": metrics(ours)}
+        if base is not None:
+            record["base"] = metrics(base)
+        records.append(record)
+
+    if not records:
+        raise SystemExit("no charts matched")
+
+    def mean(group, key):
+        return st.mean([r[group][key] for r in records if group in r])
+
+    print("songs", len(records), "ours", args.ours_name,
+          "base", args.base_name if args.base_root else "-")
+    print("%-18s %6s | %-24s | %-24s | %-24s" % (
+        "metric", "target", "human", "base", "ours"))
+    keys = ["notes", "rows_per_bar", "cells_per_row", "jack", "hold", "density_sd",
+            "one_hand", "rep25", "rep50", "ident_run", "stars"]
+
+    def fmt(group, key):
+        values = [r[group][key] for r in records if group in r]
+        return "%7.3f (sd %5.3f)" % (st.mean(values), st.pstdev(values))
+
+    for key in keys:
+        if key == "stars":
+            continue
+        print("%-18s %6s | %-24s | %-24s | %-24s" % (
+            key, "", fmt("human", key),
+            fmt("base", key) if args.base_root else "-", fmt("ours", key)))
+
+    targets = [r["target"] for r in records]
+    for label in (["base", "ours"] if args.base_root else ["ours"]):
+        stars = [r[label]["stars"] for r in records]
+        signed = st.mean(s - t for s, t in zip(stars, targets))
+        absolute = st.mean(abs(s - t) for s, t in zip(stars, targets))
+        corr, slope = linear(targets, stars)
+        print("%-18s signed %+5.2f  abs %5.2f  corr %5.2f  slope %5.2f  |err|>1 %2d  >2 %2d"
+              % (label, signed, absolute, corr, slope,
+                 sum(1 for s, t in zip(stars, targets) if abs(s - t) > 1),
+                 sum(1 for s, t in zip(stars, targets) if abs(s - t) > 2)))
+    for label in (["base", "ours"] if args.base_root else ["ours"]):
+        print("%-6s one_hand max %5.1f (>8: %2d)  ident_run max %3d  density_sd max %5.2f"
+              % (label,
+                 max(r[label]["one_hand"] for r in records),
+                 sum(1 for r in records if r[label]["one_hand"] > 8),
+                 max(r[label]["ident_run"] for r in records),
+                 max(r[label]["density_sd"] for r in records)))
+
+    print()
+    print("%-18s %5s %7s %7s %7s | %6s %6s | %5s %5s" % (
+        "song", "d", "d_h", "d_base", "d_ours", "ir_b", "ir_o", "jp_b", "jp_o"))
+    for r in sorted(records, key=lambda r: -abs(r["ours"]["stars"] - r["target"])):
+        base = r.get("base", {})
+        print("%-18s %5.2f %7.2f %7s %7.2f | %6s %6d | %5s %5.2f" % (
+            r["song"], r["target"], r["human"]["stars"],
+            "%.2f" % base["stars"] if base else "-", r["ours"]["stars"],
+            "%d" % base["ident_run"] if base else "-", r["ours"]["ident_run"],
+            "%.2f" % base["jack"] if base else "-", r["ours"]["jack"]))
+
+
+if __name__ == "__main__":
+    main()

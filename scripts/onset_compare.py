@@ -69,6 +69,7 @@ def load_model(path):
         model_version=config.get("model_version", "v1"),
         cross_band=config.get("cross_band", 32),
         rope=config.get("rope", False),
+        plan_window_bars=config.get("plan_window_bars", 0),
     )
     load_state(model, state)
     model.eval()

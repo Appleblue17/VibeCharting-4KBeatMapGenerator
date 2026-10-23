@@ -159,6 +159,46 @@ def test_warm_start_copies_shared_and_zero_initialises_new_layers():
                        torch.zeros_like(new.dec.layers[2].multihead_attn.out_proj.weight))
 
 
+def test_v2_plan_head_shape_and_zero_init_injection():
+    model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                    dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2)
+    mel = torch.randn(1, 32, 80)
+    memory = model.encode(mel, torch.zeros(1, 1), enc_band=8, meter=4, bar_slots=[8, 8, 8, 8])
+    plan = model.predict_plan(memory, [8, 8, 8, 8])
+    assert plan.shape == (1, 2, 3)
+    assert float(model.plan_proj.weight.detach().abs().sum()) == 0.0
+    heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_POS_BASE + 4, HEAD_BAR]])
+    states = torch.randint(0, 5, (1, 4, 4))
+    zeros = torch.zeros(1, 2, 3)
+    with torch.no_grad():
+        explicit = model(mel, heads, states, torch.zeros(1, 1), meter=4, bar_slots=[8, 8, 8, 8],
+                         plan=zeros)
+        predicted = model(mel, heads, states, torch.zeros(1, 1), meter=4, bar_slots=[8, 8, 8, 8])
+    # The projection starts at zero, so the plan is a no-op before training.
+    for left, right in zip(explicit, predicted):
+        assert torch.allclose(left, right, atol=1e-6)
+    with torch.no_grad():
+        model.plan_proj.weight.normal_(0.0, 0.1)
+        model.plan_proj.bias.normal_(0.0, 0.1)
+        trained = model(mel, heads, states, torch.zeros(1, 1), meter=4, bar_slots=[8, 8, 8, 8],
+                        plan=zeros)
+    assert not torch.allclose(trained[0], predicted[0], atol=1e-4)
+
+
+def test_v2_plan_cached_decode_matches_uncached():
+    model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                    dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2)
+    with torch.no_grad():
+        model.plan_proj.weight.normal_(0.0, 0.1)
+        model.plan_proj.bias.normal_(0.0, 0.1)
+    mel = torch.randn(1, 32, 80)
+    cached = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, bar_slots=[16, 16],
+                            temperature=1.0, seed=0, use_cache=True)
+    plain = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, bar_slots=[16, 16],
+                           temperature=1.0, seed=0, use_cache=False)
+    assert cached == plain
+
+
 def test_v2_banded_cross_attention_dispatches_to_sdpa_for_long_rows(monkeypatch):
     from vc4k.v2 import attention as attention_module
 

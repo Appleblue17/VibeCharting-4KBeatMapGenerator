@@ -319,6 +319,19 @@ def main() -> int:
     parser.add_argument("--tail-weight", type=float, default=0.0,
                         help="extra NLL on the HOLD_TAIL state at true hold ends: counters holds "
                              "that never emit a tail and stretch to the song end (0 = off)")
+    parser.add_argument("--plan-window-bars", type=int, default=0,
+                        help="v4a plan profile: one (rows/bar, cells/row, hold fraction) target per "
+                             "N-bar window, predicted from the encoder and fed to the decoder "
+                             "(0 = off)")
+    parser.add_argument("--plan-weight", type=float, default=0.0,
+                        help="weight of the plan-profile Huber loss (only used when "
+                             "--plan-window-bars > 0)")
+    parser.add_argument("--plan-teacher-steps", type=int, default=300,
+                        help="steps over which the decoder's plan conditioning decays from the gold "
+                             "profile to the predicted one (0 = prediction from step 0)")
+    parser.add_argument("--plan-dropout", type=float, default=0.1,
+                        help="chance of zeroing the plan vector for a training example, so the "
+                             "audio-only path stays alive")
     parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="also add the difficulty bias to every decoder row; "
@@ -370,6 +383,11 @@ def main() -> int:
         apply_config(parser, preliminary.config)
         print("config", preliminary.config, flush=True)
     args = parser.parse_args()
+    if args.plan_weight > 0.0 and args.plan_window_bars <= 0:
+        parser.error("--plan-weight requires --plan-window-bars > 0 (the head would not exist)")
+    if args.plan_window_bars > 0 and args.plan_weight <= 0.0 and not args.eval_only:
+        print("warning: plan head enabled but plan_weight=0; the decoder gets an unsupervised "
+              "predicted plan", flush=True)
     args.eval_temperatures = [
         float(value) for value in str(args.eval_temperatures or "").split(",") if value.strip()
     ]
@@ -437,12 +455,13 @@ def main() -> int:
                 continue
             if args.crop:
                 examples = examples_for_chart(
-                    beatmap, schedule, mel, n_bars=args.n_bars, difficulty=read_difficulty(folder)
+                    beatmap, schedule, mel, n_bars=args.n_bars, difficulty=read_difficulty(folder),
+                    plan_window_bars=args.plan_window_bars,
                 )
             else:
                 examples = [whole_song_example(
                     beatmap, schedule, mel, difficulty=read_difficulty(folder),
-                    window=args.window,
+                    window=args.window, plan_window_bars=args.plan_window_bars,
                 )]
             # dec_pos has max_tokens rows and the decoder input is head_ids[:-1], so a song whose
             # row count exceeds the table would index out of range. The audio-length filter above
@@ -501,6 +520,8 @@ def main() -> int:
             # A resume must rebuild the same geometry. Do not apply this to --init-from: warming a
             # RoPE model from a non-RoPE checkpoint is the whole point of --init-from.
             args.rope = bool(resume_checkpoint.get("config", {}).get("rope", args.rope))
+            args.plan_window_bars = int(resume_checkpoint.get("config", {}).get(
+                "plan_window_bars", args.plan_window_bars))
 
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
@@ -528,6 +549,7 @@ def main() -> int:
             model_version=config.get("model_version", "v1"),
             cross_band=config.get("cross_band", 32),
             rope=config.get("rope", False),
+            plan_window_bars=config.get("plan_window_bars", 0),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -549,6 +571,7 @@ def main() -> int:
             model_version=args.model_version,
             cross_band=args.cross_band,
             rope=args.rope,
+            plan_window_bars=args.plan_window_bars,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
@@ -598,14 +621,19 @@ def main() -> int:
         validation = val_examples[: args.val_loss_examples]
         began = time.time()
 
-        def on_step(step, total, head, state, opt):
+        def on_step(step, total, head, state, opt, parts=None):
+            parts = parts or {}
             with log_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(
-                    {"step": step, "loss": total, "head": head, "state": state}
+                    {"step": step, "loss": total, "head": head, "state": state,
+                     "plan": parts.get("plan", 0.0), "windows": parts.get("windows", 0)}
                 ) + "\n")
             if step == start_step + 1 or step % args.log_every == 0:
-                print("  step {:6d}  loss {:.4f}  head {:.4f}  state {:.4f}  ({:.0f}s)".format(
-                    step, total, head, state, time.time() - began), flush=True)
+                extra = ""
+                if args.plan_weight > 0.0:
+                    extra = "  plan {:.4f}".format(parts.get("plan", 0.0))
+                print("  step {:6d}  loss {:.4f}  head {:.4f}  state {:.4f}{}  ({:.0f}s)".format(
+                    step, total, head, state, extra, time.time() - began), flush=True)
             if args.save_every and step % args.save_every == 0:
                 save_checkpoint(out, model, opt, step, config, struct_weight, pos_weight, state_weight)
                 if args.snapshot_every and step % args.snapshot_every == 0:
@@ -641,6 +669,8 @@ def main() -> int:
             align_summary_mass=args.align_summary_mass,
             onset_weight=args.onset_weight, chord_weight=args.chord_weight,
             jack_weight=args.jack_weight, tail_weight=args.tail_weight,
+            plan_weight=args.plan_weight, plan_teacher_steps=args.plan_teacher_steps,
+            plan_dropout=args.plan_dropout,
             sample_weights=sample_weights,
         )
         after = mean_loss(

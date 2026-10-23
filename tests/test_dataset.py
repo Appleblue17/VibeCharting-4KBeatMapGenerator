@@ -207,6 +207,56 @@ def test_examples_for_chart_shapes_and_roundtrip():
     assert examples[0].difficulty == 2.5
     assert examples[0].meter == 4
 
+def test_window_profile_counts_rows_cells_and_holds_per_window():
+    from vc4k.dataset import window_profile
+    from vc4k.tokenizer import HOLD_HEAD, HOLD_TAIL, TAP, Token
+
+    by_bar = {
+        0: [Token(BAR), Token(POS, 0, (TAP, NONE, NONE, NONE)),
+            Token(POS, 24, (TAP, TAP, NONE, NONE))],
+        1: [Token(BAR)],
+        2: [Token(POS, 0, (HOLD_HEAD, NONE, NONE, NONE)),
+            Token(POS, 24, (HOLD_TAIL, NONE, NONE, NONE))],
+        3: [Token(BAR)],
+    }
+    profile = window_profile(by_bar, 0, 4, 2)
+
+    assert len(profile) == 2
+    rows, cells, hold = profile[0]
+    assert rows == pytest.approx(np.log1p(1.0) / 3.0)      # 2 rows over 2 bars
+    assert cells == pytest.approx(np.log1p(1.5))           # 3 cells over 2 rows
+    assert hold == 0.0
+    rows, cells, hold = profile[1]
+    assert rows == pytest.approx(np.log1p(1.0) / 3.0)
+    assert cells == pytest.approx(np.log1p(1.0))           # 2 cells over 2 rows
+    assert hold == 1.0                                     # both cells are hold states
+
+
+def test_window_profile_handles_silent_and_partial_windows():
+    from vc4k.dataset import window_profile
+
+    by_bar = {0: [], 1: [], 2: []}
+    profile = window_profile(by_bar, 0, 3, 2)
+    assert profile == [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    assert window_profile(by_bar, 0, 3, 0) is None
+
+
+def test_examples_carry_the_plan_profile_only_when_requested():
+    text = chart(
+        "64,192,0,1,0,0:0:0:0:\n"
+        "192,192,500,1,0,0:0:0:0:\n"
+        "320,192,2000,1,0,0:0:0:0:\n"
+    )
+    schedule = schedule_of(text)
+    mel = np.zeros((8 * R, 80), dtype=np.float32)
+    plain = whole_song_example(text, schedule, mel)
+    planned = whole_song_example(text, schedule, mel, plan_window_bars=2)
+    assert plain.plan_profile is None
+    assert planned.plan_profile is not None
+    assert len(planned.plan_profile) == (planned.n_bars + 1) // 2
+    assert all(len(row) == 3 for row in planned.plan_profile)
+
+
 def test_bar_slot_spans_shrink_a_truncated_bar_and_tile_the_crop():
     # A red line at 1500 ms starts bar 1 ("every timing point starts a bar"), so bar 0 is only 3
     # beats long even though its nominal meter is still 4.

@@ -108,6 +108,42 @@ def tiny_example():
     return examples_for_chart(beatmap, schedule, mel, n_bars=2)[0]
 
 
+def test_batch_loss_trains_the_plan_profile_head():
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(0).randn(48 * 4 * 4, 80).astype(np.float32)
+    example = whole_song_example(beatmap, schedule, mel, plan_window_bars=2)
+    assert example.plan_profile and len(example.plan_profile) >= 2
+
+    model = build_model(d_model=16, nhead=4, enc_layers=1, dec_layers=1, conv_stride=4,
+                        n_mels=80, model_version="v2", plan_window_bars=2,
+                        time_embed=True, use_summaries=False)
+    loss, head, state, parts = batch_loss(
+        model, example, "cpu", band=8, enc_band=64, plan_weight=1.0, return_parts=True)
+
+    assert parts["windows"] == len(example.plan_profile)
+    assert parts["plan"] > 0.0
+    loss.backward()
+    assert model.plan_out[0].weight.grad is not None
+    assert model.plan_proj.weight.grad is not None
+
+    # The projection starts at zero: a plan-enabled model must match the plan-free logits before
+    # training. This is what makes a v3 checkpoint a safe warm start.
+    assert float(model.plan_proj.weight.detach().abs().sum()) < 1e-6
+
+
+def test_plan_weight_requires_a_profile_target():
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(0).randn(48 * 4 * 4, 80).astype(np.float32)
+    example = whole_song_example(beatmap, schedule, mel)          # no plan targets
+    model = build_model(d_model=16, nhead=4, enc_layers=1, dec_layers=1, conv_stride=4,
+                        n_mels=80, model_version="v2", plan_window_bars=2,
+                        time_embed=True, use_summaries=False)
+    with pytest.raises(ValueError, match="plan_profile"):
+        batch_loss(model, example, "cpu", band=8, enc_band=64, plan_weight=1.0)
+
+
 def test_batch_loss_with_v2_model_backpropagates():
     example = tiny_example()
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,

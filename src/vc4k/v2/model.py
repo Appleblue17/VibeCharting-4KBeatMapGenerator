@@ -113,12 +113,14 @@ class V2Model(VC4KModel):
         return center.clamp(0, max(memory_len - 1, 0))
 
     def forward(self, mel, head_in, state_in, difficulty, memory=None, band=None, enc_band=None,
-                meter=None, bar_slots=None, return_attn=False):
+                meter=None, bar_slots=None, return_attn=False, plan=None):
         if memory is None:
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        if plan is None and self.plan_window_bars > 0:
+            plan = self.predict_plan(memory, bar_slots)
         batch, length = head_in.shape
         x = self._decoder_input(
-            head_in, state_in, difficulty, torch.arange(length, device=head_in.device))
+            head_in, state_in, difficulty, torch.arange(length, device=head_in.device), plan=plan)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -135,10 +137,12 @@ class V2Model(VC4KModel):
     def _generate_uncached(self, mel, difficulty, *, bars, max_steps, meter, band, enc_band,
                            bar_slots=None, temperature=0.0, top_k=0, generator=None,
                            struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
-                           max_hold_beats=None, guard_report=None):
+                           max_hold_beats=None, guard_report=None, plan=None):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        if plan is None and self.plan_window_bars > 0:
+            plan = self.predict_plan(memory, bar_slots)
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         heads = [HEAD_BAR]
@@ -152,7 +156,7 @@ class V2Model(VC4KModel):
             state_in = torch.tensor([states], device=device)
             struct_logits, pos_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band,
-                meter=meter, bar_slots=bar_slots)
+                meter=meter, bar_slots=bar_slots, plan=plan)
             nxt, best = self._pick(role_decode, struct_logits, pos_logits, state_logits,
                                    bar_spans, emitted, meter, used, last_pos, open_holds,
                                    temperature, top_k, generator, struct_log, pos_log, state_log)
@@ -184,11 +188,13 @@ class V2Model(VC4KModel):
     def _generate_cached(self, mel, difficulty, *, bars, max_steps, meter, band, enc_band,
                          bar_slots=None, temperature=0.0, top_k=0, generator=None,
                          struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
-                         max_hold_beats=None, guard_report=None):
+                         max_hold_beats=None, guard_report=None, plan=None):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
+        if plan is None and self.plan_window_bars > 0:
+            plan = self.predict_plan(memory, bar_slots)
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         cache = V2DecoderKVCache(self.dec, memory)
@@ -212,6 +218,7 @@ class V2Model(VC4KModel):
                 torch.tensor([position], device=device),
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
+                plan=plan,
             )
             is_bar = previous_head == HEAD_BAR
             center = torch.tensor(

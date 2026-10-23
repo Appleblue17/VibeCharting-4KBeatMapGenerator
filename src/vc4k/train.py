@@ -228,6 +228,10 @@ def batch_loss(
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
     tail_weight: float = 0.0,
+    plan_weight: float = 0.0,
+    plan_teacher_prob: float = 1.0,
+    plan_dropout: float = 0.0,
+    return_parts: bool = False,
     generator=None,
 ):
     """Teacher-forced cross-entropy over the discrete head and, on POS rows, the key states.
@@ -261,6 +265,33 @@ def batch_loss(
         mel, difficulty, enc_band=enc_band, meter=example.meter,
         bar_slots=example.bar_slots, return_bar_summaries=True,
     )
+    # Windowed plan (v4a): regress the profile from the pooled memory, then condition the decoder
+    # on the gold profile (teacher) or the prediction. Plan dropout zeroes the vector so the
+    # audio-only path survives; the projection is zero-initialised, so this is a no-op at step 0.
+    plan_hat = model.predict_plan(memory, example.bar_slots) if plan_weight > 0.0 else None
+    plan_loss = torch.zeros((), device=device)
+    plan_for_decoder = None
+    plan_windows = 0
+    if plan_hat is not None and example.plan_profile:
+        target = torch.tensor(
+            example.plan_profile, dtype=torch.float32, device=device).unsqueeze(0)
+        count = min(target.shape[1], plan_hat.shape[1])
+        if count:
+            target = target[:, :count]
+            plan_hat = plan_hat[:, :count]
+            plan_loss = F.huber_loss(plan_hat, target, delta=1.0)
+            plan_windows = count
+            if generator is not None and float(torch.rand(1, generator=generator)) >= plan_teacher_prob:
+                plan_for_decoder = plan_hat
+            else:
+                plan_for_decoder = target
+            if plan_dropout and generator is not None and float(torch.rand(1, generator=generator)) < plan_dropout:
+                plan_for_decoder = torch.zeros_like(plan_for_decoder)
+    elif plan_hat is not None:
+        raise ValueError(
+            "plan_weight > 0 but this example has no plan_profile; build examples with "
+            "plan_window_bars > 0"
+        )
     outputs = model(
         mel,
         heads[:-1][None],
@@ -271,6 +302,7 @@ def batch_loss(
         meter=example.meter,
         bar_slots=example.bar_slots,
         return_attn=align_weight > 0.0,
+        plan=plan_for_decoder,
     )
     if align_weight > 0.0:
         struct_logits, pos_logits, state_logits, attn = outputs
@@ -365,7 +397,10 @@ def batch_loss(
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss
              + chord_weight * chord_loss + jack_weight * jack_loss
-             + tail_weight * tail_loss)
+             + tail_weight * tail_loss + plan_weight * plan_loss)
+    if return_parts:
+        parts = {"plan": float(plan_loss.detach()), "windows": plan_windows}
+        return total, float(head_loss.detach()), float(state_loss.detach()), parts
     return total, float(head_loss.detach()), float(state_loss.detach())
 
 
@@ -425,6 +460,7 @@ def build_model(
     model_version: str = "v1",
     cross_band: int = 32,
     rope: bool = False,
+    plan_window_bars: int = 0,
 ) -> VC4KModel:
     if model_version == "v2":
         from .v2 import V2Model
@@ -434,7 +470,8 @@ def build_model(
             dropout=dropout, attention=attention, max_bars=max_bars,
             max_audio_tokens=max_audio_tokens, max_tokens=max_tokens,
             difficulty_in_decoder=difficulty_in_decoder, head_mode=head_mode,
-            state_head=state_head, cross_band=cross_band, time_embed=time_embed, rope=rope)
+            state_head=state_head, cross_band=cross_band, time_embed=time_embed, rope=rope,
+            plan_window_bars=plan_window_bars)
     return VC4KModel(
         n_mels=n_mels,
         d_model=d_model,
@@ -454,6 +491,7 @@ def build_model(
         use_summaries=use_summaries,
         time_embed=time_embed,
         rope=rope,
+        plan_window_bars=plan_window_bars,
     )
 
 
@@ -484,6 +522,9 @@ def train_steps(
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
     tail_weight: float = 0.0,
+    plan_weight: float = 0.0,
+    plan_teacher_steps: int = 0,
+    plan_dropout: float = 0.0,
     sample_weights: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
@@ -504,13 +545,20 @@ def train_steps(
     for step in range(start_step, steps):
         optimizer.zero_grad()
         total = head = state = 0.0
+        plan_total = 0.0
+        plan_windows = 0
+        # Plan teacher forcing decays linearly from the gold profile to the prediction over
+        # plan_teacher_steps, then stays at the prediction (the inference-time regime).
+        plan_teacher_prob = 0.0
+        if plan_weight > 0.0 and plan_teacher_steps > 0:
+            plan_teacher_prob = max(0.0, 1.0 - step / float(plan_teacher_steps))
         for _ in range(accum):
             if sample_weights is not None:
                 index = int(torch.multinomial(sample_weights, 1, generator=generator))
             else:
                 index = int(torch.randint(len(examples), (1,), generator=generator))
             with torch.autocast(device_type=device_type, enabled=amp):
-                micro_total, micro_head, micro_state = batch_loss(
+                micro_total, micro_head, micro_state, parts = batch_loss(
                     model, examples[index], device, band=band, enc_band=enc_band,
                     struct_weight=struct_weight, pos_weight=pos_weight,
                     state_weight=state_weight,
@@ -519,6 +567,8 @@ def train_steps(
                     align_summary_mass=align_summary_mass,
                     onset_weight=onset_weight, chord_weight=chord_weight,
                     jack_weight=jack_weight, tail_weight=tail_weight,
+                    plan_weight=plan_weight, plan_teacher_prob=plan_teacher_prob,
+                    plan_dropout=plan_dropout, return_parts=True,
                     generator=generator,
                 )
             scaled = micro_total / accum
@@ -529,6 +579,8 @@ def train_steps(
             total += float(micro_total.detach()) / accum
             head += micro_head / accum
             state += micro_state / accum
+            plan_total += parts["plan"] / accum
+            plan_windows += parts["windows"]
         if scaler:
             scaler.step(optimizer)
             scaler.update()
@@ -536,7 +588,8 @@ def train_steps(
             optimizer.step()
         history.append(total)
         if on_step is not None:
-            on_step(step + 1, total, head, state, optimizer)
+            on_step(step + 1, total, head, state, optimizer,
+                    {"plan": plan_total, "windows": plan_windows})
     return history
 
 
