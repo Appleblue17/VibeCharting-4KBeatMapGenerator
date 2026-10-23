@@ -141,7 +141,7 @@ class V2Model(VC4KModel):
     def _generate_uncached(self, mel, difficulty, *, bars, max_steps, meter, band, enc_band,
                            bar_slots=None, temperature=0.0, top_k=0, generator=None,
                            struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
-                           max_hold_beats=None, guard_report=None, plan=None):
+                           max_hold_beats=None, guard_report=None, plan=None, struct_bias=0.0):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
@@ -161,6 +161,7 @@ class V2Model(VC4KModel):
             struct_logits, pos_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band,
                 meter=meter, bar_slots=bar_slots, plan=plan)
+            struct_logits = self._bias_struct(struct_logits, struct_bias)
             nxt, best = self._pick(role_decode, struct_logits, pos_logits, state_logits,
                                    bar_spans, emitted, meter, used, last_pos, open_holds,
                                    temperature, top_k, generator, struct_log, pos_log, state_log)
@@ -192,7 +193,7 @@ class V2Model(VC4KModel):
     def _generate_cached(self, mel, difficulty, *, bars, max_steps, meter, band, enc_band,
                          bar_slots=None, temperature=0.0, top_k=0, generator=None,
                          struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
-                         max_hold_beats=None, guard_report=None, plan=None):
+                         max_hold_beats=None, guard_report=None, plan=None, struct_bias=0.0):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
@@ -233,6 +234,7 @@ class V2Model(VC4KModel):
             state_logits = self._state_logits(x)
             struct_logits, state_logits = self.apply_plan_bias(
                 struct_logits, state_logits, plan, bar_coord)
+            struct_logits = self._bias_struct(struct_logits, struct_bias)
             nxt, best = self._pick(role_decode, struct_logits, pos_logits, state_logits,
                                    bar_spans, emitted, meter, used, last_pos, open_holds,
                                    temperature, top_k, generator, struct_log, pos_log, state_log)

@@ -67,6 +67,9 @@ def main() -> int:
                         help="restrict sampling to the top-k logits per step (0 = all)")
     parser.add_argument("--seed", type=int, default=0,
                         help="seed for sampled decoding, for reproducible output")
+    parser.add_argument("--struct-bias", type=float, default=0.0,
+                        help="diagnostic: constant added to the POS logit during decoding. Positive "
+                             "emits more rows/notes, negative fewer; used by the count-control probe")
     parser.add_argument("--role-decode", default="marginal", choices=("marginal", "joint"),
                         help="how the factored head picks BAR vs POS: marginal (decide the role from "
                              "p(s), then the position) or joint (argmax the joint token distribution)")
@@ -217,6 +220,7 @@ def main() -> int:
             max_hold_beats=max_hold_beats,
             guard_report=guard_report,
             plan=plan_for(crop, bar_slots, first, schedule.meter_of_bar(first)),
+            struct_bias=args.struct_bias,
         )
         collect(from_ids(heads, states), first)
         print("  whole song  bars {:d}  notes {}".format(len(bar_slots), len(notes)))
@@ -245,6 +249,7 @@ def main() -> int:
                 max_hold_beats=max_hold_beats,
                 guard_report=guard_report,
                 plan=plan_for(crop, bar_slots, start, meter),
+                struct_bias=args.struct_bias,
             )
             collect(from_ids(heads, states), start)
             print("  bar {:5d}  notes {}".format(start, len(notes)))

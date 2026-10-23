@@ -532,6 +532,19 @@ class VC4KModel(nn.Module):
         state_logits = state_logits + state_bias
         return struct_logits, state_logits
 
+    @staticmethod
+    def _bias_struct(struct_logits, struct_bias):
+        """Add a constant to the POS logit during decoding (diagnostic count control).
+
+        Positive shifts the BAR-vs-POS margin toward POS, so the decoder emits more rows (and
+        therefore more notes); negative emits fewer. Only generate paths call this.
+        """
+        if not struct_bias:
+            return struct_logits
+        shift = torch.tensor([0.0, float(struct_bias)], device=struct_logits.device,
+                             dtype=struct_logits.dtype)
+        return struct_logits + shift
+
     def _decoder_input(self, head, state, difficulty, position, bar_coord=None, inbar_coord=None,
                        plan=None):
         """Embed one decoder input step, shared by forward() and the cached decode.
@@ -1093,6 +1106,7 @@ class VC4KModel(nn.Module):
         max_hold_beats: float | None = None,
         guard_report: list | None = None,
         plan: torch.Tensor | None = None,
+        struct_bias: float = 0.0,
     ):
         """Decode exactly `bars` bars. Returns (head_ids, state_ids), starting with the first BAR.
 
@@ -1147,7 +1161,7 @@ class VC4KModel(nn.Module):
             enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
             generator=generator, struct_log=struct_log, pos_log=pos_log, state_log=state_log,
             role_decode=role_decode, max_hold_beats=max_hold_beats, guard_report=guard_report,
-            plan=plan,
+            plan=plan, struct_bias=struct_bias,
         )
 
     @torch.no_grad()
@@ -1155,6 +1169,7 @@ class VC4KModel(nn.Module):
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
         role_decode="marginal", max_hold_beats=None, guard_report=None, plan=None,
+        struct_bias=0.0,
     ):
         self.eval()
         device = mel.device
@@ -1175,6 +1190,7 @@ class VC4KModel(nn.Module):
             struct_logits, pos_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band, plan=plan
             )
+            struct_logits = self._bias_struct(struct_logits, struct_bias)
             if role_decode == "marginal":
                 struct_lp, pos_lp = self.head_factors(
                     struct_logits, pos_logits, struct_log, pos_log
@@ -1227,6 +1243,7 @@ class VC4KModel(nn.Module):
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
         role_decode="marginal", max_hold_beats=None, guard_report=None, plan=None,
+        struct_bias=0.0,
     ):
         self.eval()
         device = mel.device
@@ -1266,6 +1283,7 @@ class VC4KModel(nn.Module):
             state_logits = self._state_logits(x)
             struct_logits, state_logits = self.apply_plan_bias(
                 struct_logits, state_logits, plan, bar_coord)
+            struct_logits = self._bias_struct(struct_logits, struct_bias)
             if role_decode == "marginal":
                 struct_lp, pos_lp = self.head_factors(
                     struct_logits, pos_logits, struct_log, pos_log
