@@ -116,10 +116,12 @@ class V2DecoderLayer(nn.Module):
     norm1/2/3, dropout1/2/3) so checkpoints are interchangeable.
     """
 
-    def __init__(self, d_model: int, nhead: int, dim_feedforward: int, dropout: float, cross_band: int):
+    def __init__(self, d_model: int, nhead: int, dim_feedforward: int, dropout: float,
+                 cross_band: int, rope: bool = False):
         super().__init__()
         self.cross_band = int(cross_band)
-        self.self_attn = BandedSelfAttention(d_model, nhead, dropout=dropout, batch_first=True)
+        self.self_attn = BandedSelfAttention(
+            d_model, nhead, dropout=dropout, batch_first=True, rope=rope)
         self.multihead_attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout, batch_first=True)
         self.linear1 = nn.Linear(d_model, dim_feedforward)
         self.dropout = nn.Dropout(dropout)

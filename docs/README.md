@@ -11,6 +11,7 @@ model; the reference docs below it are stable, and the logs are historical recor
 | [PLAYTEST.md](PLAYTEST.md) | Subjective 5-song blind playtest, decoded | **Current** |
 | [STYLE-AUDIT.md](STYLE-AUDIT.md) | Measured causes of the messy/jack-y/plain complaints (attention, chord entropy, rhythm) | **Current** |
 | [PLAN-STYLE-FIXES.md](PLAN-STYLE-FIXES.md) | Branch plan and acceptance contract for the joint state head / attention / onset work | **Current** |
+| [PLAN-V3.md](PLAN-V3.md) | v3 plan: RoPE, 6+6 layers, wide cross-attention, flattened difficulty reweight | **Current** |
 | [WS-A-JOINT-STATE.md](WS-A-JOINT-STATE.md) | Result: paired joint-vs-independent state-head ablation | **Current** |
 | [WS-B-ATTENTION.md](WS-B-ATTENTION.md) | Result: summary-attention target reopens the channel; use is not yet causal | **Current** |
 | [WS-D-V2.md](WS-D-V2.md) | Result: v2 banded cross-attention works (best energy corr); chunked-union SDPA kernel, cross_band=32 | **Current** |

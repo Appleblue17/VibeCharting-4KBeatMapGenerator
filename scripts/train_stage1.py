@@ -33,7 +33,7 @@ from vc4k.evaluate import evaluate_tokens, format_report, merge_reports, subdivi
 from vc4k.rhythm import merge_onset_reports, onset_report, onset_slots
 from vc4k.osu import load
 from vc4k.timing import TimingSchedule, has_sane_timing
-from vc4k.model import STATE_CLASSES
+from vc4k.model import STATE_CLASSES, stack_depth, warm_start_state, zero_init_layers
 from vc4k.tokenizer import HEAD_POS_BASE, from_ids
 from vc4k.samples import (
     RANK_BY,
@@ -255,6 +255,9 @@ def main() -> int:
                              "(ranked by --rank-by); an opt-in data-quality filter")
     parser.add_argument("--rank-by", default="popularity", choices=RANK_BY,
                         help="popularity key for --top-n (default: log-sum of downloads and likes)")
+    parser.add_argument("--exclude-sets", default="",
+                        help="comma-separated beatmapset ids to remove entirely, so an external "
+                             "evaluation set stays unseen even when the corpus changes size")
     parser.add_argument("--cached-only", action="store_true",
                         help="skip charts whose mel is not already cached instead of generating "
                              "it, so a run uses the existing mel cache without writing more")
@@ -287,6 +290,9 @@ def main() -> int:
     parser.add_argument("--cross-band", type=int, default=32,
                         help="v2 cross-attention window: +/- this many audio tokens around the "
                              "query's own musical position")
+    parser.add_argument("--rope", action=argparse.BooleanOptionalAction, default=False,
+                        help="rotary position embeddings on self-attention instead of the learned "
+                             "enc_pos/dec_pos tables (drops ~8.4M parameters and the length cap)")
     parser.add_argument("--align-weight", type=float, default=0.0,
                         help="weight of the supervised cross-attention alignment loss (0 = off; ISS-27)")
     parser.add_argument("--align-sigma", type=float, default=1.5,
@@ -376,6 +382,14 @@ def main() -> int:
 
     torch.manual_seed(args.seed)
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
+    # A fixed external evaluation set must stay unseen no matter how the corpus selection changes
+    # (dropping --top-n changes which beatmapsets land in the %5==4 validation split).
+    excluded = {s.strip() for s in str(args.exclude_sets or "").split(",") if s.strip()}
+    if excluded:
+        before = len(charts)
+        charts = [c for c in charts if set_key(c[0]) not in excluded]
+        print("held out {} charts from {} excluded beatmapsets".format(
+            before - len(charts), len(excluded)), flush=True)
     # Data-quality selection runs before --limit: the difficulty range drops outliers, then --top-n
     # keeps the globally most popular charts. The mel cache is keyed by folder, so this only changes
     # which cached charts a run visits.
@@ -483,6 +497,10 @@ def main() -> int:
         # checkpoint has no bar/time embeddings and must not invent them (ISS-27).
         args.time_embed = bool(peek.get("config", {}).get(
             "time_embed", "dec_bar_pos.weight" in peek.get("state_dict", {})))
+        if resume_checkpoint is not None:
+            # A resume must rebuild the same geometry. Do not apply this to --init-from: warming a
+            # RoPE model from a non-RoPE checkpoint is the whole point of --init-from.
+            args.rope = bool(resume_checkpoint.get("config", {}).get("rope", args.rope))
 
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
@@ -498,8 +516,10 @@ def main() -> int:
             dropout=args.dropout,
             attention=args.attention,
             max_bars=state["bar_pos.weight"].shape[0],
-            max_audio_tokens=state["enc_pos.weight"].shape[0],
-            max_tokens=state["dec_pos.weight"].shape[0],
+            max_audio_tokens=(state["enc_pos.weight"].shape[0] if "enc_pos.weight" in state
+                              else config.get("max_audio_tokens", 16384)),
+            max_tokens=(state["dec_pos.weight"].shape[0] if "dec_pos.weight" in state
+                        else config.get("max_tokens", 16384)),
             difficulty_in_decoder=config.get("difficulty_in_decoder", True),
             head_mode="single" if "head_out.weight" in state else "factored",
             state_head="joint" if "state_joint_out.weight" in state else "independent",
@@ -507,6 +527,7 @@ def main() -> int:
             time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
             model_version=config.get("model_version", "v1"),
             cross_band=config.get("cross_band", 32),
+            rope=config.get("rope", False),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -527,6 +548,7 @@ def main() -> int:
             time_embed=args.time_embed,
             model_version=args.model_version,
             cross_band=args.cross_band,
+            rope=args.rope,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
@@ -539,13 +561,29 @@ def main() -> int:
         if init_checkpoint is not None:
             init_state = init_checkpoint["state_dict"]
             init_state_head = "joint" if "state_joint_out.weight" in init_state else "independent"
-            if init_state_head != state_head:
-                # Changing the state head: keep everything else and start the new head from the old
-                # one's product distribution so the fine-tune begins at the same function.
-                load_state(model, init_state, allow_state_head=True)
-                init_joint_head_from_independent(model, init_state)
-            else:
-                load_state(model, init_state)
+            try:
+                if init_state_head != state_head:
+                    # Changing the state head: keep everything else and start the new head from the
+                    # old one's product distribution so the fine-tune begins at the same function.
+                    load_state(model, init_state, allow_state_head=True)
+                    init_joint_head_from_independent(model, init_state)
+                else:
+                    load_state(model, init_state)
+            except RuntimeError:
+                # A deliberate architecture change (RoPE drops the position tables, depth grows)
+                # cannot satisfy the strict load. Copy every tensor that still lines up, then make
+                # the newly added layers exact identity blocks so step 0 equals the warm function.
+                report = warm_start_state(model, init_state)
+                old_layers = stack_depth(init_state, "enc")
+                zero_init_layers(model.enc, old_layers)
+                zero_init_layers(model.dec, old_layers)
+                if init_state_head != state_head:
+                    init_joint_head_from_independent(model, init_state)
+                if not report["loaded"]:
+                    raise RuntimeError("warm start loaded no tensors from " + args.init_from)
+                print("warm start: loaded", report["loaded"], "tensors;",
+                      "new", len(report["new"]), "skipped", len(report["skipped"]),
+                      "; layers", old_layers, ".. zero-initialised")
             print("initialized from", args.init_from, "head_mode", head_mode,
                   "state_head", state_head, "(fresh optimizer, step 0)")
         if resume_checkpoint is not None:
@@ -610,6 +648,9 @@ def main() -> int:
         )
         print("train loss first {:.4f} last {:.4f} | val loss {:.4f} -> {:.4f}".format(
             history[0], history[-1], before, after))
+        if torch.cuda.is_available():
+            print("peak cuda memory {:.1f} GiB".format(
+                torch.cuda.max_memory_allocated() / 2**30), flush=True)
         save_checkpoint(out, model, optimizer, args.steps, config, struct_weight, pos_weight, state_weight)
         if args.snapshot_every:
             save_checkpoint(snapshot_path(out, args.steps), model, optimizer, args.steps, config,

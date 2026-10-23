@@ -284,6 +284,51 @@ def load_state(model, state, *, allow_state_head: bool = False) -> None:
         )
 
 
+def warm_start_state(model, state, *, skip_prefixes=("enc_pos.", "dec_pos.")) -> dict:
+    """Load every tensor whose name and shape still match, and report what was left out.
+
+    Used when the architecture changed on purpose (RoPE removed the position tables, depth grew):
+    the shared stem, embeddings, early layers and heads are copied; anything missing or reshaped is
+    reported so the caller can initialise it deliberately instead of silently keeping random values.
+    """
+    own = model.state_dict()
+    loaded, skipped = [], []
+    for key, value in state.items():
+        if key.startswith(tuple(skip_prefixes)):
+            skipped.append(key)
+            continue
+        target = own.get(key)
+        if target is None or target.shape != value.shape:
+            skipped.append(key)
+            continue
+        own[key] = value
+        loaded.append(key)
+    model.load_state_dict(own)
+    new = sorted(set(own) - set(state))
+    return {"loaded": len(loaded), "skipped": sorted(skipped), "new": new}
+
+
+def stack_depth(state: dict, prefix: str) -> int:
+    """Number of layers present under an encoder or decoder stack in a checkpoint state dict."""
+    depths = {
+        int(key.split(".")[2])
+        for key in state
+        if key.startswith(prefix + ".layers.") and key.split(".")[2].isdigit()
+    }
+    return 0 if not depths else max(depths) + 1
+
+
+def zero_init_layers(stack, start: int) -> None:
+    """Make the newly added layers identity blocks: x + 0 for every residual branch."""
+    for layer in list(stack.layers)[start:]:
+        projections = [layer.self_attn.out_proj, layer.linear2]
+        if hasattr(layer, "multihead_attn"):
+            projections.append(layer.multihead_attn.out_proj)
+        for projection in projections:
+            nn.init.zeros_(projection.weight)
+            nn.init.zeros_(projection.bias)
+
+
 class VC4KModel(nn.Module):
     def __init__(
         self,
@@ -306,6 +351,7 @@ class VC4KModel(nn.Module):
         state_head: str = "independent",
         use_summaries: bool = True,
         time_embed: bool = False,
+        rope: bool = False,
     ):
         super().__init__()
         if attention not in ("banded", "dense"):
@@ -313,14 +359,21 @@ class VC4KModel(nn.Module):
         self.attention = attention
         self.model_version = "v1"
         self.max_pos = max_pos
+        # RoPE replaces the two learned absolute position tables (context-length free, ~8.4M fewer
+        # parameters). The musical coordinate embeddings (bar_pos, dec_bar_pos, dec_inbar_pos)
+        # stay, because the decoder still needs to know where it is in the song.
+        self.rope = bool(rope)
+        self.max_audio_tokens = int(max_audio_tokens)
+        self.max_tokens = int(max_tokens)
         head_vocab = HEAD_POS_BASE + max_pos
         self.head_vocab = head_vocab
         self.stem = ConvStem(n_mels, d_model, conv_stride, strides=stem_strides)
         self.conv_stride = self.stem.total_stride
-        self.enc_pos = nn.Embedding(max_audio_tokens, d_model)
+        self.enc_pos = None if self.rope else nn.Embedding(max_audio_tokens, d_model)
         self.bar_pos = nn.Embedding(max_bars, d_model)
         self.enc = EncoderStack(
-            [BandedEncoderLayer(d_model, nhead, d_model * 4, dropout) for _ in range(enc_layers)]
+            [BandedEncoderLayer(d_model, nhead, d_model * 4, dropout, rope=self.rope)
+             for _ in range(enc_layers)]
         )
         self.head_emb = nn.Embedding(head_vocab, d_model)
         self.state_emb = nn.Embedding(STATE_CLASSES, d_model)
@@ -328,7 +381,7 @@ class VC4KModel(nn.Module):
         # shared embedding over the columns makes [tap,none,none,none] and [none,none,none,tap]
         # identical, which hides exactly the stream/jack/column information the decoder needs.
         self.state_proj = nn.Linear(COLUMNS * d_model, d_model)
-        self.dec_pos = nn.Embedding(max_tokens, d_model)
+        self.dec_pos = None if self.rope else nn.Embedding(max_tokens, d_model)
         # Absolute musical position of the decoder query (ISSUE-RECORD ISS-27). dec_pos only counts
         # output rows, which is a poor proxy for where the chart is: the number of rows per bar
         # varies, so the query has no coordinate to match against the audio tokens' enc_pos. These
@@ -342,7 +395,8 @@ class VC4KModel(nn.Module):
             self.dec_inbar_pos = nn.Embedding(max_pos + 1, d_model)
         self.diff = nn.Linear(1, d_model)
         self.dec = DecoderStack(
-            [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout) for _ in range(dec_layers)]
+            [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout, rope=self.rope)
+             for _ in range(dec_layers)]
         )
         # Output head. Factored mode (default) splits the structural decision from the position
         # decision so the class-weighted position objective cannot drown the one BAR class
@@ -389,7 +443,9 @@ class VC4KModel(nn.Module):
         optional, which decoded every encoder-only checkpoint out of distribution
         (ISSUE-RECORD ISS-22).
         """
-        x = self.head_emb(head) + self._state_input(state) + self.dec_pos(position)
+        x = self.head_emb(head) + self._state_input(state)
+        if self.dec_pos is not None:
+            x = x + self.dec_pos(position)
         if self.time_embed:
             if bar_coord is None or inbar_coord is None:
                 bar_coord, inbar_coord = self._infer_time(head)
@@ -422,9 +478,14 @@ class VC4KModel(nn.Module):
         bar_slots: list[int] | None = None,
         return_bar_summaries: bool = False,
     ) -> torch.Tensor:
+        if self.rope and not enc_band:
+            raise ValueError(
+                "RoPE models need enc_band: the dense encoder mask cannot carry rotations"
+            )
         x = self.stem(mel)
         frames = x.shape[1]
-        x = x + self.enc_pos(torch.arange(frames, device=x.device))
+        if self.enc_pos is not None:
+            x = x + self.enc_pos(torch.arange(frames, device=x.device))
         x = x + self.diff(difficulty).unsqueeze(1)
 
         # Local band + one global summary token per bar. bar_slots gives each bar's mel slots
@@ -503,6 +564,10 @@ class VC4KModel(nn.Module):
         bar_slots: list[int] | None = None,
         return_attn: bool = False,
     ):
+        if self.rope and band is None:
+            raise ValueError(
+                "RoPE models need band: the dense decoder mask cannot carry rotations"
+            )
         if memory is None:
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         batch, length = head_in.shape
@@ -932,11 +997,17 @@ class VC4KModel(nn.Module):
         """
         if bars < 1:
             raise ValueError("bars must be >= 1")
+        if self.rope and (band is None or enc_band is None):
+            raise ValueError(
+                "RoPE models need banded masks: pass band and enc_band (the training values)"
+            )
         if max_steps is None:
             # Every position at most once, plus one BAR per bar.
             max_steps = (sum(bar_slots) if bar_slots else bars * R * meter) + bars + 8
-        # dec_pos only has max_tokens rows; a long song's slot count can exceed it.
-        max_steps = min(max_steps, self.dec_pos.num_embeddings)
+        # Without RoPE dec_pos only has max_tokens rows; with RoPE the row count is unbounded but
+        # max_tokens is still the intended decode budget.
+        row_cap = self.max_tokens if self.dec_pos is None else self.dec_pos.num_embeddings
+        max_steps = min(max_steps, row_cap)
         generator = None
         if temperature and temperature > 0:
             generator = torch.Generator(device=mel.device)

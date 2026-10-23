@@ -101,6 +101,64 @@ def test_v2_sdpa_path_ignores_keys_outside_the_band():
         atol=1e-5)
 
 
+def test_apply_rotary_depends_only_on_the_relative_offset():
+    from vc4k.attention import apply_rotary
+
+    torch.manual_seed(0)
+    query = torch.randn(1, 2, 8, 16)
+    key = torch.randn(1, 2, 8, 16)
+    positions = torch.arange(8)
+    base = apply_rotary(query, positions) @ apply_rotary(key, positions).transpose(-1, -2)
+    shifted = apply_rotary(query, positions + 100) @ apply_rotary(
+        key, positions + 100).transpose(-1, -2)
+    assert torch.allclose(base, shifted, atol=1e-5)
+    # Moving only one side must change the scores; otherwise the test above is vacuous.
+    one_sided = apply_rotary(query, positions) @ apply_rotary(
+        key, positions + 1).transpose(-1, -2)
+    assert not torch.allclose(base, one_sided, atol=1e-5)
+
+
+def test_v2_rope_has_no_position_tables_and_fewer_parameters():
+    plain = tiny_v2()
+    rotary = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                     dropout=0.0, n_mels=80, cross_band=3, rope=True)
+    assert rotary.enc_pos is None and rotary.dec_pos is None
+    assert plain.enc_pos is not None and plain.dec_pos is not None
+    assert (sum(p.numel() for p in rotary.parameters())
+            < sum(p.numel() for p in plain.parameters()))
+
+
+def test_v2_rope_cached_generate_matches_uncached():
+    model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
+                    dropout=0.0, n_mels=80, cross_band=3, rope=True)
+    mel = torch.randn(1, 32, 80)
+    cached = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, band=4, enc_band=8,
+                            bar_slots=[16, 16], temperature=1.0, seed=0, use_cache=True)
+    plain = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, band=4, enc_band=8,
+                           bar_slots=[16, 16], temperature=1.0, seed=0, use_cache=False)
+    assert cached == plain
+
+
+def test_warm_start_copies_shared_and_zero_initialises_new_layers():
+    from vc4k.model import stack_depth, warm_start_state, zero_init_layers
+
+    old = V2Model(d_model=16, nhead=2, enc_layers=2, dec_layers=2, conv_stride=4,
+                  cross_band=3, rope=False)
+    new = V2Model(d_model=16, nhead=2, enc_layers=3, dec_layers=3, conv_stride=4,
+                  cross_band=3, rope=True)
+    report = warm_start_state(new, old.state_dict())
+    assert report["loaded"] > 0
+    assert "enc_pos.weight" in report["skipped"] and "dec_pos.weight" in report["skipped"]
+    assert stack_depth(old.state_dict(), "enc") == 2
+    zero_init_layers(new.enc, 2)
+    zero_init_layers(new.dec, 2)
+    assert torch.allclose(new.enc.layers[0].linear1.weight, old.enc.layers[0].linear1.weight)
+    assert torch.equal(new.enc.layers[2].linear2.weight,
+                       torch.zeros_like(new.enc.layers[2].linear2.weight))
+    assert torch.equal(new.dec.layers[2].multihead_attn.out_proj.weight,
+                       torch.zeros_like(new.dec.layers[2].multihead_attn.out_proj.weight))
+
+
 def test_v2_banded_cross_attention_dispatches_to_sdpa_for_long_rows(monkeypatch):
     from vc4k.v2 import attention as attention_module
 

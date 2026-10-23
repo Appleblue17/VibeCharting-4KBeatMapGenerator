@@ -23,11 +23,34 @@ checkpoint trained with either path loads into the other.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+
+def apply_rotary(x: torch.Tensor, positions: torch.Tensor, *, base: float = 10000.0) -> torch.Tensor:
+    """Rotary position embedding applied to head-split q or k: (B, H, L, dim) x (L,).
+
+    Pairs the two halves of the head dimension and rotates pair j by angle position * base^(-2j/dim).
+    The dot product of a rotated query and key then depends only on their position difference, so
+    the model sees relative distances with no learned position table. dim must be even.
+    """
+    dim = x.shape[-1]
+    if dim % 2:
+        raise ValueError("RoPE needs an even head dimension, got {}".format(dim))
+    half = dim // 2
+    inv_freq = torch.exp(
+        -math.log(base) * torch.arange(half, device=x.device, dtype=torch.float32) / half
+    )
+    angle = positions.to(torch.float32)[:, None] * inv_freq[None, :]
+    cos = angle.cos()[None, None, :, :]
+    sin = angle.sin()[None, None, :, :]
+    first, second = x[..., :half], x[..., half:]
+    rotated = torch.cat([first * cos - second * sin, first * sin + second * cos], dim=-1)
+    return rotated.to(x.dtype)
 
 
 @dataclass
@@ -194,10 +217,23 @@ class BandedSelfAttention(nn.MultiheadAttention):
     set of parameters.
     """
 
+    def __init__(self, *args, rope: bool = False, rope_base: float = 10000.0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.rope = bool(rope)
+        self.rope_base = float(rope_base)
+
     def _banded(self, query, key, value, spec: BandSpec) -> torch.Tensor:
         q = _with_heads(self, _project(self, query, "q"))
         k = _with_heads(self, _project(self, key, "k"))
         v = _with_heads(self, _project(self, value, "v"))
+        if self.rope:
+            if spec.kind == "encoder" and spec.n_bars:
+                raise NotImplementedError(
+                    "RoPE is not defined for the summary-token encoder layout; v3 has no summaries"
+                )
+            positions = torch.arange(q.shape[2], device=q.device)
+            q = apply_rotary(q, positions, base=self.rope_base)
+            k = apply_rotary(k, positions, base=self.rope_base)
         if spec.kind == "encoder":
             out = _encoder_banded(self, q, k, v, spec)
         elif spec.kind == "decoder":
@@ -223,6 +259,10 @@ class BandedSelfAttention(nn.MultiheadAttention):
             if is_causal:
                 raise ValueError("banded attention derives causality from its BandSpec")
             return self._banded(query, key, value, attn_mask), None
+        if self.rope:
+            # The dense path exists only as the reference implementation for the banded path; RoPE
+            # lives in the banded kernel, so silently falling through would drop the positions.
+            raise NotImplementedError("RoPE requires a BandSpec attention mask")
         return super().forward(
             query,
             key,
@@ -238,9 +278,11 @@ class BandedSelfAttention(nn.MultiheadAttention):
 class BandedEncoderLayer(nn.Module):
     """A pre-norm transformer encoder layer (same math and parameter names as torch's)."""
 
-    def __init__(self, d_model: int, nhead: int, dim_feedforward: int, dropout: float):
+    def __init__(self, d_model: int, nhead: int, dim_feedforward: int, dropout: float,
+                 rope: bool = False):
         super().__init__()
-        self.self_attn = BandedSelfAttention(d_model, nhead, dropout=dropout, batch_first=True)
+        self.self_attn = BandedSelfAttention(
+            d_model, nhead, dropout=dropout, batch_first=True, rope=rope)
         self.linear1 = nn.Linear(d_model, dim_feedforward)
         self.dropout = nn.Dropout(dropout)
         self.linear2 = nn.Linear(dim_feedforward, d_model)
@@ -267,9 +309,11 @@ class BandedEncoderLayer(nn.Module):
 class BandedDecoderLayer(nn.Module):
     """A pre-norm transformer decoder layer (same math and parameter names as torch's)."""
 
-    def __init__(self, d_model: int, nhead: int, dim_feedforward: int, dropout: float):
+    def __init__(self, d_model: int, nhead: int, dim_feedforward: int, dropout: float,
+                 rope: bool = False):
         super().__init__()
-        self.self_attn = BandedSelfAttention(d_model, nhead, dropout=dropout, batch_first=True)
+        self.self_attn = BandedSelfAttention(
+            d_model, nhead, dropout=dropout, batch_first=True, rope=rope)
         self.multihead_attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout, batch_first=True)
         self.linear1 = nn.Linear(d_model, dim_feedforward)
         self.dropout = nn.Dropout(dropout)

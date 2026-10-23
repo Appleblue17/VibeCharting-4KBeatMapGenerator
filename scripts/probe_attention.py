@@ -46,8 +46,10 @@ def load_model(path):
         stem_strides=parse_stem_strides(cfg.get("stem_strides")),
         dropout=0.0, attention=cfg.get("attention", "banded"),
         max_bars=st["bar_pos.weight"].shape[0],
-        max_audio_tokens=st["enc_pos.weight"].shape[0],
-        max_tokens=st["dec_pos.weight"].shape[0],
+        max_audio_tokens=(st["enc_pos.weight"].shape[0] if "enc_pos.weight" in st
+                          else cfg.get("max_audio_tokens", 16384)),
+        max_tokens=(st["dec_pos.weight"].shape[0] if "dec_pos.weight" in st
+                    else cfg.get("max_tokens", 16384)),
         difficulty_in_decoder=cfg.get("difficulty_in_decoder", True),
         head_mode=head_mode,
         state_head=state_head,
@@ -55,6 +57,7 @@ def load_model(path):
         time_embed=cfg.get("time_embed", "dec_bar_pos.weight" in st),
         model_version=cfg.get("model_version", "v1"),
         cross_band=cfg.get("cross_band", 32),
+        rope=cfg.get("rope", False),
     )
     load_state(model, st)
     model.eval()

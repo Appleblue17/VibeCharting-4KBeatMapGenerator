@@ -1,0 +1,68 @@
+# v3 = v2 + RoPE + 6+6 layers + wide cross-attention (+/-128 audio tokens).
+#
+# Warm-started from the ft1500 checkpoint: every tensor whose name and shape still matches is
+# copied, the two new layer pairs are zero-initialised as identity blocks, and the dropped
+# enc_pos/dec_pos tables are replaced by rotary embeddings. Design and gates: docs/PLAN-V3.md.
+#
+#   python scripts/train_stage1.py --config configs/v3.toml --device cuda
+
+data = "data/vc4k/samples"
+cache = "data/vc4k/mel"
+out = "data/vc4k/out/v3.pt"
+init_from = "data/vc4k/out/ft_f5_step001500.pt"
+
+cached_only = true
+top_n = 0                 # 0 = no playcount filter (all 16,400 charts)
+limit = 16400
+rank_by = "playcount"
+# The 30-song external evaluation set must stay unseen. Changing top_n changes the size of the
+# sorted beatmapset list and therefore which sets land in the %5==4 validation split, so hold these
+# out explicitly rather than relying on the split.
+exclude_sets = "1072867,1128596,1307846,1347618,1359424,1386965,1429714,1557840,1602476,1638216,1677199,1736080,1921040,1925249,1961221,1984411,2019520,2021201,2163301,2170099,2347454,272785,415886,424743,434405,587439,598277,642016,829383,928232"
+seed = 0
+steps = 10000
+
+# --- architecture ---
+model_version = "v2"
+rope = true               # rotary self-attention; drops enc_pos/dec_pos (~8.4M params)
+cross_band = 128          # was 32: +/-128 audio tokens ~= +/-9.8 s at 130 BPM
+state_head = "joint"
+d_model = 256
+layers = 6
+band = 16
+enc_band = 64
+conv_stride = 8
+stem_strides = "1,2,2,2"
+dropout = 0.1
+amp = true
+max_enc_tokens = 16000
+
+# --- objective: identical to formal5; no alignment prior (it localises attention and would
+#     suppress exactly the far positions the wider cross-band is meant to use) ---
+head_weighting = "none"
+state_weighting = "none"
+max_weight = 10.0
+aux_weight = 0.5
+difficulty_dropout = 0.3
+difficulty_in_decoder = true
+time_embed = true
+align_weight = 0.0
+difficulty_reweight_rate = 0.3
+difficulty_reweight_knee = 5.0
+chord_weight = 0.0
+jack_weight = 0.0
+tail_weight = 0.0
+
+# --- optimisation ---
+lr = 2.0e-4
+accum = 8
+
+# --- reporting ---
+log_every = 25
+save_every = 500
+snapshot_every = 500
+val_every = 500
+val_loss_examples = 8
+eval_examples = 12
+eval_temperature = 1.0
+eval_temperatures = "0,1.0"

@@ -14,7 +14,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..attention import BandSpec, _attend, _project, _with_heads
+from ..attention import BandSpec, _attend, _project, _with_heads, apply_rotary
 from ..model import VC4KModel, banded_causal_mask
 from ..tokenizer import COLUMNS, HEAD_BAR, HEAD_POS_BASE, HOLD_HEAD, HOLD_TAIL, R
 from .attention import V2DecoderLayer, V2DecoderStack, _banded_cross_heads
@@ -46,6 +46,12 @@ class V2DecoderKVCache:
         query = _with_heads(attention, _project(attention, normalised, "q"))
         key = _with_heads(attention, _project(attention, normalised, "k"))
         value = _with_heads(attention, _project(attention, normalised, "v"))
+        if getattr(attention, "rope", False):
+            # Cached keys are stored already rotated at their own positions; only the new row and
+            # its key need rotating here, at the same absolute row index forward() would use.
+            at = torch.tensor([position], device=x.device)
+            query = apply_rotary(query, at, base=attention.rope_base)
+            key = apply_rotary(key, at, base=attention.rope_base)
 
         keep = [
             slot for slot, past in enumerate(self.indices[index])
@@ -73,7 +79,7 @@ class V2DecoderKVCache:
 class V2Model(VC4KModel):
     def __init__(self, *, d_model: int = 128, nhead: int = 4, enc_layers: int = 2,
                  dec_layers: int = 2, cross_band: int = 32, dropout: float = 0.1,
-                 state_head: str = "joint", **kwargs):
+                 state_head: str = "joint", rope: bool = False, **kwargs):
         # use_summaries is not a v2 option: the encoder is always audio-only. The band centre
         # needs the query's (bar, in-bar) coordinate, so time_embed is mandatory.
         kwargs.pop("use_summaries", None)
@@ -82,11 +88,11 @@ class V2Model(VC4KModel):
         state_head = "joint"
         super().__init__(
             d_model=d_model, nhead=nhead, enc_layers=enc_layers, dec_layers=dec_layers,
-            dropout=dropout, state_head=state_head, use_summaries=False, **kwargs)
+            dropout=dropout, state_head=state_head, use_summaries=False, rope=rope, **kwargs)
         self.model_version = "v2"
         self.cross_band = int(cross_band)
         self.dec = V2DecoderStack([
-            V2DecoderLayer(d_model, nhead, d_model * 4, dropout, self.cross_band)
+            V2DecoderLayer(d_model, nhead, d_model * 4, dropout, self.cross_band, rope=rope)
             for _ in range(dec_layers)
         ])
 

@@ -99,8 +99,10 @@ def main() -> int:
         dropout=0.0,
         attention=args.attention or config.get("attention", "banded"),
         max_bars=state["bar_pos.weight"].shape[0],
-        max_audio_tokens=state["enc_pos.weight"].shape[0],
-        max_tokens=state["dec_pos.weight"].shape[0],
+        max_audio_tokens=(state["enc_pos.weight"].shape[0] if "enc_pos.weight" in state
+                          else config.get("max_audio_tokens", 16384)),
+        max_tokens=(state["dec_pos.weight"].shape[0] if "dec_pos.weight" in state
+                    else config.get("max_tokens", 16384)),
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         head_mode="single" if "head_out.weight" in state else "factored",
         state_head="joint" if "state_joint_out.weight" in state else "independent",
@@ -108,6 +110,7 @@ def main() -> int:
         time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
         model_version=config.get("model_version", "v1"),
         cross_band=config.get("cross_band", 32),
+        rope=config.get("rope", False),
     )
     load_state(model, state)
     model.to(args.device)

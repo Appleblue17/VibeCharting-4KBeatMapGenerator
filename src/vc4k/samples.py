@@ -105,8 +105,11 @@ def select_charts(
     Difficulty is the dataset's star rating (``meta.json.difficultyrating``); charts below
     ``min_difficulty`` or above ``max_difficulty`` are dropped. ``top_n`` then keeps only the N
     charts with the highest :func:`popularity`, breaking ties by folder name so the choice is
-    deterministic. With every argument None the input list is returned unchanged.
+    deterministic. ``top_n == 0`` means "no popularity filter" (TOML cannot express None). With
+    every argument None the input list is returned unchanged.
     """
+    if top_n == 0:
+        top_n = None
     if min_difficulty is None and max_difficulty is None and top_n is None:
         return list(charts)
     scored = []

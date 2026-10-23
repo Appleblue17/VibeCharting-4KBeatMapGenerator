@@ -424,6 +424,7 @@ def build_model(
     time_embed: bool = False,
     model_version: str = "v1",
     cross_band: int = 32,
+    rope: bool = False,
 ) -> VC4KModel:
     if model_version == "v2":
         from .v2 import V2Model
@@ -433,7 +434,7 @@ def build_model(
             dropout=dropout, attention=attention, max_bars=max_bars,
             max_audio_tokens=max_audio_tokens, max_tokens=max_tokens,
             difficulty_in_decoder=difficulty_in_decoder, head_mode=head_mode,
-            state_head=state_head, cross_band=cross_band, time_embed=time_embed)
+            state_head=state_head, cross_band=cross_band, time_embed=time_embed, rope=rope)
     return VC4KModel(
         n_mels=n_mels,
         d_model=d_model,
@@ -452,6 +453,7 @@ def build_model(
         state_head=state_head,
         use_summaries=use_summaries,
         time_embed=time_embed,
+        rope=rope,
     )
 
 

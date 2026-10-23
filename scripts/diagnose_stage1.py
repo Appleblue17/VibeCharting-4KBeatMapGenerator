@@ -69,6 +69,10 @@ def mel_for(folder: Path, audio: Path, schedule, cache: Path):
 def build_examples(args, split: str, count: int):
     """Reproduce scripts/train_stage1.py's split and return its first N examples of one split."""
     charts = [c for c in find_charts(Path(args.data)) if c[1].stat().st_size > 0]
+    excluded = {s.strip() for s in str(getattr(args, "exclude_sets", "") or "").split(",")
+                if s.strip()}
+    if excluded:
+        charts = [c for c in charts if set_key(c[0]) not in excluded]
     # Mirror train_stage1's selection so a filtered run's diagnostic lands on its own held-out split.
     charts = select_charts(
         charts, min_difficulty=getattr(args, "min_difficulty", None),
@@ -126,8 +130,10 @@ def load_model(args):
         dropout=0.0,
         attention=args.attention,
         max_bars=state["bar_pos.weight"].shape[0],
-        max_audio_tokens=state["enc_pos.weight"].shape[0],
-        max_tokens=state["dec_pos.weight"].shape[0],
+        max_audio_tokens=(state["enc_pos.weight"].shape[0] if "enc_pos.weight" in state
+                          else config.get("max_audio_tokens", 16384)),
+        max_tokens=(state["dec_pos.weight"].shape[0] if "dec_pos.weight" in state
+                    else config.get("max_tokens", 16384)),
         difficulty_in_decoder=config.get("difficulty_in_decoder", True),
         head_mode="single" if "head_out.weight" in state else "factored",
         state_head="joint" if "state_joint_out.weight" in state else "independent",
@@ -135,6 +141,7 @@ def load_model(args):
         time_embed=config.get("time_embed", "dec_bar_pos.weight" in state),
         model_version=config.get("model_version", "v1"),
         cross_band=config.get("cross_band", 32),
+        rope=config.get("rope", False),
     )
     load_state(model, state)
     model.to(args.device)
@@ -550,6 +557,8 @@ def main() -> int:
     parser.add_argument("--top-n", type=int, default=None,
                         help="must match the training run so the diagnostic uses its held-out split")
     parser.add_argument("--rank-by", default="popularity", choices=RANK_BY)
+    parser.add_argument("--exclude-sets", default="",
+                        help="must match the training run: beatmapset ids held out of training")
     parser.add_argument("--cached-only", action="store_true",
                         help="mirror the trainer: skip charts whose mel is not cached")
     parser.add_argument("--seed", type=int, default=0)
