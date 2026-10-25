@@ -9,9 +9,9 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-from .dataset import Example
+from .dataset import PLAN_CELLS_SCALE, PLAN_ROWS_SCALE, Example
 from .model import STATE_CLASSES, VC4KModel, joint_state_index_tensor, joint_class_weight
-from .tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_TAIL, NONE, R
+from .tokenizer import HEAD_BAR, HEAD_POS_BASE, HOLD_HEAD, HOLD_TAIL, NONE, R, TAP
 
 
 def resolve_device(value: str = "auto") -> str:
@@ -199,10 +199,11 @@ def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profil
     """Moment matching of the realised density against the window plan (v4a.1 A2).
 
     Rows: the expected number of POS rows in a window is the sum of P(POS) over that window's
-    decoder steps. Cells: each POS row contributes P(POS) * E[active columns] from the state
-    head. Both are differentiable, so this trains the decoder to *realise* the plan rather than
-    merely predict it. Compared in the plan's normalised space (log1p/scale), which is where the
-    regression target lives.
+    decoder steps. Density: each POS row contributes P(POS) * E[count] from the state head, where
+    count is press/release events (tap + hold head + hold tail, no HOLD_BODY), the same random
+    variable the plan's second channel regresses. Both are differentiable, so this trains the
+    decoder to *realise* the plan rather than merely predict it. Compared in the plan's normalised
+    space (log1p/scale), which is where the regression target lives.
     """
     if not plan_profile or model.plan_window_bars <= 0:
         return torch.zeros((), device=device)
@@ -213,8 +214,9 @@ def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profil
     p_pos = F.softmax(struct_logits.float(), dim=-1)[:, 1]
     if model.state_head == "joint":
         p_state = F.softmax(state_logits.float(), dim=-1)
-        expected_k = (p_state * model.plan_state_k.unsqueeze(0)).sum(dim=-1)
+        expected_k = (p_state * model.plan_state_events.unsqueeze(0)).sum(dim=-1)
     else:
+        # Independent heads only expose cell occupancy; the plan bias requires the joint head.
         p_state = F.softmax(state_logits.float(), dim=-1)
         expected_k = (1.0 - p_state[..., NONE]).sum(dim=-1)
     rows = torch.zeros(windows, device=device).index_add(0, window, p_pos)
@@ -226,8 +228,45 @@ def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profil
     target = torch.tensor(plan_profile, dtype=torch.float32, device=device)
     rows_per_bar = rows / bars
     cells_per_row = cells / rows.clamp_min(1e-6)
-    return (F.huber_loss(torch.log1p(rows_per_bar) / 3.0, target[:, 0], delta=1.0)
+    return (F.huber_loss(torch.log1p(rows_per_bar) / PLAN_ROWS_SCALE, target[:, 0], delta=1.0)
             + F.huber_loss(torch.log1p(cells_per_row), target[:, 1], delta=1.0))
+
+
+def plan_level_loss(model, plan_hat, example, device, cells_weight: float = 1.0):
+    """Chart-level absolute density for the plan head (v4a.4).
+
+    The per-window Huber can look fine on average while every window is shrunk toward the mean:
+    the predicted profile has the right shape but its chart-level rows/bar and cells/row are low.
+    This term denormalises the prediction, aggregates it over the whole chart (windows weighted by
+    bars, cells weighted by predicted rows) and matches the chart's own means in log space.
+    """
+    if plan_hat is None or not example.plan_profile or example.n_bars <= 0:
+        return torch.zeros((), device=device)
+    width = model.plan_window_bars
+    windows = plan_hat.shape[1]
+    bars = torch.tensor(
+        [min(width, example.n_bars - index * width) for index in range(windows)],
+        dtype=torch.float32, device=device,
+    ).clamp_min(1.0)
+    values = plan_hat[0]
+    # A randomly initialised head can output negative normalised values; expm1 then goes below
+    # zero and log1p gives NaN. Clamp the input and floor the density so the loss is always finite.
+    rows = torch.expm1(PLAN_ROWS_SCALE * values[:, 0].clamp(min=-0.5, max=2.5)).clamp_min(0.05) * bars
+    per_row = torch.expm1(
+        PLAN_CELLS_SCALE * values[:, 1].clamp(min=-0.5, max=4.0)).clamp_min(0.05)
+    predicted_rows = rows.sum() / bars.sum()
+    predicted_per_row = (per_row * rows).sum() / rows.sum().clamp_min(1e-6)
+    head_target = torch.tensor(example.head_ids[1:], dtype=torch.long, device=device)
+    state_target = torch.tensor(example.state_ids[1:], dtype=torch.long, device=device)
+    row_count = (head_target >= HEAD_POS_BASE).float().sum()
+    # Press and release events, excluding the HOLD_BODY placeholder cells.
+    target_count = ((state_target == TAP) | (state_target == HOLD_HEAD)
+                    | (state_target == HOLD_TAIL)).float().sum()
+    gold_rows = row_count / float(example.n_bars)
+    gold_per_row = target_count / row_count.clamp_min(1.0)
+    return (F.huber_loss(torch.log1p(predicted_rows), torch.log1p(gold_rows), delta=1.0)
+            + cells_weight * F.huber_loss(
+                torch.log1p(predicted_per_row), torch.log1p(gold_per_row), delta=1.0))
 
 
 def hold_tail_loss(state_logits, state_target):
@@ -268,6 +307,8 @@ def batch_loss(
     plan_teacher_prob: float = 1.0,
     plan_dropout: float = 0.0,
     match_weight: float = 0.0,
+    plan_level_weight: float = 0.0,
+    plan_cells_weight: float = 1.0,
     return_parts: bool = False,
     generator=None,
 ):
@@ -305,30 +346,36 @@ def batch_loss(
     # Windowed plan (v4a): regress the profile from the pooled memory, then condition the decoder
     # on the gold profile (teacher) or the prediction. Plan dropout zeroes the vector so the
     # audio-only path survives; the projection is zero-initialised, so this is a no-op at step 0.
-    plan_hat = model.predict_plan(memory, example.bar_slots) if plan_weight > 0.0 else None
+    need_plan = plan_weight > 0.0 or plan_level_weight > 0.0 or match_weight > 0.0
+    plan_hat = model.predict_plan(memory, example.bar_slots) if need_plan else None
     plan_loss = torch.zeros((), device=device)
     plan_for_decoder = None
     plan_windows = 0
-    if plan_hat is not None and example.plan_profile:
+    if plan_hat is not None:
+        if not example.plan_profile:
+            raise ValueError(
+                "plan_weight/plan_level_weight/match_weight > 0 but this example has no "
+                "plan_profile; build examples with plan_window_bars > 0"
+            )
         target = torch.tensor(
             example.plan_profile, dtype=torch.float32, device=device).unsqueeze(0)
         count = min(target.shape[1], plan_hat.shape[1])
         if count:
             target = target[:, :count]
             plan_hat = plan_hat[:, :count]
-            plan_loss = F.huber_loss(plan_hat, target, delta=1.0)
-            plan_windows = count
-            if generator is not None and float(torch.rand(1, generator=generator)) >= plan_teacher_prob:
-                plan_for_decoder = plan_hat
-            else:
-                plan_for_decoder = target
-            if plan_dropout and generator is not None and float(torch.rand(1, generator=generator)) < plan_dropout:
-                plan_for_decoder = torch.zeros_like(plan_for_decoder)
-    elif plan_hat is not None:
-        raise ValueError(
-            "plan_weight > 0 but this example has no plan_profile; build examples with "
-            "plan_window_bars > 0"
-        )
+            if plan_weight > 0.0:
+                plan_loss = F.huber_loss(plan_hat, target, delta=1.0)
+                plan_windows = count
+                if generator is not None and float(torch.rand(1, generator=generator)) >= plan_teacher_prob:
+                    plan_for_decoder = plan_hat
+                else:
+                    plan_for_decoder = target
+                if plan_dropout and generator is not None and float(torch.rand(1, generator=generator)) < plan_dropout:
+                    plan_for_decoder = torch.zeros_like(plan_for_decoder)
+    plan_level = torch.zeros((), device=device)
+    if plan_level_weight > 0.0 and plan_hat is not None:
+        plan_level = plan_level_loss(
+            model, plan_hat, example, device, cells_weight=plan_cells_weight)
     outputs = model(
         mel,
         heads[:-1][None],
@@ -440,10 +487,10 @@ def batch_loss(
              + align_weight * align_loss + onset_weight * onset_loss
              + chord_weight * chord_loss + jack_weight * jack_loss
              + tail_weight * tail_loss + plan_weight * plan_loss
-             + match_weight * match_loss)
+             + match_weight * match_loss + plan_level_weight * plan_level)
     if return_parts:
         parts = {"plan": float(plan_loss.detach()), "windows": plan_windows,
-                 "match": float(match_loss.detach())}
+                 "match": float(match_loss.detach()), "level": float(plan_level.detach())}
         return total, float(head_loss.detach()), float(state_loss.detach()), parts
     return total, float(head_loss.detach()), float(state_loss.detach())
 
@@ -505,7 +552,7 @@ def build_model(
     cross_band: int = 32,
     rope: bool = False,
     plan_window_bars: int = 0,
-    plan_inject: str = "hidden",
+    plan_global_context: bool = False,
 ) -> VC4KModel:
     if model_version == "v2":
         from .v2 import V2Model
@@ -516,7 +563,8 @@ def build_model(
             max_audio_tokens=max_audio_tokens, max_tokens=max_tokens,
             difficulty_in_decoder=difficulty_in_decoder, head_mode=head_mode,
             state_head=state_head, cross_band=cross_band, time_embed=time_embed, rope=rope,
-            plan_window_bars=plan_window_bars, plan_inject=plan_inject)
+            plan_window_bars=plan_window_bars,
+            plan_global_context=plan_global_context)
     return VC4KModel(
         n_mels=n_mels,
         d_model=d_model,
@@ -537,7 +585,7 @@ def build_model(
         time_embed=time_embed,
         rope=rope,
         plan_window_bars=plan_window_bars,
-        plan_inject=plan_inject,
+        plan_global_context=plan_global_context,
     )
 
 
@@ -572,6 +620,8 @@ def train_steps(
     plan_teacher_steps: int = 0,
     plan_dropout: float = 0.0,
     match_weight: float = 0.0,
+    plan_level_weight: float = 0.0,
+    plan_cells_weight: float = 1.0,
     sample_weights: torch.Tensor | None = None,
 ):
     """Random-example gradient steps; returns the mean loss of each optimizer step.
@@ -595,6 +645,7 @@ def train_steps(
         plan_total = 0.0
         plan_windows = 0
         match_total = 0.0
+        level_total = 0.0
         # Plan teacher forcing decays linearly from the gold profile to the prediction over
         # plan_teacher_steps, then stays at the prediction (the inference-time regime).
         plan_teacher_prob = 0.0
@@ -616,9 +667,15 @@ def train_steps(
                     onset_weight=onset_weight, chord_weight=chord_weight,
                     jack_weight=jack_weight, tail_weight=tail_weight,
                     plan_weight=plan_weight, plan_teacher_prob=plan_teacher_prob,
-                    plan_dropout=plan_dropout, match_weight=match_weight, return_parts=True,
+                    plan_dropout=plan_dropout, match_weight=match_weight,
+                    plan_level_weight=plan_level_weight,
+                    plan_cells_weight=plan_cells_weight,
+                    return_parts=True,
                     generator=generator,
                 )
+            if not torch.isfinite(micro_total):
+                raise FloatingPointError(
+                    "non-finite loss at step {}: {}".format(step + 1, float(micro_total)))
             scaled = micro_total / accum
             if scaler:
                 scaler.scale(scaled).backward()
@@ -630,6 +687,7 @@ def train_steps(
             plan_total += parts["plan"] / accum
             plan_windows += parts["windows"]
             match_total += parts["match"] / accum
+            level_total += parts["level"] / accum
         if scaler:
             scaler.step(optimizer)
             scaler.update()
@@ -638,7 +696,8 @@ def train_steps(
         history.append(total)
         if on_step is not None:
             on_step(step + 1, total, head, state, optimizer,
-                    {"plan": plan_total, "windows": plan_windows, "match": match_total})
+                    {"plan": plan_total, "windows": plan_windows, "match": match_total,
+                     "level": level_total})
     return history
 
 

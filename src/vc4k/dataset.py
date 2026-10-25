@@ -24,6 +24,7 @@ from .tokenizer import (
     HOLD_TAIL,
     NONE,
     POS,
+    TAP,
     Token,
     encode_tokens,
     first_bar_of,
@@ -160,7 +161,7 @@ def window_profile(by_bar: dict[int, list[Token]], first_bar: int, n_bars: int,
     for start in range(first_bar, first_bar + n_bars, window):
         end = min(start + window, first_bar + n_bars)
         bars = end - start
-        rows = cells = holds = 0
+        rows = events = hold_events = 0
         for bar in range(start, end):
             for token in by_bar.get(bar, []):
                 if token.kind != POS:
@@ -169,15 +170,19 @@ def window_profile(by_bar: dict[int, list[Token]], first_bar: int, n_bars: int,
                 for state in token.states:
                     if state == NONE:
                         continue
-                    cells += 1
-                    if state in (HOLD_HEAD, HOLD_BODY, HOLD_TAIL):
-                        holds += 1
+                    if state in (TAP, HOLD_HEAD, HOLD_TAIL):
+                        events += 1
+                    if state in (HOLD_HEAD, HOLD_TAIL):
+                        hold_events += 1
         rows_per_bar = rows / bars if bars else 0.0
-        cells_per_row = cells / rows if rows else 0.0
-        hold_fraction = holds / cells if cells else 0.0
+        # Press + release events (a hold counts once at its head and once at its tail).
+        # HOLD_BODY is deliberately excluded: it is a tokenizer placeholder at intermediate bars,
+        # not a press or release.
+        per_row = (events / rows) if rows else 0.0
+        hold_fraction = hold_events / events if events else 0.0
         profile.append([
             math.log1p(rows_per_bar) / PLAN_ROWS_SCALE,
-            math.log1p(cells_per_row) / PLAN_CELLS_SCALE,
+            math.log1p(per_row) / PLAN_CELLS_SCALE,
             hold_fraction,
         ])
     return profile

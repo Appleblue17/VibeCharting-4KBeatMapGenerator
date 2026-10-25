@@ -68,7 +68,7 @@ def build(ckpt_path: str, device: str):
         cross_band=config.get("cross_band", 32),
         rope=config.get("rope", False),
         plan_window_bars=config.get("plan_window_bars", 0),
-        plan_inject=config.get("plan_inject", "hidden"),
+        plan_global_context=config.get("plan_global_context", False),
     )
     load_state(model, state)
     model.to(device).eval()
@@ -176,7 +176,7 @@ def main() -> int:
     model, config = build(args.ckpt, device)
     arm = args.arm or Path(args.ckpt).stem
     print("arm {}  ckpt {}  plan_window_bars {}  inject {}  device {}".format(
-        arm, args.ckpt, model.plan_window_bars, getattr(model, "plan_inject", "none"), device),
+        arm, args.ckpt, model.plan_window_bars, device),
         flush=True)
     gen_dir = Path(args.gen_root) if args.gen_root else None
     totals = [0.0] * 8

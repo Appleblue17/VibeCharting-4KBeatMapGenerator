@@ -332,12 +332,22 @@ def main() -> int:
     parser.add_argument("--plan-dropout", type=float, default=0.1,
                         help="chance of zeroing the plan vector for a training example, so the "
                              "audio-only path stays alive")
-    parser.add_argument("--plan-inject", default="hidden", choices=("hidden", "logits"),
-                        help="where the plan acts: the decoder hidden state (v4a) or the "
-                             "BAR/POS and state decision logits (v4a.1)")
     parser.add_argument("--plan-match-weight", type=float, default=0.0,
                         help="weight of the moment-matching loss: expected rows/cells from the "
                              "decoder's own probabilities against the plan (0 = off)")
+    parser.add_argument("--plan-level-weight", type=float, default=0.0,
+                        help="weight of the chart-level plan loss: the window-weighted mean of the "
+                             "predicted rows/bar and cells/row must match the chart's own means "
+                             "(0 = off; needs --plan-window-bars > 0)")
+    parser.add_argument("--plan-cells-weight", type=float, default=1.0,
+                        help="multiplier on the per-row density term of the chart-level plan loss")
+    parser.add_argument("--train-plan-only", action="store_true",
+                        help="freeze everything except plan_out, so the encoder/decoder stay exactly "
+                             "at the --init-from checkpoint (plan-head calibration)")
+    parser.add_argument("--plan-global-context", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="concatenate the whole-song pooled memory to each window before the "
+                             "plan head, so the absolute level is set with song context")
     parser.add_argument("--difficulty-in-decoder", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="also add the difficulty bias to every decoder row; "
@@ -391,6 +401,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.plan_weight > 0.0 and args.plan_window_bars <= 0:
         parser.error("--plan-weight requires --plan-window-bars > 0 (the head would not exist)")
+    if args.plan_level_weight > 0.0 and args.plan_window_bars <= 0:
+        parser.error("--plan-level-weight requires --plan-window-bars > 0")
+    if args.train_plan_only and args.plan_window_bars <= 0:
+        parser.error("--train-plan-only requires --plan-window-bars > 0")
     if args.plan_window_bars > 0 and args.plan_weight <= 0.0 and not args.eval_only:
         print("warning: plan head enabled but plan_weight=0; the decoder gets an unsupervised "
               "predicted plan", flush=True)
@@ -528,8 +542,8 @@ def main() -> int:
             args.rope = bool(resume_checkpoint.get("config", {}).get("rope", args.rope))
             args.plan_window_bars = int(resume_checkpoint.get("config", {}).get(
                 "plan_window_bars", args.plan_window_bars))
-            args.plan_inject = resume_checkpoint.get("config", {}).get(
-                "plan_inject", args.plan_inject)
+            args.plan_global_context = bool(resume_checkpoint.get("config", {}).get(
+                "plan_global_context", args.plan_global_context))
 
     if args.eval_only:
         checkpoint = torch.load(args.out, map_location="cpu")
@@ -558,7 +572,7 @@ def main() -> int:
             cross_band=config.get("cross_band", 32),
             rope=config.get("rope", False),
             plan_window_bars=config.get("plan_window_bars", 0),
-            plan_inject=config.get("plan_inject", "hidden"),
+            plan_global_context=config.get("plan_global_context", False),
         )
         args.band = config.get("band", args.band)
         args.enc_band = config.get("enc_band", args.enc_band)
@@ -581,7 +595,7 @@ def main() -> int:
             cross_band=args.cross_band,
             rope=args.rope,
             plan_window_bars=args.plan_window_bars,
-            plan_inject=args.plan_inject,
+            plan_global_context=args.plan_global_context,
         )
         model.to(args.device)
         print("parameters", sum(p.numel() for p in model.parameters()), "device", args.device)
@@ -589,7 +603,14 @@ def main() -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         log_path = out.with_suffix(".log.jsonl")
         config = vars(args)
-        optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+        if args.train_plan_only:
+            for name, parameter in model.named_parameters():
+                parameter.requires_grad_(name.startswith("plan_out"))
+            trainable = [p for p in model.parameters() if p.requires_grad]
+            print("plan-only: {} tensors, {} parameters".format(
+                len(trainable), sum(p.numel() for p in trainable)), flush=True)
+        optimizer = torch.optim.Adam(
+            [p for p in model.parameters() if p.requires_grad], lr=args.lr)
         start_step = 0
         if init_checkpoint is not None:
             init_state = init_checkpoint["state_dict"]
@@ -645,6 +666,8 @@ def main() -> int:
                     extra = "  plan {:.4f}".format(parts.get("plan", 0.0))
                 if args.plan_match_weight > 0.0:
                     extra += "  match {:.4f}".format(parts.get("match", 0.0))
+                if args.plan_level_weight > 0.0:
+                    extra += "  level {:.4f}".format(parts.get("level", 0.0))
                 print("  step {:6d}  loss {:.4f}  head {:.4f}  state {:.4f}{}  ({:.0f}s)".format(
                     step, total, head, state, extra, time.time() - began), flush=True)
             if args.save_every and step % args.save_every == 0:
@@ -684,6 +707,8 @@ def main() -> int:
             jack_weight=args.jack_weight, tail_weight=args.tail_weight,
             plan_weight=args.plan_weight, plan_teacher_steps=args.plan_teacher_steps,
             plan_dropout=args.plan_dropout, match_weight=args.plan_match_weight,
+            plan_level_weight=args.plan_level_weight,
+            plan_cells_weight=args.plan_cells_weight,
             sample_weights=sample_weights,
         )
         after = mean_loss(

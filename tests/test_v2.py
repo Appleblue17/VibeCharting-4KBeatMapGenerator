@@ -159,63 +159,46 @@ def test_warm_start_copies_shared_and_zero_initialises_new_layers():
                        torch.zeros_like(new.dec.layers[2].multihead_attn.out_proj.weight))
 
 
-def test_v2_plan_head_shape_and_zero_init_injection():
+def test_v2_plan_head_shape_and_bias_active():
     model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
                     dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2)
     mel = torch.randn(1, 32, 80)
     memory = model.encode(mel, torch.zeros(1, 1), enc_band=8, meter=4, bar_slots=[8, 8, 8, 8])
     plan = model.predict_plan(memory, [8, 8, 8, 8])
     assert plan.shape == (1, 2, 3)
-    assert float(model.plan_proj.weight.detach().abs().sum()) == 0.0
+    assert model.plan_bias_scale.tolist() == [1.0, 1.0, 1.0]
     heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_POS_BASE + 4, HEAD_BAR]])
     states = torch.randint(0, 5, (1, 4, 4))
-    zeros = torch.zeros(1, 2, 3)
     with torch.no_grad():
-        explicit = model(mel, heads, states, torch.zeros(1, 1), meter=4, bar_slots=[8, 8, 8, 8],
-                         plan=zeros)
-        predicted = model(mel, heads, states, torch.zeros(1, 1), meter=4, bar_slots=[8, 8, 8, 8])
-    # The projection starts at zero, so the plan is a no-op before training.
-    for left, right in zip(explicit, predicted):
-        assert torch.allclose(left, right, atol=1e-6)
-    with torch.no_grad():
-        model.plan_proj.weight.normal_(0.0, 0.1)
-        model.plan_proj.bias.normal_(0.0, 0.1)
-        trained = model(mel, heads, states, torch.zeros(1, 1), meter=4, bar_slots=[8, 8, 8, 8],
-                        plan=zeros)
-    assert not torch.allclose(trained[0], predicted[0], atol=1e-4)
+        predicted = model(mel, heads, states, torch.zeros(1, 1),
+                          meter=4, bar_slots=[8, 8, 8, 8])
+        model.plan_bias_scale.data.zero_()
+        no_bias = model(mel, heads, states, torch.zeros(1, 1),
+                        meter=4, bar_slots=[8, 8, 8, 8])
+        model.plan_bias_scale.data.fill_(1.0)
+    # The bias is active at step 0 (scale 1); zeroing the scale removes it.
+    assert model.plan_bias_scale.tolist() == [1.0, 1.0, 1.0]
+    assert not torch.allclose(predicted[0], no_bias[0], atol=1e-4)
 
 
-def test_v2_logit_plan_bias_is_active_at_init_and_centred_per_song():
+def test_v2_plan_bias_is_absolute():
     model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
-                    dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2,
-                    plan_inject="logits")
+                    dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2)
     mel = torch.randn(1, 32, 80)
     heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_POS_BASE + 4, HEAD_BAR]])
     states = torch.randint(0, 5, (1, 4, 4))
     constant = torch.tensor([[[0.7, 0.9, 0.1], [0.7, 0.9, 0.1]]])
-    varying = torch.tensor([[[0.6, 0.8, 0.1], [0.9, 1.0, 0.2]]])
     kwargs = dict(meter=4, bar_slots=[8, 8, 8, 8])
     with torch.no_grad():
         flat = model(mel, heads, states, torch.zeros(1, 1), plan=constant, **kwargs)
-        same_shift = model(mel, heads, states, torch.zeros(1, 1),
-                           plan=constant + 0.2, **kwargs)
-        shifted = model(mel, heads, states, torch.zeros(1, 1), plan=varying, **kwargs)
-    # A constant plan is centred to zero: adding a constant level must not change anything.
-    for left, right in zip(flat, same_shift):
-        assert torch.allclose(left, right, atol=1e-6)
-    # A varying plan must move the decision logits, with no training at all.
-    assert not torch.allclose(flat[0], shifted[0], atol=1e-4)
-    assert not torch.allclose(flat[2], shifted[2], atol=1e-4)
-    # Scale starts at 1, so the path is active from step 0.
-    assert model.plan_bias_scale.tolist() == [1.0, 1.0, 1.0]
+        raised = model(mel, heads, states, torch.zeros(1, 1), plan=constant + 0.2, **kwargs)
+    # The bias is absolute (not centred), so raising the whole plan changes the logits.
+    assert not torch.allclose(flat[0], raised[0], atol=1e-5)
 
 
 def test_v2_plan_cached_decode_matches_uncached():
     model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
                     dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2)
-    with torch.no_grad():
-        model.plan_proj.weight.normal_(0.0, 0.1)
-        model.plan_proj.bias.normal_(0.0, 0.1)
     mel = torch.randn(1, 32, 80)
     cached = model.generate(mel, torch.zeros(1, 1), bars=2, meter=4, bar_slots=[16, 16],
                             temperature=1.0, seed=0, use_cache=True)

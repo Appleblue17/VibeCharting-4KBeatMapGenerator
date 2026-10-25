@@ -125,11 +125,7 @@ def test_batch_loss_trains_the_plan_profile_head():
     assert parts["plan"] > 0.0
     loss.backward()
     assert model.plan_out[0].weight.grad is not None
-    assert model.plan_proj.weight.grad is not None
-
-    # The projection starts at zero: a plan-enabled model must match the plan-free logits before
-    # training. This is what makes a v3 checkpoint a safe warm start.
-    assert float(model.plan_proj.weight.detach().abs().sum()) < 1e-6
+    assert model.plan_bias_scale.grad is not None
 
 
 def test_plan_weight_requires_a_profile_target():
@@ -151,7 +147,7 @@ def test_plan_match_loss_is_positive_and_differentiable():
     example = whole_song_example(beatmap, schedule, mel, plan_window_bars=2)
     model = build_model(d_model=16, nhead=4, enc_layers=1, dec_layers=1, conv_stride=4,
                         n_mels=80, model_version="v2", plan_window_bars=2,
-                        plan_inject="logits", time_embed=True, use_summaries=False)
+                        time_embed=True, use_summaries=False)
     loss, _, _, parts = batch_loss(
         model, example, "cpu", band=8, enc_band=64, plan_weight=1.0,
         match_weight=0.5, return_parts=True)

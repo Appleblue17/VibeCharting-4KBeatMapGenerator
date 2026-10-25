@@ -60,6 +60,7 @@ def main() -> int:
                         help="diagnostic intervention on the plan vector: predicted (default), "
                              "zero, the window mean, windows rolled by one, or the human profile")
 
+
     parser.add_argument("--temperature", type=float, default=1.0,
                         help="sampling temperature (0 = greedy argmax). Greedy collapses to a "
                              "coarse-grid template, so sampling is the default for inference")
@@ -120,7 +121,7 @@ def main() -> int:
         cross_band=config.get("cross_band", 32),
         rope=config.get("rope", False),
         plan_window_bars=config.get("plan_window_bars", 0),
-        plan_inject=config.get("plan_inject", "hidden"),
+        plan_global_context=config.get("plan_global_context", False),
     )
     load_state(model, state)
     model.to(args.device)

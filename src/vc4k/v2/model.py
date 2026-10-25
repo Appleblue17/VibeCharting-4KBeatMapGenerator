@@ -122,7 +122,7 @@ class V2Model(VC4KModel):
         bar_coord, inbar_coord = self._infer_time(head_in)
         x = self._decoder_input(
             head_in, state_in, difficulty, torch.arange(length, device=head_in.device),
-            bar_coord=bar_coord, inbar_coord=inbar_coord, plan=plan)
+            bar_coord=bar_coord, inbar_coord=inbar_coord)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -223,7 +223,6 @@ class V2Model(VC4KModel):
                 torch.tensor([position], device=device),
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
-                plan=plan,
             )
             is_bar = previous_head == HEAD_BAR
             center = torch.tensor(

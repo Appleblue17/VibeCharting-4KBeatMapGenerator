@@ -57,7 +57,7 @@ def build(ckpt_path: str, device: str):
         cross_band=config.get("cross_band", 32),
         rope=config.get("rope", False),
         plan_window_bars=config.get("plan_window_bars", 0),
-        plan_inject=config.get("plan_inject", "hidden"),
+        plan_global_context=config.get("plan_global_context", False),
     )
     load_state(model, state)
     model.to(device).eval()
