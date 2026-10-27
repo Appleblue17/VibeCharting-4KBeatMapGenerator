@@ -29,7 +29,14 @@ from vc4k.osu import load, set_format_version
 from vc4k.osu_writer import notes_to_hitobject_lines, replace_hitobjects, strip_online_ids
 from vc4k.osz import package_osz
 from vc4k.timing import TimingSchedule
-from vc4k.tokenizer import R, decode_notes, encode_tokens, first_bar_of, from_ids
+from vc4k.tokenizer import (
+    R,
+    decode_notes,
+    encode_tokens,
+    first_audible_bar,
+    first_bar_of,
+    from_ids,
+)
 from vc4k.samples import find_audio, parse_stem_strides, read_difficulty
 from vc4k.model import load_state
 from vc4k.train import build_model, resolve_device
@@ -52,6 +59,9 @@ def main() -> int:
                         help="decode non-overlapping --n-bars windows (default: one whole-song pass)")
     parser.add_argument("--max-windows", type=int, default=None,
                         help="stop after N windows (only with --crop; smoke test)")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="disable the incremental KV cache and recompute the full prefix each "
+                             "step (slow; diagnostic for cache-dependent repetition)")
     parser.add_argument("--osz-dir", default=None, help="also package an importable .osz here")
     parser.add_argument("--attention", default=None, choices=("banded", "dense"),
                         help="override the checkpoint's attention mode")
@@ -163,7 +173,7 @@ def main() -> int:
     band = config.get("band", 16)
     enc_band = config.get("enc_band", 64)
 
-    first = first_bar_of(beatmap, schedule)
+    first = first_audible_bar(schedule, first_bar_of(beatmap, schedule))
     last_bar = max(first, schedule.bar_and_beat((len(mel) - 1) / R)[0])
     notes = []
     seen = set()
@@ -213,6 +223,7 @@ def main() -> int:
             temperature=args.temperature,
             top_k=args.top_k,
             seed=args.seed,
+            use_cache=not args.no_cache,
             struct_weight=struct_weight,
             pos_weight=pos_weight,
             state_weight=state_weight,
@@ -243,6 +254,7 @@ def main() -> int:
                 temperature=args.temperature,
                 top_k=args.top_k,
                 seed=args.seed,
+                use_cache=not args.no_cache,
                 struct_weight=struct_weight,
                 pos_weight=pos_weight,
                 state_weight=state_weight,

@@ -195,7 +195,7 @@ def jack_penalty(state_logits, state_target, slots, max_gap=12):
 
 
 def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profile,
-                    n_bars, device):
+                    n_bars, device, mask=None, window_valid=None):
     """Moment matching of the realised density against the window plan (v4a.1 A2).
 
     Rows: the expected number of POS rows in a window is the sum of P(POS) over that window's
@@ -204,6 +204,11 @@ def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profil
     variable the plan's second channel regresses. Both are differentiable, so this trains the
     decoder to *realise* the plan rather than merely predict it. Compared in the plan's normalised
     space (log1p/scale), which is where the regression target lives.
+
+    mask selects decoder positions that belong to the objective (self-prefix uses the continuation
+    only); window_valid selects windows whose every selected row is in the objective. A partially
+    masked window is dropped rather than compared with the full-window plan, which would bias the
+    target downward.
     """
     if not plan_profile or model.plan_window_bars <= 0:
         return torch.zeros((), device=device)
@@ -212,6 +217,8 @@ def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profil
     bar = (torch.cumsum((head_target == HEAD_BAR).long(), dim=0) - 1).clamp_min(0)
     window = (bar // width).clamp(max=windows - 1)
     p_pos = F.softmax(struct_logits.float(), dim=-1)[:, 1]
+    if mask is not None:
+        p_pos = p_pos * mask.to(p_pos.dtype)
     if model.state_head == "joint":
         p_state = F.softmax(state_logits.float(), dim=-1)
         expected_k = (p_state * model.plan_state_events.unsqueeze(0)).sum(dim=-1)
@@ -226,6 +233,14 @@ def plan_match_loss(model, struct_logits, state_logits, head_target, plan_profil
         dtype=torch.float32, device=device,
     ).clamp_min(1.0)
     target = torch.tensor(plan_profile, dtype=torch.float32, device=device)
+    if window_valid is not None:
+        keep_window = window_valid.to(device).bool()
+        if not bool(keep_window.any()):
+            return torch.zeros((), device=device)
+        rows = rows[keep_window]
+        cells = cells[keep_window]
+        bars = bars[keep_window]
+        target = target[keep_window]
     rows_per_bar = rows / bars
     cells_per_row = cells / rows.clamp_min(1e-6)
     return (F.huber_loss(torch.log1p(rows_per_bar) / PLAN_ROWS_SCALE, target[:, 0], delta=1.0)
@@ -480,8 +495,13 @@ def batch_loss(
         tail_loss = hold_tail_loss(aux_state[is_pos], state_target[is_pos])
     match_loss = torch.zeros((), device=device)
     if match_weight and example.plan_profile:
+        # Match the plan actually fed to the decoder, not a different gold target in the two
+        # branches: self-prefix and the teacher-forced half must train the same conditioning signal.
+        match_profile = example.plan_profile
+        if plan_for_decoder is not None:
+            match_profile = plan_for_decoder.detach().cpu()[0].tolist()
         match_loss = plan_match_loss(
-            model, struct_logits, state_logits, head_target, example.plan_profile,
+            model, struct_logits, state_logits, head_target, match_profile,
             example.n_bars, device)
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss

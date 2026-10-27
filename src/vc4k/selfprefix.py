@@ -17,43 +17,68 @@ from .tokenizer import COLUMNS, HEAD_BAR, HEAD_POS_BASE
 MIN_CONTINUATION = 16  # tokens; shorter tails do not carry a useful continuation objective
 
 
-def self_pair(example, generated, cut_fraction: float):
-    """Cut the generated stream at a BAR, append the human continuation after that BAR.
+def self_pair(
+    example,
+    generated,
+    cut_fraction: float | None = None,
+    *,
+    cut: int | None = None,
+    continuation: str = "human",
+):
+    """Cut the generated stream at a BAR and append a continuation after that BAR.
 
-    Returns (heads, states, prefix_len) or None when the pair cannot be built. The cut is the
-    round(bars * cut_fraction)-th BAR (0 is the opening BAR, so a cut of 0 would train only the
-    continuation of bar 0 with no self-prefix at all; cuts are clamped to [1, bars - 1]).
+    ``cut_fraction`` is the legacy interface.  ``cut`` is a BAR-token index (1..bars-1): generated
+    bars 0..cut-1 are kept, and the continuation starts at content bar ``cut``.  ``continuation``
+    selects the human rows (the DAgger positive) or the generated rows (the loop negative used by
+    the contrastive repetition loss).
     """
-    if not 0.0 < cut_fraction < 1.0:
-        raise ValueError("cut_fraction must be in (0, 1)")
+    if continuation not in ("human", "generated"):
+        raise ValueError("continuation must be 'human' or 'generated'")
+    if cut is None:
+        if cut_fraction is None:
+            raise ValueError("cut or cut_fraction is required")
+        if not 0.0 < cut_fraction < 1.0:
+            raise ValueError("cut_fraction must be in (0, 1)")
+        bars = int(generated["bars"])
+        if bars < 2:
+            return None
+        cut = max(1, min(bars - 1, int(round(bars * cut_fraction))))
+    else:
+        if cut_fraction is not None:
+            raise ValueError("pass cut or cut_fraction, not both")
+
     heads_g = generated["heads"].astype(np.int64)
     states_g = generated["states"].astype(np.int64)
     gold_h = np.asarray(example.head_ids, dtype=np.int64)
     gold_s = np.asarray(example.state_ids, dtype=np.int64)
     bars = int(generated["bars"])
-    if bars < 2:
+    if not 1 <= int(cut) < bars:
         return None
-    cut = max(1, min(bars - 1, int(round(bars * cut_fraction))))
+    cut = int(cut)
     gen_bars = np.flatnonzero(heads_g == HEAD_BAR)
-    gold_bars = np.flatnonzero(gold_h == HEAD_BAR)
-    if cut >= len(gen_bars) or cut >= len(gold_bars):
+    if cut >= len(gen_bars):
         return None
     prefix_end = int(gen_bars[cut]) + 1
-    gold_start = int(gold_bars[cut]) + 1
-    if len(gold_h) - gold_start < MIN_CONTINUATION:
+
+    if continuation == "human":
+        source_h, source_s = gold_h, gold_s
+        source_bars = np.flatnonzero(gold_h == HEAD_BAR)
+    else:
+        source_h, source_s = heads_g, states_g
+        source_bars = gen_bars
+    if cut >= len(source_bars):
         return None
-    combined_h = np.concatenate([heads_g[:prefix_end], gold_h[gold_start:]])
-    combined_s = np.concatenate([states_g[:prefix_end], gold_s[gold_start:]])
+    source_start = int(source_bars[cut]) + 1
+    if len(source_h) - source_start < MIN_CONTINUATION:
+        return None
+    combined_h = np.concatenate([heads_g[:prefix_end], source_h[source_start:]])
+    combined_s = np.concatenate([states_g[:prefix_end], source_s[source_start:]])
     return combined_h, combined_s, prefix_end
 
 
-def self_prefix_loss(model, example, combined_h, combined_s, prefix_len, device,
-                     band=None, enc_band=None):
-    """Cross-entropy on the human continuation, with the self-prefix frozen out of the loss.
-
-    keep[i] selects the label that predicts combined[i + 1]; the first such label is at
-    prefix_len - 1 (the model input on the cut BAR predicts the first human row after it).
-    """
+def _forward_self_prefix(model, example, combined_h, combined_s, prefix_len, device,
+                         band=None, enc_band=None):
+    """Forward one prefix+continuation and return logits, labels, mask and plan."""
     mel_t = torch.tensor(example.mel[None], dtype=torch.float32, device=device)
     diff_t = torch.tensor([[example.difficulty]], dtype=torch.float32, device=device)
     with torch.no_grad():
@@ -65,24 +90,81 @@ def self_prefix_loss(model, example, combined_h, combined_s, prefix_len, device,
     struct_logits, pos_logits, state_logits = model(
         mel_t, head_in, state_in, diff_t, memory=memory, band=band, meter=example.meter,
         bar_slots=example.bar_slots, plan=plan)
-    struct_logits = struct_logits[0]
-    pos_logits = pos_logits[0]
-    state_logits = state_logits[0]
     labels_h = torch.tensor(combined_h[1:], dtype=torch.long, device=device)
     labels_s = torch.tensor(combined_s[1:], dtype=torch.long, device=device)
     keep = torch.arange(labels_h.numel(), device=device) >= (prefix_len - 1)
     if not bool(keep.any()):
         raise ValueError("prefix_len leaves no continuation label")
+    return (struct_logits[0], pos_logits[0], state_logits[0], labels_h, labels_s, keep, plan)
+
+
+def self_prefix_loss(model, example, combined_h, combined_s, prefix_len, device,
+                     band=None, enc_band=None, match_weight: float = 0.0,
+                     return_nll: bool = False):
+    """Cross-entropy on the continuation, with the self-prefix frozen out of the loss.
+
+    keep[i] selects the label that predicts combined[i + 1]; the first such label is at
+    prefix_len - 1 (the model input on the cut BAR predicts the first row after it).  match_weight
+    adds moment matching of the realised rows/events against the plan the decoder was conditioned
+    on; CE alone constrains tokens, not the aggregate density.
+
+    With return_nll=True the function also returns a length-normalised continuation NLL.  It is
+    used by the contrastive repetition loss to compare the human and generated continuations.
+    """
+    (struct_logits, pos_logits, state_logits,
+     labels_h, labels_s, keep, plan) = _forward_self_prefix(
+        model, example, combined_h, combined_s, prefix_len, device, band, enc_band)
     is_pos = labels_h >= HEAD_POS_BASE
-    struct_loss = F.cross_entropy(struct_logits[keep], is_pos[keep].long())
+    struct_sum = F.cross_entropy(struct_logits[keep], is_pos[keep].long(), reduction="sum")
+    struct_loss = struct_sum / keep.sum().clamp_min(1)
     pos_rows = keep & is_pos
     if not bool(pos_rows.any()):
-        return struct_loss
-    pos_loss = F.cross_entropy(pos_logits[pos_rows], labels_h[pos_rows] - HEAD_POS_BASE)
+        nll = struct_loss
+        total = struct_loss
+        return (total, nll) if return_nll else total
+    pos_sum = F.cross_entropy(pos_logits[pos_rows], labels_h[pos_rows] - HEAD_POS_BASE,
+                              reduction="sum")
+    pos_loss = pos_sum / pos_rows.sum().clamp_min(1)
     # The joint CE sums the four columns, so divide by COLUMNS to keep the same scale as the
     # independent head. (Dividing by the sequence length, as an earlier draft did, made this term
     # T/4 times too small and left the state head effectively untrained on self-prefix pairs.)
-    state_loss = F.cross_entropy(
-        state_logits[pos_rows], joint_state_index_tensor(labels_s[pos_rows])
+    state_sum = F.cross_entropy(
+        state_logits[pos_rows], joint_state_index_tensor(labels_s[pos_rows]), reduction="sum"
     ) / COLUMNS
-    return struct_loss + pos_loss + state_loss
+    state_loss = state_sum / pos_rows.sum().clamp_min(1)
+    nll = (struct_sum + pos_sum + state_sum) / keep.sum().clamp_min(1)
+
+    match_loss = torch.zeros((), device=device)
+    if match_weight and plan is not None and model.plan_window_bars > 0:
+        from .train import plan_match_loss
+        # Match the plan actually fed to the decoder (not the gold profile): the decoder should
+        # realise its conditioning signal. The head is trained separately by the plan losses in the
+        # teacher-forced half, so detaching the target avoids co-adapting the target to the decoder.
+        # Only continuation rows count: the prefix is a fixed generated input, not a target. Windows
+        # that contain any prefix row are dropped rather than compared with the full-window plan.
+        width = model.plan_window_bars
+        windows = plan.shape[1]
+        bar = (torch.cumsum((labels_h == HEAD_BAR).long(), dim=0) - 1).clamp_min(0)
+        window = (bar // width).clamp(max=windows - 1)
+        window_valid = torch.ones(windows, dtype=torch.bool, device=device)
+        for index in range(windows):
+            selected = window == index
+            if not bool(selected.any()) or not bool(keep[selected].all()):
+                window_valid[index] = False
+        match_loss = plan_match_loss(
+            model, struct_logits, state_logits, labels_h,
+            plan[0].detach().cpu().tolist(), example.n_bars, device,
+            mask=keep, window_valid=window_valid)
+    total = struct_loss + pos_loss + state_loss + match_weight * match_loss
+    return (total, nll) if return_nll else total
+
+
+def contrastive_repetition_loss(positive_nll: torch.Tensor, negative_nll: torch.Tensor,
+                                margin: float = 1.0) -> torch.Tensor:
+    """Rank the human continuation above a repeated/loop continuation.
+
+    Lower NLL is better.  The loss is zero once the human tail is better by ``margin``.
+    """
+    if margin < 0:
+        raise ValueError("margin must be >= 0")
+    return torch.relu(margin + positive_nll - negative_nll)

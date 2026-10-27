@@ -123,6 +123,7 @@ class V2Model(VC4KModel):
         x = self._decoder_input(
             head_in, state_in, difficulty, torch.arange(length, device=head_in.device),
             bar_coord=bar_coord, inbar_coord=inbar_coord)
+        x = self._add_plan_embedding(x, plan, bar_coord)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -133,8 +134,6 @@ class V2Model(VC4KModel):
         x = self.dec(x, memory, centers, tgt_mask=causal)
         struct_logits, pos_logits = self._head_logits(x)
         state_logits = self._state_logits(x)
-        struct_logits, state_logits = self.apply_plan_bias(
-            struct_logits, state_logits, plan, bar_coord)
         return struct_logits, pos_logits, state_logits
 
     @torch.no_grad()
@@ -224,6 +223,7 @@ class V2Model(VC4KModel):
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
             )
+            x = self._add_plan_embedding(x, plan, bar_coord)
             is_bar = previous_head == HEAD_BAR
             center = torch.tensor(
                 [[min(prev_slot // self.conv_stride, max(memory_len - 1, 0))]], device=device)
@@ -231,8 +231,6 @@ class V2Model(VC4KModel):
                 x = cache.step(index, layer, x, position, is_bar, band, center)
             struct_logits, pos_logits = self._head_logits(x)
             state_logits = self._state_logits(x)
-            struct_logits, state_logits = self.apply_plan_bias(
-                struct_logits, state_logits, plan, bar_coord)
             struct_logits = self._bias_struct(struct_logits, struct_bias)
             nxt, best = self._pick(role_decode, struct_logits, pos_logits, state_logits,
                                    bar_spans, emitted, meter, used, last_pos, open_holds,

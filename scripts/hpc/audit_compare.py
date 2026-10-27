@@ -1,8 +1,10 @@
 """Compare a new arm against the human chart and the previous model on the 30-song set.
 
 Reuses the metric implementation from v3_compare.py (star rating via rosu_pp, rows/cells, one-hand
-runs, repetition). The only variable between arms is the chart, so the same timing and difficulty
-target apply.
+runs, repetition), then adds the pattern-level top-k n-gram count/coverage from
+`src/vc4k/repetition.py`. The only variable between arms is the chart, so the same timing and
+difficulty target apply. Pattern warnings require both a high count and coverage; count alone does
+not distinguish a loop from a single 16-row block in a short chart.
 
     PYTHONPATH=src ~/mapperatorinator/.venv/bin/python scripts/hpc/audit_compare.py \
         --ours-root ~/vc4k_test/v4a --ours-name v4a.osu \
@@ -15,7 +17,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from v3_compare import REPO, SONGS, metrics
+from vc4k.repetition import chart_repeat_stats
 
 
 def linear(xs, ys):
@@ -33,6 +37,12 @@ def main():
     parser.add_argument("--base-root", default="")
     parser.add_argument("--base-name", default="v3.osu")
     parser.add_argument("--songs", default="")
+    parser.add_argument("--repeat-k", type=int, default=16,
+                        help="row-window length for the pattern-level repetition audit")
+    parser.add_argument("--repeat-min-count", type=int, default=20,
+                        help="top-ngram count required for a repetition warning")
+    parser.add_argument("--repeat-min-coverage", type=float, default=0.05,
+                        help="repeat coverage required for a repetition warning")
     args = parser.parse_args()
 
     songs = args.songs.split() if args.songs else SONGS
@@ -51,8 +61,14 @@ def main():
         target = float(json.load(open(folder / "meta.json"))["difficultyrating"])
         record = {"song": song, "target": target, "human": metrics(human[0]),
                   "ours": metrics(ours)}
+        record["human_repeat"] = chart_repeat_stats(
+            human[0], args.repeat_k, min_count=args.repeat_min_count)
+        record["ours_repeat"] = chart_repeat_stats(
+            ours, args.repeat_k, min_count=args.repeat_min_count)
         if base is not None:
             record["base"] = metrics(base)
+            record["base_repeat"] = chart_repeat_stats(
+                base, args.repeat_k, min_count=args.repeat_min_count)
         records.append(record)
 
     if not records:
@@ -97,6 +113,34 @@ def main():
                  max(r[label]["ident_run"] for r in records),
                  max(r[label]["density_sd"] for r in records)))
 
+    print()
+    # Pattern table: count warnings, mean coverage, mean covered rows.
+    print("%-18s %8s %10s %10s %10s" % (
+        "pattern", "flagged", "mean cov", "max cov", "mean rows"))
+    for label in ("human", "base", "ours"):
+        if label == "base" and not args.base_root:
+            continue
+        entries = [r.get(label + "_repeat") for r in records]
+        entries = [s for s in entries if s is not None]
+        if not entries:
+            continue
+        flagged = sum(1 for s in entries
+                      if s.count >= args.repeat_min_count
+                      and s.coverage >= args.repeat_min_coverage)
+        print("%-18s %8s %9.1f%% %9.1f%% %10.0f" % (
+            "repeat-" + label, "{}/{}".format(flagged, len(entries)),
+            100.0 * st.mean(s.coverage for s in entries),
+            100.0 * max(s.coverage for s in entries),
+            st.mean(s.covered_rows for s in entries)))
+    for label in ("base", "ours"):
+        if label == "base" and not args.base_root:
+            continue
+        flagged = [r["song"] for r in records
+                   if r.get(label + "_repeat") is not None
+                   and r[label + "_repeat"].count >= args.repeat_min_count
+                   and r[label + "_repeat"].coverage >= args.repeat_min_coverage]
+        print("{} repetition warnings: {}/{} {}".format(
+            label, len(flagged), len(records), " ".join(flagged)))
     print()
     print("%-18s %5s %7s %7s %7s | %6s %6s | %5s %5s" % (
         "song", "d", "d_h", "d_base", "d_ours", "ir_b", "ir_o", "jp_b", "jp_o"))

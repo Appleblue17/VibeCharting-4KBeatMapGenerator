@@ -272,27 +272,33 @@ def encoder_mask_with_summaries(audio_len: int, n_bars: int, band: int, device) 
     return mask
 
 
-def load_state(model, state, *, allow_state_head: bool = False) -> None:
-    """Load a checkpoint state dict, tolerating the training-only auxiliary density head.
+def load_state(model, state, *, allow_state_head: bool = False,
+               allow_plan_migration: bool = False) -> None:
+    """Load a checkpoint state dict, tolerating known cross-version differences.
 
     Checkpoints written before the aux head existed have no bar_count_out weights. That head is only
     used by the training loss (and only when aux_weight > 0), so its absence is safe. With
-    allow_state_head a state head of the other kind (independent vs joint) is also skipped, which the
-    --init-from path uses before converting the weights; any other missing/unexpected key raises.
+    allow_state_head a state head of the other kind is also skipped, which the --init-from path uses
+    before converting the weights. With allow_plan_migration the old logit-bias checkpoint can seed
+    the new plan-embedding model: plan_proj is new (kept at its non-zero init) and plan_bias_scale is
+    the removed old path. Any other missing/unexpected key raises.
     """
     missing, unexpected = model.load_state_dict(state, strict=False)
-    allowed = {"bar_count_out.weight", "bar_count_out.bias"}
+    allowed_missing = {"bar_count_out.weight", "bar_count_out.bias"}
+    allowed_unexpected = set()
     if allow_state_head:
-        allowed |= {"state_out.weight", "state_out.bias",
-                    "state_joint_out.weight", "state_joint_out.bias"}
-    leftover = sorted(set(missing) - allowed)
-    if allow_state_head:
-        # The old head's keys are expected-but-unused, not a mismatch.
-        unexpected = sorted(set(unexpected) - allowed)
-    if leftover or unexpected:
+        allowed_missing |= {"state_out.weight", "state_out.bias",
+                            "state_joint_out.weight", "state_joint_out.bias"}
+        allowed_unexpected |= allowed_missing
+    if allow_plan_migration:
+        allowed_missing |= {"plan_proj.weight", "plan_proj.bias"}
+        allowed_unexpected.add("plan_bias_scale")
+    leftover = sorted(set(missing) - allowed_missing)
+    extra = sorted(set(unexpected) - allowed_unexpected)
+    if leftover or extra:
         raise RuntimeError(
             "checkpoint does not match the model: missing={} unexpected={}".format(
-                leftover, sorted(unexpected)
+                leftover, extra
             )
         )
 
@@ -409,13 +415,14 @@ class VC4KModel(nn.Module):
             self.dec_bar_pos = nn.Embedding(max_bars, d_model)
             self.dec_inbar_pos = nn.Embedding(max_pos + 1, d_model)
         self.diff = nn.Linear(1, d_model)
-        # Windowed plan profile (v4a): one (rows/bar, cells/row, hold fraction) vector per window,
-        # predicted from the pooled encoder memory and injected into every decoder query. The
-        # projection is zero-initialised so a v3 checkpoint keeps its exact function at step 0.
+        # Windowed plan profile (v4a): one (rows/bar, events/row, hold fraction) vector per 8-bar
+        # window, predicted from pooled encoder memory. The plan reaches the decoder by adding a
+        # projected per-window vector to every decoder input row in that window. The projection is
+        # deliberately non-zero: a zero path (v4a's hidden injection) never earned gradient.
         self.plan_window_bars = int(plan_window_bars)
         self.plan_global_context = bool(plan_global_context)
         if self.plan_window_bars > 0 and state_head != "joint":
-            raise ValueError("the plan logit bias requires the joint state head")
+            raise ValueError("the plan head requires the joint state head")
         if self.plan_window_bars > 0:
             # v4a.4: concatenating a whole-song pooled vector to each window gives the head the
             # context it needs to set the absolute level consistently across the song. Off by
@@ -424,22 +431,16 @@ class VC4KModel(nn.Module):
             self.plan_out = nn.Sequential(
                 nn.Linear(plan_in, d_model // 2), nn.GELU(), nn.Linear(d_model // 2, 3)
             )
-            # Masks over the 625 joint states used by the logit bias and the moment-matching loss:
-            # press/release events (tap + head + tail; HOLD_BODY excluded) and hold minus tap cells.
+            self.plan_proj = nn.Linear(3, d_model)
+            nn.init.xavier_uniform_(self.plan_proj.weight)
+            nn.init.zeros_(self.plan_proj.bias)
+            # Masks over the 625 joint states for the realised-event moment matching loss:
+            # press/release events (tap + head + tail; HOLD_BODY excluded).
             states = [joint_state_tuple(index) for index in range(STATE_JOINT)]
             events = [sum(1 for state in row if state in (TAP, HOLD_HEAD, HOLD_TAIL))
                       for row in states]
-            holds = [
-                sum(1 for state in row if state in (HOLD_HEAD, HOLD_BODY, HOLD_TAIL))
-                - sum(1 for state in row if state == TAP)
-                for row in states
-            ]
             self.register_buffer("plan_state_events", torch.tensor(events, dtype=torch.float32),
                                  persistent=False)
-            self.register_buffer("plan_state_hold", torch.tensor(holds, dtype=torch.float32),
-                                 persistent=False)
-            # Logit bias: one learnable scale per channel.
-            self.plan_bias_scale = nn.Parameter(torch.ones(3))
         self.dec = DecoderStack(
             [BandedDecoderLayer(d_model, nhead, d_model * 4, dropout, rope=self.rope)
              for _ in range(dec_layers)]
@@ -510,25 +511,19 @@ class VC4KModel(nn.Module):
             windows = torch.cat([windows, context], dim=-1)
         return self.plan_out(windows)
 
-    def apply_plan_bias(self, struct_logits, state_logits, plan, bar_coord):
-        """Add the window plan to the decision logits.
+    def _add_plan_embedding(self, x, plan, bar_coord):
+        """Add the projected plan to every decoder input row in its 8-bar window.
 
-        rows/bar shifts the BAR-vs-POS margin; events/row tilts the joint state distribution by
-        the number of press/release cells; hold fraction tilts it by hold minus tap cells. The plan
-        is absolute (no centring). A no-op when there is no plan or no bar coordinate.
+        The plan is a per-window control signal, not a per-row output offset: it enters the decoder
+        hidden state so the row and state decisions can use it jointly with audio and prefix. A
+        no-op when there is no plan or no bar coordinate.
         """
         if plan is None or self.plan_window_bars <= 0 or bar_coord is None:
-            return struct_logits, state_logits
+            return x
         window = (bar_coord // self.plan_window_bars).clamp(max=plan.shape[1] - 1)
-        index = window.unsqueeze(-1).expand(-1, -1, 3)
-        values = plan.gather(1, index)
-        scale = self.plan_bias_scale
-        delta = (scale[0] * values[..., 0]).unsqueeze(-1)
-        struct_logits = struct_logits + torch.cat([-delta, delta], dim=-1)
-        counts = self.plan_state_events
-        state_bias = ((scale[1] * values[..., 1]).unsqueeze(-1) * (counts - counts.mean())
-                      + (scale[2] * values[..., 2]).unsqueeze(-1) * self.plan_state_hold)
-        return struct_logits, state_logits + state_bias
+        projected = self.plan_proj(plan)
+        index = window.unsqueeze(-1).expand(-1, -1, projected.shape[-1])
+        return x + projected.gather(1, index)
 
     @staticmethod
     def _bias_struct(struct_logits, struct_bias):
@@ -572,7 +567,7 @@ class VC4KModel(nn.Module):
         """
         is_bar = head == HEAD_BAR
         bar = (torch.cumsum(is_bar.long(), dim=-1) - 1).clamp_(
-            0, self.dec_bar_pos.num_embeddings - 1
+            0, self.bar_pos.num_embeddings - 1
         )
         pos = (head - HEAD_POS_BASE).clamp_(0, self.max_pos)
         inbar = torch.where(is_bar, torch.full_like(pos, self.max_pos), pos)
@@ -683,7 +678,10 @@ class VC4KModel(nn.Module):
         if plan is None and self.plan_window_bars > 0:
             plan = self.predict_plan(memory, bar_slots)
         batch, length = head_in.shape
-        if self.time_embed:
+        # The plan embedding is indexed by bar coordinate even when the model has no time
+        # embeddings: deriving the coordinate only for time_embed would silently drop the plan in
+        # teacher-forced training while the cached decode path still applied it.
+        if self.time_embed or (self.plan_window_bars > 0 and plan is not None):
             bar_coord, inbar_coord = self._infer_time(head_in)
         else:
             bar_coord = inbar_coord = None
@@ -691,6 +689,7 @@ class VC4KModel(nn.Module):
             head_in, state_in, difficulty, torch.arange(length, device=head_in.device),
             bar_coord=bar_coord, inbar_coord=inbar_coord
         )
+        x = self._add_plan_embedding(x, plan, bar_coord)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -704,8 +703,6 @@ class VC4KModel(nn.Module):
             attn = None
         struct_logits, pos_logits = self._head_logits(x)
         state_logits = self._state_logits(x)
-        struct_logits, state_logits = self.apply_plan_bias(
-            struct_logits, state_logits, plan, bar_coord)
         if return_attn:
             return struct_logits, pos_logits, state_logits, attn
         return struct_logits, pos_logits, state_logits
@@ -1264,13 +1261,12 @@ class VC4KModel(nn.Module):
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
             )
+            x = self._add_plan_embedding(x, plan, bar_coord)
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)
             struct_logits, pos_logits = self._head_logits(x)
             state_logits = self._state_logits(x)
-            struct_logits, state_logits = self.apply_plan_bias(
-                struct_logits, state_logits, plan, bar_coord)
             struct_logits = self._bias_struct(struct_logits, struct_bias)
             if role_decode == "marginal":
                 struct_lp, pos_lp = self.head_factors(

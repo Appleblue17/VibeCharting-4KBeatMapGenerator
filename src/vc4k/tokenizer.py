@@ -82,6 +82,35 @@ def first_bar_of(beatmap: Beatmap, schedule: TimingSchedule | None = None) -> in
     return min(min(bars), 0) if bars else 0
 
 
+def first_audible_bar(
+    schedule: TimingSchedule,
+    first: int,
+    *,
+    audio_start_ms: float = 0.0,
+    min_audible_beats: float = 0.125,
+) -> int:
+    """Advance past a leading bar that is almost entirely before the audio.
+
+    ``crop_mel`` zero-pads negative slots. If a chart's first note precedes the first
+    timing point by only a few milliseconds, ``first_bar_of`` still returns -1, so generation
+    would start inside a silent bar and decode the intro without hearing it. Skip that bar when
+    it holds less than ``min_audible_beats`` of real audio; charts with a substantial pre-timing
+    section (a real lead-in) keep their negative first bar.
+    """
+    if min_audible_beats < 0:
+        raise ValueError("min_audible_beats must be >= 0")
+    while first < 0:
+        start_beat = schedule.bar_start_beat(first)
+        bar_start = schedule.time_at(start_beat)
+        bar_end = schedule.time_at(schedule.bar_start_beat(first + 1))
+        audible = max(0.0, bar_end - max(bar_start, audio_start_ms))
+        beat_ms = schedule.section_at_beat(start_beat).ms_per_beat
+        if audible >= min_audible_beats * beat_ms:
+            break
+        first += 1
+    return first
+
+
 def count_collisions(beatmap: Beatmap, schedule: TimingSchedule | None = None) -> int:
     """Objects that share a key and 1/48 slot with another object.
 

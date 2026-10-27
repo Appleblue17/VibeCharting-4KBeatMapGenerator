@@ -17,6 +17,7 @@ from vc4k.tokenizer import (
     count_collisions,
     decode_notes,
     encode_tokens,
+    first_audible_bar,
     first_bar_of,
     from_ids,
     render_tokens_to_osu,
@@ -234,6 +235,30 @@ def test_notes_before_first_timing_point_roundtrip():
     assert len(notes) == 1
     assert notes[0].column == 0
     assert round(schedule.time_at(notes[0].beat)) == 500
+
+
+def test_first_audible_bar_skips_a_silent_leading_bar():
+    # The first note is 5 ms before a 10 ms timing point, so nearly all of bar -1 is
+    # zero-padded audio. Generation must start at bar 0 instead of decoding silence.
+    text = OSU_4_4.replace(
+        "0,500,4,2,0,60,1,0", "10,461.538461538462,4,2,0,60,1,0"
+    ) + (
+        "64,192,5,1,0,0:0:0:0:\n"
+    )
+    beatmap = parse(text)
+    schedule = schedule_of(text)
+    assert first_bar_of(beatmap, schedule) == -1
+    assert first_audible_bar(schedule, -1) == 0
+
+
+def test_first_audible_bar_keeps_a_real_lead_in():
+    # Here bar -1 contains a full beat of real audio before the timing point, so the
+    # pre-timing note is legitimate and must keep its bar.
+    text = OSU_4_4.replace("0,500,4,2,0,60,1,0", "1000,500,4,2,0,60,1,0") + (
+        "64,192,500,1,0,0:0:0:0:\n"
+    )
+    schedule = schedule_of(text)
+    assert first_audible_bar(schedule, -1) == -1
 
 
 def test_hold_tail_outranks_tap_at_same_cell():

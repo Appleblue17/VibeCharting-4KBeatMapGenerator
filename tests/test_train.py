@@ -125,7 +125,7 @@ def test_batch_loss_trains_the_plan_profile_head():
     assert parts["plan"] > 0.0
     loss.backward()
     assert model.plan_out[0].weight.grad is not None
-    assert model.plan_bias_scale.grad is not None
+    assert model.plan_proj.weight.grad is not None
 
 
 def test_plan_weight_requires_a_profile_target():

@@ -13,6 +13,7 @@ checkpoint usable?"; the issue record for a failure is linked where one exists.
 | **Abandoned** | Experiment stopped; no usable result or checkpoint. |
 | **Invalid** | Run is unusable because of a code bug (fix status noted). |
 | **Evidence only** | Produced a measurement/diagnosis, not a model. |
+| **Candidate** | Trained coupled generator, but not yet recommended because an acceptance gate fails. |
 | **Archived** | Historical baseline, superseded. |
 
 ## Registry
@@ -21,6 +22,15 @@ checkpoint usable?"; the issue record for a failure is linked where one exists.
 |---|---|---|---|---|---|
 | **v1.0 (v3)** | 2026-10-23 | `bf971e8` | **`v3.pt`** | **Current** | RoPE, 6+6, cross-band 128, difficulty reweight. The recommended generator. |
 | v4a.4 (events) | 2026-10-25 | uncommitted | `v4a4_planlevel_events.pt` | **Head artifact** | 8-bar plan head trained on frozen v3. Current head; not a coupled model. |
+| v4a.7-dbg | 2026-10-26 | uncommitted | `v4a5_dbg.pt` | **Evidence only** | 40-step/6-song self-prefix smoke: plan path causal and holds fixed, level unresolved; not a generator (ISS-V4-07). |
+| v4a.8-dbg | 2026-10-26 | uncommitted | `v4a6*_match*.pt` | **Evidence only** | Plan-match debug arms: expected-density matching alone did not solve level; head drift and sampling gap; not a generator (ISS-V4-07). |
+| v4a.9-dbg | 2026-10-26 | uncommitted | `v4a7_match_long.pt` | **Evidence only** | 300-step/20-song self-prefix + match + slow head LR: beats v3 on stars/loops, under-generates rows/notes; not a generator (ISS-V4-07). |
+| v4a.10-dbg | 2026-10-26 | uncommitted | `v4a8_embed.pt` | **Evidence only** | 300-step plan-embedding short run: logit bias removed; star abs 0.62, but 2170099/oracle unchanged and cells still low; not a generator (ISS-V4-07). |
+| v4a.11-dbg | 2026-10-26 | uncommitted | `v4a9_embed_iter2.pt` | **Evidence only** | 3000-step iterative DAgger with current-policy prefixes: star +0.08/0.53, 2170099 fixed, 1677199/holds remain; not a generator (ISS-V4-07). |
+| v4a.12-formal | 2026-10-26 | uncommitted | `v4a10_embed_formal.pt` | **Candidate** | 8k-step full-corpus DAgger: 30-song star +0.56/0.78 vs v3 +0.74/0.95, slope 1.33; plan head calibrated but decoder misses per-song rows/cells. Not gate-passing (ISS-V4-07). |
+| v4a.13-dbg | 2026-10-27 | uncommitted | `repetition_debug/cuts.pt`, `contrast.pt` | **Evidence only** | 400-step/20-song loop-aware DAgger: cuts 65/66→7/9 loops, contrast 0.2→1/2; Tenkai star overshoots. Directional only; not a generator (ISS-V4-08). |
+| v4a.14-dbg | 2026-10-27 | uncommitted | `repetition_100/*.pt`, `repetition_long/contrast.pt` | **Evidence only** | 113-song controls: 400-step contrast is mixed; 1000-step removes Tenkai/1347618 loops (65→4, 66→3) but held-out stars drift (2019520 10.02, 2170099 3.06). Not a generator. |
+| v4a.15-formal | 2026-10-27 | uncommitted | `v4a15_embed_formal_rep.pt` | **Candidate** | Full-corpus loop-aware DAgger: 30-song star +0.53/0.69, slope 1.05, 0/30 pattern warnings; signed > 0.3 still misses the gate. Closest candidate. |
 | v4a.6 (blend) | 2026-10-25 | uncommitted | none | **Abandoned** | Target-rate blend / direct role; deleted. |
 | v4a.5 (DAgger) | 2026-10-25 | uncommitted | `v4a5_selfprefix*.pt` | **Invalid** | Self-prefix run with two code bugs; code fixed, run discarded. |
 | v4a.3 | 2026-10-23 | `f9727d7` | `v4a_plan.pt` snapshots | **Evidence only** | Count diagnostics, struct-bias control, self-prefix probe. |
@@ -37,8 +47,14 @@ checkpoint usable?"; the issue record for a failure is linked where one exists.
 - **Generation:** `v3.pt` only.
 - **Plan head initialisation:** `v4a4_planlevel_events.pt`. It is a head, not a generator; the
   decoder in that checkpoint was frozen.
+- **Closest candidate:** `v4a15_embed_formal_rep.pt` (v4a.15). It fixes the pattern-loop gate
+  (0/30 warnings), improves star abs/slope to 0.69/1.05, and only misses the signed <= +0.3 gate.
+  Still not the final generator.
 - **Do not use:** `v4a_plan.pt` (hidden path dead), `v4a1_*` (bias too weak),
-  `v4a5_selfprefix*.pt` (invalid run), any v4a.6 artifact (none kept).
+  `v4a5_selfprefix*.pt` (invalid run), any v4a.6 artifact (none kept), `v4a5_dbg.pt`
+  `v4a6*_match*.pt`, `v4a7_match_long.pt`, `v4a8_embed.pt`, `v4a9_embed_iter2.pt` (debug smoke), and
+  `v4a10_embed_formal.pt` and `v4a15_embed_formal_rep.pt` as final generators (candidates;
+  ISS-V4-07).
 
 ## Version details
 
@@ -67,3 +83,23 @@ of `COLUMNS`, and the teacher-forced half had no plan. Fixed; the run was discar
 Target-rate blend and direct-role decode. Deleted: it did not realise the plan rate and was a
 diagnostic, not a design.
 
+### v4a.12 (candidate)
+Formal 8000-step DAgger on 16,290 teacher charts plus 1,000 current-policy prefixes; plan
+embedding, match 0.5, plan-head chart-level 1.0, slow encoder/head LR. The 30-song audit gives star
++0.56/0.78 (v3 +0.74/0.95), slope 1.33, notes +10.8% vs human; teacher-forced rows/cells 0.998/0.999
+and plan head rows +0.6%/cells -0.6%. The remaining error is per-song row/cell realisation, not
+global calibration. Oracle fixes rows but not cells/star; see probe `13351589`. Not recommended as
+final; see ISS-V4-07 and EVALUATION.md.
+
+
+### v4a.13 (evidence only)
+Loop-aware DAgger check from v4a10: 400 steps on 20 songs, six random plus loop cuts, optional
+contrastive repeat weight 0.2. Cuts alone reduce the top-16 loop count 65→7 (Tenkai) and 66→9
+(1347618); contrast 0.2 reduces them to 1/2. Tenkai's star moves 4.51→5.32, so the weight needs a
+0.05/0.1 sweep and an old-cut control; these checkpoints are not generators.
+
+### v4a.15 (candidate)
+Full-corpus loop-aware DAgger: 16,295 teacher charts, 1k v4a9 prefixes, loop cuts, contrast 0.2,
+10% loop-prefix oversampling. 30-song star +0.53/0.69, slope 1.05, 0/30 repetition warnings;
+Tenkai/1347618/2019520/1677199 loops reduced to top-16 count 1. Signed +0.53 still misses the gate;
+the plan path remains weak. This is the closest candidate, not a final generator.

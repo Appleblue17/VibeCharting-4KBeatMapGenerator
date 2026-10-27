@@ -149,6 +149,7 @@ def probe_song(model, config, data_root: Path, cache_dir: Path, song: str, gen_d
             generated = len(load(candidates[0]).hit_objects)
     return {
         "song": song, "gold_rows": float(g_rows), "e_rows": float(e_rows),
+        "gold_notes": float(len(beatmap.hit_objects)),
         "gold_cells": float(g_cells), "e_cells": float(e_cells),
         "r_rows": ratio(e_rows, g_rows), "r_cells": ratio(e_cells, g_cells),
         "r_rows_h1": ratio(h1_rows, g1_rows), "r_rows_h2": ratio(h2_rows, g2_rows),
@@ -175,12 +176,12 @@ def main() -> int:
     device = resolve_device(args.device)
     model, config = build(args.ckpt, device)
     arm = args.arm or Path(args.ckpt).stem
-    print("arm {}  ckpt {}  plan_window_bars {}  inject {}  device {}".format(
+    print("arm {}  ckpt {}  plan_window_bars {}  device {}".format(
         arm, args.ckpt, model.plan_window_bars, device),
         flush=True)
     gen_dir = Path(args.gen_root) if args.gen_root else None
     totals = [0.0] * 8
-    gen, gen_gold, gen_songs = 0.0, 0.0, 0
+    gen, gen_gold_notes, gen_gold_cells, gen_songs = 0.0, 0.0, 0.0, 0
     for song in [item.strip() for item in args.songs.split(",") if item.strip()]:
         row = probe_song(model, config, Path(args.data_root), Path(args.cache), song,
                          gen_dir, args.gen_name, device)
@@ -193,15 +194,22 @@ def main() -> int:
             totals[index] += value
         if row["gen_notes"] is not None:
             gen += row["gen_notes"]
-            gen_gold += row["gold_cells"]
+            gen_gold_notes += row["gold_notes"]
+            gen_gold_cells += row["gold_cells"]
             gen_songs += 1
     e_rows, g_rows, e_cells, g_cells, e1, g1, e2, g2 = totals
     print("MEAN arm={} r_rows={:.3f} r_cells={:.3f} r_rows_h1={:.3f} r_rows_h2={:.3f}".format(
         arm, e_rows / max(g_rows, 1.0), e_cells / max(g_cells, 1.0),
         e1 / max(g1, 1.0), e2 / max(g2, 1.0)), flush=True)
     if gen_songs:
-        print("GEN   arm={} notes={:.0f} gold={:.0f} ratio={:.3f} songs={}".format(
-            arm, gen, gen_gold, gen / max(gen_gold, 1.0), gen_songs), flush=True)
+        # gold_cells counts hold tails as active cells, so it is a cell total, not a note total.
+        # Comparing generated notes with gold_cells understates the note ratio by the hold share.
+        print(
+            "GEN   arm={} notes={:.0f} gold_notes={:.0f} ratio_notes={:.3f}"
+            " gold_cells={:.0f} notes_per_gold_cell={:.3f} songs={}".format(
+                arm, gen, gen_gold_notes, gen / max(gen_gold_notes, 1.0),
+                gen_gold_cells, gen / max(gen_gold_cells, 1.0), gen_songs),
+            flush=True)
     return 0
 
 

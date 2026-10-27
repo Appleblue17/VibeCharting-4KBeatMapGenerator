@@ -159,26 +159,25 @@ def test_warm_start_copies_shared_and_zero_initialises_new_layers():
                        torch.zeros_like(new.dec.layers[2].multihead_attn.out_proj.weight))
 
 
-def test_v2_plan_head_shape_and_bias_active():
+def test_v2_plan_head_shape_and_embedding_active():
     model = V2Model(d_model=16, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,
                     dropout=0.0, n_mels=80, cross_band=3, plan_window_bars=2)
     mel = torch.randn(1, 32, 80)
     memory = model.encode(mel, torch.zeros(1, 1), enc_band=8, meter=4, bar_slots=[8, 8, 8, 8])
     plan = model.predict_plan(memory, [8, 8, 8, 8])
     assert plan.shape == (1, 2, 3)
-    assert model.plan_bias_scale.tolist() == [1.0, 1.0, 1.0]
+    assert model.plan_proj.in_features == 3
     heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_POS_BASE + 4, HEAD_BAR]])
     states = torch.randint(0, 5, (1, 4, 4))
     with torch.no_grad():
         predicted = model(mel, heads, states, torch.zeros(1, 1),
                           meter=4, bar_slots=[8, 8, 8, 8])
-        model.plan_bias_scale.data.zero_()
-        no_bias = model(mel, heads, states, torch.zeros(1, 1),
+        original = model.plan_proj.weight.detach().clone()
+        model.plan_proj.weight.zero_()
+        no_plan = model(mel, heads, states, torch.zeros(1, 1),
                         meter=4, bar_slots=[8, 8, 8, 8])
-        model.plan_bias_scale.data.fill_(1.0)
-    # The bias is active at step 0 (scale 1); zeroing the scale removes it.
-    assert model.plan_bias_scale.tolist() == [1.0, 1.0, 1.0]
-    assert not torch.allclose(predicted[0], no_bias[0], atol=1e-4)
+        model.plan_proj.weight.copy_(original)
+    assert not torch.allclose(predicted[0], no_plan[0], atol=1e-4)
 
 
 def test_v2_plan_bias_is_absolute():

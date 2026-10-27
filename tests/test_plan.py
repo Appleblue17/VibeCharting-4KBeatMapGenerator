@@ -6,8 +6,8 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from vc4k.dataset import PLAN_CELLS_SCALE, PLAN_ROWS_SCALE, Example, window_profile
-from vc4k.model import STATE_JOINT, VC4KModel
-from vc4k.selfprefix import self_pair, self_prefix_loss
+from vc4k.model import STATE_JOINT, VC4KModel, load_state
+from vc4k.selfprefix import contrastive_repetition_loss, self_pair, self_prefix_loss
 from vc4k.tokenizer import (
     HEAD_BAR,
     HEAD_POS_BASE,
@@ -98,24 +98,42 @@ def test_plan_level_loss_is_finite_for_extreme_outputs():
     assert torch.isfinite(value.grad).all()
 
 
-def test_apply_plan_bias_is_absolute_and_per_window():
+def test_add_plan_embedding_is_per_window_and_zero_is_noop():
     model = plan_model()
-    struct = torch.zeros(1, 4, 2)
-    state = torch.zeros(1, 4, STATE_JOINT)
+    x = torch.zeros(1, 4, 16)
     plan = torch.tensor([[[1.0, 1.0, 0.0], [2.0, 1.0, 0.0]]])
     bar_coord = torch.tensor([[0, 7, 8, 15]])
-    struct_out, state_out = model.apply_plan_bias(struct, state, plan, bar_coord)
-    assert struct_out[0, :, 0].tolist() == [-1.0, -1.0, -2.0, -2.0]
-    assert struct_out[0, :, 1].tolist() == [1.0, 1.0, 2.0, 2.0]
-    assert torch.count_nonzero(state_out) > 0
+    out = model._add_plan_embedding(x, plan, bar_coord)
+    assert not torch.allclose(out, x)
+    assert torch.allclose(out[0, 0], out[0, 1])
+    assert torch.allclose(out[0, 2], out[0, 3])
+    assert not torch.allclose(out[0, 0], out[0, 2])
+    zero = model._add_plan_embedding(x, torch.zeros_like(plan), bar_coord)
+    assert torch.allclose(zero, x)
 
 
-def test_apply_plan_bias_no_plan_is_a_noop():
+def test_forward_applies_plan_without_time_embed():
+    """The plan path must not depend on whether the model uses musical position embeddings.
+
+    The v3/v4a.4 checkpoint has time_embed=True, but a plan model without it would otherwise
+    discard the plan in teacher-forced forward while the cached generation path still applied it.
+    """
+    torch.manual_seed(0)
     model = plan_model()
-    struct = torch.randn(1, 4, 2)
-    state = torch.randn(1, 4, STATE_JOINT)
-    a, b = model.apply_plan_bias(struct, state, None, torch.tensor([[0, 1, 2, 3]]))
-    assert torch.equal(a, struct) and torch.equal(b, state)
+    model.eval()
+    mel = torch.zeros(1, 8, 80)
+    memory = torch.randn(1, 4, 16)
+    difficulty = torch.zeros(1, 1)
+    heads = torch.tensor([[HEAD_BAR, HEAD_POS_BASE, HEAD_BAR]])
+    states = torch.zeros(1, 3, 4, dtype=torch.long)
+    zero_plan = torch.zeros(1, 1, 3)
+    strong_plan = torch.tensor([[[1.0, 1.0, 0.0]]])
+    with torch.no_grad():
+        no_plan_struct, _, _ = model(
+            mel, heads, states, difficulty, memory=memory, plan=zero_plan)
+        strong_struct, _, _ = model(
+            mel, heads, states, difficulty, memory=memory, plan=strong_plan)
+    assert not torch.allclose(no_plan_struct, strong_struct)
 
 
 def test_predict_plan_global_context_input_width():
@@ -137,6 +155,48 @@ def test_plan_match_loss_counts_events():
     assert torch.isfinite(loss) and float(loss) > 0.0
     loss.backward()
     assert struct.grad is not None and state.grad is not None
+
+
+def test_load_state_migrates_old_plan_bias_checkpoint():
+    model = plan_model()
+    state = model.state_dict()
+    state["plan_bias_scale"] = torch.ones(3)
+    state.pop("plan_proj.weight")
+    state.pop("plan_proj.bias")
+    load_state(model, state, allow_plan_migration=True)
+
+
+def test_plan_match_loss_window_mask_is_respected():
+    model = plan_model()
+    heads = torch.tensor([HEAD_BAR] + [HEAD_POS_BASE] * 8 +
+                         [HEAD_BAR] + [HEAD_POS_BASE] * 8)
+    struct = torch.randn(heads.numel(), 2, requires_grad=True)
+    state = torch.randn(heads.numel(), STATE_JOINT, requires_grad=True)
+    profile = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    loss = plan_match_loss(
+        model, struct, state, heads, profile, 2, "cpu",
+        mask=torch.zeros(heads.numel(), dtype=torch.bool),
+        window_valid=torch.tensor([False, False]))
+    assert float(loss.detach()) == 0.0
+
+
+def test_generate_calls_plan_embedding(monkeypatch):
+    """The cached generation path must apply the plan embedding, not only forward()."""
+    torch.manual_seed(0)
+    model = plan_model()
+    model.eval()
+    seen = []
+    original = model._add_plan_embedding
+
+    def wrapped(x, plan, bar_coord):
+        seen.append((plan is not None, bar_coord is not None))
+        return original(x, plan, bar_coord)
+
+    monkeypatch.setattr(model, "_add_plan_embedding", wrapped)
+    model.generate(
+        torch.zeros(1, 8, 80), torch.zeros(1, 1), bars=4, bar_slots=[16] * 4,
+        temperature=0, plan=torch.ones(1, 1, 3))
+    assert seen and all(has_plan and has_coord for has_plan, has_coord in seen)
 
 
 def test_batch_loss_rejects_plan_objective_without_profile():
@@ -179,6 +239,42 @@ def test_self_pair_rejects_a_missing_generated_tail():
         self_pair(example, generated, 0.0)
 
 
+
+def test_self_pair_can_use_a_cut_index_and_generated_continuation():
+    example = _self_prefix_example()
+    generated_h = np.asarray(example.head_ids).copy()
+    generated_s = np.asarray(example.state_ids).copy()
+    # Change the generated continuation after bar 3; the prefix through bar 2 stays shared.
+    for index, head in enumerate(generated_h):
+        if index > 28 and head >= HEAD_POS_BASE:
+            generated_s[index] = [NONE, TAP, NONE, NONE]
+    generated = {"heads": generated_h, "states": generated_s, "bars": example.n_bars}
+
+    positive = self_pair(example, generated, cut=3, continuation="human")
+    negative = self_pair(example, generated, cut=3, continuation="generated")
+    assert positive is not None and negative is not None
+    assert positive[2] == negative[2]
+    assert np.array_equal(negative[0], generated_h)
+    assert not np.array_equal(positive[1], negative[1])
+
+
+def test_self_prefix_loss_returns_a_length_normalised_nll():
+    model = plan_model(plan_window_bars=0)
+    example = _self_prefix_example()
+    heads = np.asarray(example.head_ids)
+    states = np.asarray(example.state_ids)
+    loss, nll = self_prefix_loss(
+        model, example, heads, states, prefix_len=10, device="cpu", return_nll=True)
+    assert torch.isfinite(loss) and torch.isfinite(nll)
+    assert float(nll.detach()) > 0.0
+
+
+def test_contrastive_repetition_loss_prefers_the_human_tail():
+    good = contrastive_repetition_loss(torch.tensor(0.2), torch.tensor(1.2), margin=0.5)
+    bad = contrastive_repetition_loss(torch.tensor(1.2), torch.tensor(0.2), margin=0.5)
+    assert float(good) == 0.0
+    assert float(bad) == pytest.approx(1.5)
+
 def test_self_prefix_loss_trains_the_state_head():
     model = plan_model(plan_window_bars=0)
     example = _self_prefix_example()
@@ -194,6 +290,55 @@ def test_self_prefix_loss_trains_the_state_head():
     state_grad = float(model.state_joint_out.weight.grad.abs().sum())
     struct_grad = float(model.struct_out.weight.grad.abs().sum())
     assert state_grad > 0.05 * struct_grad
+
+
+def test_self_prefix_loss_applies_plan_and_trains_the_embedding():
+    """The self-prefix branch must condition on the plan and train the plan projection."""
+    torch.manual_seed(0)
+    model = plan_model()
+    with torch.no_grad():
+        model.plan_out[0].weight.zero_()
+        model.plan_out[0].bias.zero_()
+        model.plan_out[2].weight.zero_()
+        model.plan_out[2].bias.copy_(torch.tensor([1.0, 1.0, 0.0]))
+    example = _self_prefix_example()
+    example.bar_slots = [16] * example.n_bars
+    heads = np.asarray(example.head_ids)
+    states = np.asarray(example.state_ids)
+    with torch.no_grad():
+        original_weight = model.plan_proj.weight.detach().clone()
+        original_bias = model.plan_proj.bias.detach().clone()
+        model.plan_proj.weight.zero_()
+        model.plan_proj.bias.zero_()
+    loss_without_plan = self_prefix_loss(
+        model, example, heads, states, prefix_len=10, device="cpu")
+    with torch.no_grad():
+        model.plan_proj.weight.copy_(original_weight)
+        model.plan_proj.bias.copy_(original_bias)
+    loss_with_plan = self_prefix_loss(
+        model, example, heads, states, prefix_len=10, device="cpu")
+    assert not torch.allclose(loss_without_plan, loss_with_plan)
+    model.zero_grad()
+    loss_with_plan.backward()
+    grad = model.plan_proj.weight.grad
+    assert grad is not None and torch.isfinite(grad).all()
+    assert float(grad.abs().sum()) > 0.0
+
+
+def test_self_prefix_loss_match_term_is_finite_and_reaches_the_decoder():
+    """The match term must use the conditioning plan and add a gradient to the logits."""
+    torch.manual_seed(0)
+    model = plan_model()
+    example = _self_prefix_example()
+    example.bar_slots = [16] * example.n_bars
+    heads = np.asarray(example.head_ids)
+    states = np.asarray(example.state_ids)
+    loss = self_prefix_loss(
+        model, example, heads, states, prefix_len=10, device="cpu", match_weight=0.5)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.struct_out.weight.grad is not None
+    assert float(model.struct_out.weight.grad.abs().sum()) > 0.0
 
 
 def test_self_prefix_loss_rejects_empty_continuation():
