@@ -69,6 +69,12 @@ def main() -> int:
                         choices=("predicted", "zero", "mean", "rolled", "oracle"),
                         help="diagnostic intervention on the plan vector: predicted (default), "
                              "zero, the window mean, windows rolled by one, or the human profile")
+    parser.add_argument("--plan-gain", type=float, default=1.0,
+                        help="scale the projected plan without changing the checkpoint; 1.0 is "
+                             "the trained signal, >1 tests whether the decoder under-weights it")
+    parser.add_argument("--plan-channel-gain", default=None, metavar="ROWS,CELLS,HOLD",
+                        help="per-channel plan multipliers applied before plan_proj, e.g. "
+                             "2,1,1 to amplify rows without raising the cells target")
 
 
     parser.add_argument("--temperature", type=float, default=1.0,
@@ -97,6 +103,14 @@ def main() -> int:
     parser.add_argument("--device", default="auto",
                         help="'auto' (cuda when available), 'cuda', 'cuda:1', 'cpu', ...")
     args = parser.parse_args()
+    channel_gain = None
+    if args.plan_channel_gain is not None:
+        try:
+            channel_gain = [float(v) for v in args.plan_channel_gain.split(",")]
+        except ValueError:
+            parser.error("--plan-channel-gain must be three comma-separated numbers")
+        if len(channel_gain) != 3:
+            parser.error("--plan-channel-gain must be three comma-separated numbers")
     args.device = resolve_device(args.device)
 
     import logging
@@ -232,6 +246,8 @@ def main() -> int:
             max_hold_beats=max_hold_beats,
             guard_report=guard_report,
             plan=plan_for(crop, bar_slots, first, schedule.meter_of_bar(first)),
+            plan_gain=args.plan_gain,
+            plan_channel_gain=channel_gain,
             struct_bias=args.struct_bias,
         )
         collect(from_ids(heads, states), first)
@@ -262,6 +278,8 @@ def main() -> int:
                 max_hold_beats=max_hold_beats,
                 guard_report=guard_report,
                 plan=plan_for(crop, bar_slots, start, meter),
+                plan_gain=args.plan_gain,
+                plan_channel_gain=channel_gain,
                 struct_bias=args.struct_bias,
             )
             collect(from_ids(heads, states), start)

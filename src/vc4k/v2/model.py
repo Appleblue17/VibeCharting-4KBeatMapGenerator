@@ -113,7 +113,8 @@ class V2Model(VC4KModel):
         return center.clamp(0, max(memory_len - 1, 0))
 
     def forward(self, mel, head_in, state_in, difficulty, memory=None, band=None, enc_band=None,
-                meter=None, bar_slots=None, return_attn=False, plan=None):
+                meter=None, bar_slots=None, return_attn=False, plan=None, plan_gain=1.0,
+                plan_channel_gain=None):
         if memory is None:
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         if plan is None and self.plan_window_bars > 0:
@@ -123,7 +124,8 @@ class V2Model(VC4KModel):
         x = self._decoder_input(
             head_in, state_in, difficulty, torch.arange(length, device=head_in.device),
             bar_coord=bar_coord, inbar_coord=inbar_coord)
-        x = self._add_plan_embedding(x, plan, bar_coord)
+        x = self._add_plan_embedding(
+            x, plan, bar_coord, plan_gain=plan_gain, plan_channel_gain=plan_channel_gain)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -140,7 +142,8 @@ class V2Model(VC4KModel):
     def _generate_uncached(self, mel, difficulty, *, bars, max_steps, meter, band, enc_band,
                            bar_slots=None, temperature=0.0, top_k=0, generator=None,
                            struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
-                           max_hold_beats=None, guard_report=None, plan=None, struct_bias=0.0):
+                           max_hold_beats=None, guard_report=None, plan=None, plan_gain=1.0,
+                           plan_channel_gain=None, struct_bias=0.0):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
@@ -159,7 +162,8 @@ class V2Model(VC4KModel):
             state_in = torch.tensor([states], device=device)
             struct_logits, pos_logits, state_logits = self.forward(
                 mel, head_in, state_in, difficulty, memory=memory, band=band,
-                meter=meter, bar_slots=bar_slots, plan=plan)
+                meter=meter, bar_slots=bar_slots, plan=plan, plan_gain=plan_gain,
+                plan_channel_gain=plan_channel_gain)
             struct_logits = self._bias_struct(struct_logits, struct_bias)
             nxt, best = self._pick(role_decode, struct_logits, pos_logits, state_logits,
                                    bar_spans, emitted, meter, used, last_pos, open_holds,
@@ -192,7 +196,8 @@ class V2Model(VC4KModel):
     def _generate_cached(self, mel, difficulty, *, bars, max_steps, meter, band, enc_band,
                          bar_slots=None, temperature=0.0, top_k=0, generator=None,
                          struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
-                         max_hold_beats=None, guard_report=None, plan=None, struct_bias=0.0):
+                         max_hold_beats=None, guard_report=None, plan=None, plan_gain=1.0,
+                         plan_channel_gain=None, struct_bias=0.0):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
@@ -223,7 +228,9 @@ class V2Model(VC4KModel):
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
             )
-            x = self._add_plan_embedding(x, plan, bar_coord)
+            x = self._add_plan_embedding(
+                x, plan, bar_coord, plan_gain=plan_gain,
+                plan_channel_gain=plan_channel_gain)
             is_bar = previous_head == HEAD_BAR
             center = torch.tensor(
                 [[min(prev_slot // self.conv_stride, max(memory_len - 1, 0))]], device=device)

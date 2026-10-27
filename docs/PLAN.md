@@ -128,9 +128,33 @@ removed both loops (Tenkai 65→4, 1347618 66→3) and put Tenkai at 4.53 vs 4.2
 check (`13355752`) shows star drift (2019520 10.02, 2170099 3.06), so this is still a debug, not a
 formal result. The full-corpus screening (`13355888`, v4a15) then completed: 0/30 pattern warnings,
 Tenkai/1347618/2019520/1677199 loops down to top-16 count 1, star abs 0.69/slope 1.05, but signed
-+0.53 still misses the gate. This is the closest candidate. Next is current-policy prefix
-regeneration and a final DAgger round with the same repetition settings, then the remaining
-signed-difficulty work. Do not promote the 20/113-song checkpoints.
++0.53 still misses the gate. This is the closest candidate. Next is plan authority (section 4c),
+then current-policy prefix regeneration and a final DAgger round with the same repetition settings,
+then the remaining signed-difficulty work. Do not promote the 20/113-song checkpoints.
+
+## 4c. Plan authority (v4a16, in progress)
+
+The v4a15 plan head is accurate (rows −3.1%, cells −2.7%, window r 0.882) but the decoder still
+over-produces rows (predicted/zero tracking 1.055/1.050). The detached output-plan match loss was
+already active at weight 0.5, so adding another loss is not the missing piece. The missing piece is
+**authority**: the decoder can satisfy the match term near the plan's mean without moving.
+
+The v4a16 step is a decoder-side control experiment, not a texture experiment:
+
+1. `--plan-gain` scales `plan_proj(plan)` at inference and in training; 0/1/2/4 sweeps the signal
+   without changing the checkpoint.
+2. The expected-count term remains a decoder objective with a **detached** plan target. The plan
+   head is not asked, through this term, to co-adapt its target to a decoder that ignores it; its
+   own human-profile loss still trains the head.
+3. If gain 2 improves row tracking, train a short fine-tune with gain 2 and the consistency term.
+   If it does not, the next change is an interface change (FiLM or a plan token), not more
+   channels.
+
+Probe `13369507` (three worst songs, one seed): gain 2 improves mean produced/plan 1.169→1.006
+and the slope/intercept 0.662/5.92→0.845/1.88, but stars do not follow (2163301 5.93→5.97,
+1386965 6.16→6.23, 1677199 5.57→5.52). Gain 4 starts under-producing rows. The plan can control
+rows; the remaining star error is cells/texture, not the plan scalar. Do not use a fixed
+inference gain as the final controller.
 
 ## 5. Acceptance gates
 

@@ -77,7 +77,8 @@ def self_pair(
 
 
 def _forward_self_prefix(model, example, combined_h, combined_s, prefix_len, device,
-                         band=None, enc_band=None):
+                         band=None, enc_band=None, plan_gain: float = 1.0,
+                         plan_channel_gain=None):
     """Forward one prefix+continuation and return logits, labels, mask and plan."""
     mel_t = torch.tensor(example.mel[None], dtype=torch.float32, device=device)
     diff_t = torch.tensor([[example.difficulty]], dtype=torch.float32, device=device)
@@ -89,7 +90,8 @@ def _forward_self_prefix(model, example, combined_h, combined_s, prefix_len, dev
     state_in = torch.tensor(combined_s[:-1][None], dtype=torch.long, device=device)
     struct_logits, pos_logits, state_logits = model(
         mel_t, head_in, state_in, diff_t, memory=memory, band=band, meter=example.meter,
-        bar_slots=example.bar_slots, plan=plan)
+        bar_slots=example.bar_slots, plan=plan, plan_gain=plan_gain,
+        plan_channel_gain=plan_channel_gain)
     labels_h = torch.tensor(combined_h[1:], dtype=torch.long, device=device)
     labels_s = torch.tensor(combined_s[1:], dtype=torch.long, device=device)
     keep = torch.arange(labels_h.numel(), device=device) >= (prefix_len - 1)
@@ -100,7 +102,8 @@ def _forward_self_prefix(model, example, combined_h, combined_s, prefix_len, dev
 
 def self_prefix_loss(model, example, combined_h, combined_s, prefix_len, device,
                      band=None, enc_band=None, match_weight: float = 0.0,
-                     return_nll: bool = False):
+                     return_nll: bool = False, plan_gain: float = 1.0,
+                     plan_channel_gain=None):
     """Cross-entropy on the continuation, with the self-prefix frozen out of the loss.
 
     keep[i] selects the label that predicts combined[i + 1]; the first such label is at
@@ -113,7 +116,8 @@ def self_prefix_loss(model, example, combined_h, combined_s, prefix_len, device,
     """
     (struct_logits, pos_logits, state_logits,
      labels_h, labels_s, keep, plan) = _forward_self_prefix(
-        model, example, combined_h, combined_s, prefix_len, device, band, enc_band)
+        model, example, combined_h, combined_s, prefix_len, device, band, enc_band,
+        plan_gain=plan_gain, plan_channel_gain=plan_channel_gain)
     is_pos = labels_h >= HEAD_POS_BASE
     struct_sum = F.cross_entropy(struct_logits[keep], is_pos[keep].long(), reduction="sum")
     struct_loss = struct_sum / keep.sum().clamp_min(1)
@@ -151,9 +155,14 @@ def self_prefix_loss(model, example, combined_h, combined_s, prefix_len, device,
             selected = window == index
             if not bool(selected.any()) or not bool(keep[selected].all()):
                 window_valid[index] = False
+        match_plan = plan[0].detach()
+        if plan_channel_gain is not None:
+            gain = torch.as_tensor(
+                plan_channel_gain, dtype=match_plan.dtype, device=match_plan.device)
+            match_plan = match_plan * gain.view(1, -1)
         match_loss = plan_match_loss(
             model, struct_logits, state_logits, labels_h,
-            plan[0].detach().cpu().tolist(), example.n_bars, device,
+            (match_plan * plan_gain).cpu().tolist(), example.n_bars, device,
             mask=keep, window_valid=window_valid)
     total = struct_loss + pos_loss + state_loss + match_weight * match_loss
     return (total, nll) if return_nll else total

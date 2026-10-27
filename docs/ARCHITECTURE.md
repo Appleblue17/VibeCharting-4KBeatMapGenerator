@@ -55,7 +55,9 @@ concatenating the whole-song mean) and an MLP predicts three normalised channels
 
 The head is trained with a window Huber and a chart-level absolute loss. The plan reaches the
 decoder as a **per-window embedding**: `plan_proj` projects the three channels to `d_model` and the
-result is added to every decoder input row in that 8-bar window. This replaced the old additive
+result is added to every decoder input row in that 8-bar window. `plan_gain` scales the projection
+without changing the weights; `plan_channel_gain` multiplies `(rows, cells, hold)` before the
+projection, so rows can be amplified without raising the cells target. This replaced the old additive
 logit bias, which was too weak/one-sided to control the row level (ISS-V4-02). The projection is
 initialised non-zero and trained; old v4a checkpoints can seed `plan_out` through
 `load_state(..., allow_plan_migration=True)`. The formal-run measurement is in

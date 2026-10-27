@@ -157,6 +157,28 @@ def test_plan_match_loss_is_positive_and_differentiable():
     assert model.state_joint_out.weight.grad is not None
 
 
+def test_batch_loss_plan_gain_changes_the_match_target():
+    beatmap = parse(CHART)
+    schedule = TimingSchedule.from_beatmap(beatmap)
+    mel = np.random.RandomState(0).randn(48 * 4 * 4, 80).astype(np.float32)
+    example = whole_song_example(beatmap, schedule, mel, plan_window_bars=2)
+    model = build_model(d_model=16, nhead=4, enc_layers=1, dec_layers=1, conv_stride=4,
+                        n_mels=80, model_version="v2", plan_window_bars=2,
+                        time_embed=True, use_summaries=False)
+    _, _, _, base = batch_loss(
+        model, example, "cpu", band=8, enc_band=64, plan_weight=1.0,
+        match_weight=0.5, plan_gain=1.0, return_parts=True)
+    _, _, _, scaled = batch_loss(
+        model, example, "cpu", band=8, enc_band=64, plan_weight=1.0,
+        match_weight=0.5, plan_gain=2.0, return_parts=True)
+    _, _, _, channel = batch_loss(
+        model, example, "cpu", band=8, enc_band=64, plan_weight=1.0,
+        match_weight=0.5, plan_channel_gain=[2.0, 1.0, 1.0], return_parts=True)
+    assert base["match"] > 0.0 and scaled["match"] > 0.0
+    assert base["match"] != scaled["match"]
+    assert base["match"] != channel["match"]
+
+
 def test_batch_loss_with_v2_model_backpropagates():
     example = tiny_example()
     model = build_model(d_model=8, nhead=2, enc_layers=1, dec_layers=1, conv_stride=4,

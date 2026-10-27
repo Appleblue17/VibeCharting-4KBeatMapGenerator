@@ -511,17 +511,30 @@ class VC4KModel(nn.Module):
             windows = torch.cat([windows, context], dim=-1)
         return self.plan_out(windows)
 
-    def _add_plan_embedding(self, x, plan, bar_coord):
+    def _add_plan_embedding(self, x, plan, bar_coord, plan_gain: float = 1.0,
+                            plan_channel_gain=None):
         """Add the projected plan to every decoder input row in its 8-bar window.
 
         The plan is a per-window control signal, not a per-row output offset: it enters the decoder
         hidden state so the row and state decisions can use it jointly with audio and prefix. A
         no-op when there is no plan or no bar coordinate.
+
+        plan_gain scales the projected plan without changing the plan head. 1.0 is the trained
+        signal; >1 is the diagnostic for whether the decoder is under-weighting an accurate plan.
+        plan_channel_gain is an optional (rows, cells, hold) multiplier applied to the plan before
+        the projection, so rows can be amplified without raising the cells target.
         """
         if plan is None or self.plan_window_bars <= 0 or bar_coord is None:
             return x
+        if plan_channel_gain is not None:
+            gain = torch.as_tensor(plan_channel_gain, dtype=plan.dtype, device=plan.device)
+            if gain.numel() != plan.shape[-1]:
+                raise ValueError("plan_channel_gain must have one value per plan channel")
+            plan = plan * gain.view(1, 1, -1)
         window = (bar_coord // self.plan_window_bars).clamp(max=plan.shape[1] - 1)
         projected = self.plan_proj(plan)
+        if plan_gain != 1.0:
+            projected = projected * float(plan_gain)
         index = window.unsqueeze(-1).expand(-1, -1, projected.shape[-1])
         return x + projected.gather(1, index)
 
@@ -668,6 +681,8 @@ class VC4KModel(nn.Module):
         bar_slots: list[int] | None = None,
         return_attn: bool = False,
         plan: torch.Tensor | None = None,
+        plan_gain: float = 1.0,
+        plan_channel_gain=None,
     ):
         if self.rope and band is None:
             raise ValueError(
@@ -689,7 +704,8 @@ class VC4KModel(nn.Module):
             head_in, state_in, difficulty, torch.arange(length, device=head_in.device),
             bar_coord=bar_coord, inbar_coord=inbar_coord
         )
-        x = self._add_plan_embedding(x, plan, bar_coord)
+        x = self._add_plan_embedding(
+            x, plan, bar_coord, plan_gain=plan_gain, plan_channel_gain=plan_channel_gain)
         if band is None:
             causal = nn.Transformer.generate_square_subsequent_mask(length, device=x.device)
         elif self.attention == "banded":
@@ -1092,6 +1108,8 @@ class VC4KModel(nn.Module):
         max_hold_beats: float | None = None,
         guard_report: list | None = None,
         plan: torch.Tensor | None = None,
+        plan_gain: float = 1.0,
+        plan_channel_gain=None,
         struct_bias: float = 0.0,
     ):
         """Decode exactly `bars` bars. Returns (head_ids, state_ids), starting with the first BAR.
@@ -1147,7 +1165,8 @@ class VC4KModel(nn.Module):
             enc_band=enc_band, bar_slots=bar_slots, temperature=temperature, top_k=top_k,
             generator=generator, struct_log=struct_log, pos_log=pos_log, state_log=state_log,
             role_decode=role_decode, max_hold_beats=max_hold_beats, guard_report=guard_report,
-            plan=plan, struct_bias=struct_bias,
+            plan=plan, plan_gain=plan_gain, plan_channel_gain=plan_channel_gain,
+            struct_bias=struct_bias,
         )
 
     @torch.no_grad()
@@ -1155,7 +1174,7 @@ class VC4KModel(nn.Module):
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
         role_decode="marginal", max_hold_beats=None, guard_report=None, plan=None,
-        struct_bias=0.0,
+        plan_gain=1.0, plan_channel_gain=None, struct_bias=0.0,
     ):
         self.eval()
         device = mel.device
@@ -1174,7 +1193,8 @@ class VC4KModel(nn.Module):
             head_in = torch.tensor([heads], device=device)
             state_in = torch.tensor([states], device=device)
             struct_logits, pos_logits, state_logits = self.forward(
-                mel, head_in, state_in, difficulty, memory=memory, band=band, plan=plan
+                mel, head_in, state_in, difficulty, memory=memory, band=band, plan=plan,
+                plan_gain=plan_gain, plan_channel_gain=plan_channel_gain,
             )
             struct_logits = self._bias_struct(struct_logits, struct_bias)
             if role_decode == "marginal":
@@ -1229,7 +1249,7 @@ class VC4KModel(nn.Module):
         self, mel, difficulty, *, bars, max_steps, meter, band, enc_band, bar_slots=None,
         temperature=0.0, top_k=0, generator=None, struct_log=None, pos_log=None, state_log=None,
         role_decode="marginal", max_hold_beats=None, guard_report=None, plan=None,
-        struct_bias=0.0,
+        plan_gain=1.0, plan_channel_gain=None, struct_bias=0.0,
     ):
         self.eval()
         device = mel.device
@@ -1261,7 +1281,9 @@ class VC4KModel(nn.Module):
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
             )
-            x = self._add_plan_embedding(x, plan, bar_coord)
+            x = self._add_plan_embedding(
+                x, plan, bar_coord, plan_gain=plan_gain,
+                plan_channel_gain=plan_channel_gain)
             is_bar = previous_head == HEAD_BAR
             for index, layer in enumerate(self.dec.layers):
                 x = cache.step(index, layer, x, position, is_bar, band)

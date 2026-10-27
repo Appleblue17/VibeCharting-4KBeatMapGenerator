@@ -322,6 +322,8 @@ def batch_loss(
     plan_teacher_prob: float = 1.0,
     plan_dropout: float = 0.0,
     match_weight: float = 0.0,
+    plan_gain: float = 1.0,
+    plan_channel_gain=None,
     plan_level_weight: float = 0.0,
     plan_cells_weight: float = 1.0,
     return_parts: bool = False,
@@ -402,6 +404,8 @@ def batch_loss(
         bar_slots=example.bar_slots,
         return_attn=align_weight > 0.0,
         plan=plan_for_decoder,
+        plan_gain=plan_gain,
+        plan_channel_gain=plan_channel_gain,
     )
     if align_weight > 0.0:
         struct_logits, pos_logits, state_logits, attn = outputs
@@ -499,7 +503,12 @@ def batch_loss(
         # branches: self-prefix and the teacher-forced half must train the same conditioning signal.
         match_profile = example.plan_profile
         if plan_for_decoder is not None:
-            match_profile = plan_for_decoder.detach().cpu()[0].tolist()
+            match_plan = plan_for_decoder.detach()
+            if plan_channel_gain is not None:
+                gain = torch.as_tensor(
+                    plan_channel_gain, dtype=match_plan.dtype, device=match_plan.device)
+                match_plan = match_plan * gain.view(1, 1, -1)
+            match_profile = (match_plan * plan_gain).cpu()[0].tolist()
         match_loss = plan_match_loss(
             model, struct_logits, state_logits, head_target, match_profile,
             example.n_bars, device)
@@ -640,6 +649,8 @@ def train_steps(
     plan_teacher_steps: int = 0,
     plan_dropout: float = 0.0,
     match_weight: float = 0.0,
+    plan_gain: float = 1.0,
+    plan_channel_gain=None,
     plan_level_weight: float = 0.0,
     plan_cells_weight: float = 1.0,
     sample_weights: torch.Tensor | None = None,
@@ -688,6 +699,7 @@ def train_steps(
                     jack_weight=jack_weight, tail_weight=tail_weight,
                     plan_weight=plan_weight, plan_teacher_prob=plan_teacher_prob,
                     plan_dropout=plan_dropout, match_weight=match_weight,
+                    plan_gain=plan_gain, plan_channel_gain=plan_channel_gain,
                     plan_level_weight=plan_level_weight,
                     plan_cells_weight=plan_cells_weight,
                     return_parts=True,

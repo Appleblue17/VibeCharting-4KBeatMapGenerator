@@ -181,22 +181,60 @@ def test_plan_match_loss_window_mask_is_respected():
 
 
 def test_generate_calls_plan_embedding(monkeypatch):
-    """The cached generation path must apply the plan embedding, not only forward()."""
+    """Both generation paths must apply the plan embedding, including the gain."""
     torch.manual_seed(0)
     model = plan_model()
     model.eval()
     seen = []
     original = model._add_plan_embedding
 
-    def wrapped(x, plan, bar_coord):
-        seen.append((plan is not None, bar_coord is not None))
-        return original(x, plan, bar_coord)
+    def wrapped(x, plan, bar_coord, plan_gain=1.0, plan_channel_gain=None):
+        seen.append((plan is not None, bar_coord is not None, plan_gain))
+        return original(x, plan, bar_coord, plan_gain=plan_gain,
+                        plan_channel_gain=plan_channel_gain)
 
     monkeypatch.setattr(model, "_add_plan_embedding", wrapped)
-    model.generate(
-        torch.zeros(1, 8, 80), torch.zeros(1, 1), bars=4, bar_slots=[16] * 4,
-        temperature=0, plan=torch.ones(1, 1, 3))
-    assert seen and all(has_plan and has_coord for has_plan, has_coord in seen)
+    for use_cache in (True, False):
+        seen.clear()
+        model.generate(
+            torch.zeros(1, 8, 80), torch.zeros(1, 1), bars=4, bar_slots=[16] * 4,
+            temperature=0, plan=torch.ones(1, 1, 3), plan_gain=2.0,
+            plan_channel_gain=[2.0, 1.0, 1.0], use_cache=use_cache)
+        assert seen and all(has_plan and has_coord for has_plan, has_coord, _ in seen)
+        assert all(gain == 2.0 for _, _, gain in seen)
+
+
+def test_plan_channel_gain_scales_only_the_selected_channel():
+    torch.manual_seed(0)
+    model = plan_model()
+    with torch.no_grad():
+        model.plan_proj.weight.fill_(0.25)
+        model.plan_proj.bias.zero_()
+    x = torch.zeros(1, 4, 16)
+    bar_coord = torch.zeros(1, 4, dtype=torch.long)
+    plan = torch.tensor([[[1.0, 2.0, 3.0]]])
+    base = model._add_plan_embedding(x, plan, bar_coord)
+    row_scaled = model._add_plan_embedding(
+        x, plan, bar_coord, plan_channel_gain=[2.0, 1.0, 1.0])
+    assert torch.allclose(row_scaled - base, torch.full_like(base, 0.25))
+    with pytest.raises(ValueError, match="one value per plan channel"):
+        model._add_plan_embedding(x, plan, bar_coord, plan_channel_gain=[2.0, 1.0])
+
+
+def test_plan_gain_scales_the_projection():
+    torch.manual_seed(0)
+    model = plan_model()
+    with torch.no_grad():
+        model.plan_proj.weight.fill_(0.25)
+        model.plan_proj.bias.zero_()
+    x = torch.zeros(1, 4, 16)
+    bar_coord = torch.zeros(1, 4, dtype=torch.long)
+    plan = torch.ones(1, 1, 3)
+    base = model._add_plan_embedding(x, plan, bar_coord, plan_gain=1.0)
+    scaled = model._add_plan_embedding(x, plan, bar_coord, plan_gain=3.0)
+    assert torch.allclose(scaled, 3.0 * base)
+    zero = model._add_plan_embedding(x, plan, bar_coord, plan_gain=0.0)
+    assert torch.count_nonzero(zero) == 0
 
 
 def test_batch_loss_rejects_plan_objective_without_profile():
@@ -339,6 +377,27 @@ def test_self_prefix_loss_match_term_is_finite_and_reaches_the_decoder():
     loss.backward()
     assert model.struct_out.weight.grad is not None
     assert float(model.struct_out.weight.grad.abs().sum()) > 0.0
+
+
+def test_self_prefix_loss_plan_gain_changes_the_conditioning():
+    torch.manual_seed(0)
+    model = plan_model()
+    example = _self_prefix_example()
+    example.bar_slots = [16] * example.n_bars
+    heads = np.asarray(example.head_ids)
+    states = np.asarray(example.state_ids)
+    base = self_prefix_loss(
+        model, example, heads, states, prefix_len=10, device="cpu",
+        match_weight=0.5, plan_gain=0.0)
+    scaled = self_prefix_loss(
+        model, example, heads, states, prefix_len=10, device="cpu",
+        match_weight=0.5, plan_gain=2.0)
+    channel = self_prefix_loss(
+        model, example, heads, states, prefix_len=10, device="cpu",
+        match_weight=0.5, plan_channel_gain=[2.0, 1.0, 1.0])
+    assert torch.isfinite(base) and torch.isfinite(scaled) and torch.isfinite(channel)
+    assert not torch.allclose(base, scaled)
+    assert not torch.allclose(base, channel)
 
 
 def test_self_prefix_loss_rejects_empty_continuation():

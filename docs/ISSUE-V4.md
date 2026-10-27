@@ -27,6 +27,7 @@ Version status lives in [VERSIONS.md](VERSIONS.md); this file records the issues
 | [ISS-V4-06](#iss-v4-06) | Training | Self-prefix debug: CUDA generator crash; live prefix generator was missing | Fixed |
 | [ISS-V4-07](#iss-v4-07) | Plan | Self-prefix debug makes the plan causal but does not solve the level | Open |
 | [ISS-V4-08](#iss-v4-08) | Repetition | Pattern-level loops survive DAgger; `ident_run` misses alternating-chord cycles | Fixed (v4a15) |
+| [ISS-V4-09](#iss-v4-09) | Plan | Plan head is accurate but the decoder under-uses it; plan gain fixes rows, not stars | Open |
 
 ---
 
@@ -292,4 +293,37 @@ decode-time repetition penalty diagnostic. Do not use global temperature scaling
 `src/vc4k/repetition.py`, `src/vc4k/selfprefix.py`,
 `scripts/hpc/train_self_prefix.py`, `scripts/hpc/audit_compare.py`,
 `scripts/generate.py` (`--no-cache` diagnostic), [EVALUATION.md](EVALUATION.md).
+
+<a id="iss-v4-09"></a>
+## ISS-V4-09 - the plan is accurate but under-used
+
+**Problem.** The v4a15 plan head predicts the human profile well, yet generated charts still
+over-produce rows: predicted/zero plan tracking was 1.055/1.050. The detached output-plan match
+loss was already active at weight 0.5, so a missing loss term was not the explanation.
+
+**Evidence (job `13369507`).** `--plan-gain` scales the projected plan without changing weights,
+on three worst songs at seed 0:
+
+| gain | produced/plan | slope | intercept |
+| ---: | ---: | ---: | ---: |
+| 0 | 1.177 | 1.309 | −1.54 |
+| 1 | 1.169 | 0.662 | 5.92 |
+| 2 | **1.006** | **0.845** | **1.88** |
+| 4 | 0.916 | 0.849 | 0.78 |
+
+Gain 2 corrects the aggregate row over-production and roughly halves the intercept, but stars do
+not follow: 2163301 5.93→5.97, 1386965 6.16→6.23, 1677199 5.57→5.52. Gain 4 starts under-producing
+rows. The remaining star error is cells/texture (the Shoujo A chord wall and fast same-column runs),
+not the plan scalar.
+
+**Cause.** The decoder can satisfy the match term near the plan mean without moving; the plan
+head is not the learner that needs to change. The match target must stay detached, otherwise the
+head can co-adapt to a decoder that ignores it.
+
+**Next.** Train a short decoder-side fine-tune with gain 2 and the expected-count consistency term.
+If that still does not move rows, change the interface (FiLM or a plan token), not the number of
+channels. Do not add texture channels until the decoder follows the existing plan. Files:
+`src/vc4k/model.py` (`plan_gain`), `src/vc4k/train.py`, `src/vc4k/selfprefix.py`,
+`scripts/generate.py`, `scripts/hpc/train_self_prefix.py`,
+[EVALUATION.md](EVALUATION.md), [PLAN.md](PLAN.md) section 4c.
 

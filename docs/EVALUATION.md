@@ -358,6 +358,42 @@ r 0.882), and generated notes are 1.080× human. The plan path is still weak (pr
 tracking 1.055/1.050), so the difficulty gate is not passed even though the star slope is fixed.
 This is a **candidate**, not the final generator.
 
+## Plan-authority probe (job `13369507`, v4a16)
+
+`--plan-gain` multiplies the projected plan (`plan_proj(plan)`) without changing any checkpoint
+weight. `0` removes the plan from the decoder, `1` is the trained signal, and `>1` tests whether an
+accurate plan is simply under-weighted. The probe uses the three worst over-generated songs, seed 0
+and temperature 1.0; it is a diagnostic, not a 30-song result.
+
+| song | target | gain 0 | gain 1 | gain 2 | gain 4 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2163301 | 3.75 | 5.01 | 5.93 | 5.97 | **4.41** |
+| 1386965 | 4.37 | **5.53** | 6.16 | 6.23 | 6.02 |
+| 1677199 | 5.62 | 5.93 | **5.57** | 5.52 | 5.20 |
+
+Per-window rows against the human plan (the plan head predicts this profile with r 0.882, so the
+human plan is a proxy for the conditioning target):
+
+| gain | produced/plan | slope | intercept |
+| ---: | ---: | ---: | ---: |
+| 0 | 1.177 | 1.309 | −1.54 |
+| 1 | 1.169 | 0.662 | 5.92 |
+| 2 | **1.006** | **0.845** | **1.88** |
+| 4 | 0.916 | 0.849 | 0.78 |
+
+This is the useful result: **the plan is causally active but under-weighted.** Gain 2 removes the
+17% row overproduction and roughly halves the intercept, while gain 4 starts under-producing.
+The star rating does not follow the row correction: 2163301 only moves 5.93→5.97, 1386965 moves
+6.16→6.23, and 1677199 moves 5.57→5.52. Rows are no longer the whole story there; cells and
+texture are. Gain 4 is not a solution either, despite a lower mean signed error: it helps 2163301
+but leaves 1386965 at 6.02 and makes Shoujo A easier than its target. The v4a15 run already had the
+detached output-plan match loss at weight 0.5; these numbers show why an accurate predicted plan
+and a match term can coexist with weak decoder authority.
+
+**Next:** train a short decoder-side fine-tune with gain 2 and the expected-count consistency
+term, then add run-length texture channels only after the decoder follows the plan. Do not use a
+fixed inference gain as the final controller.
+
 ## Pattern-level repetition and the Tenkai loop (jobs `13351713`, `13351858`)
 
 The `ident_run`/`rep25` audit missed a larger failure: a repeated **sequence of rows**, not a row

@@ -3,7 +3,7 @@
 Newest first. Versions follow the milestone tags; `v1.x` is the plan-head research line on top of
 v3. Details of failed v4 experiments are in [ISSUE-V4.md](ISSUE-V4.md).
 
-## Unreleased - v4a.4 through v4a.15
+## Unreleased - v4a.4 through v4a.16
 
 ### Added
 
@@ -69,6 +69,13 @@ v3. Details of failed v4 experiments are in [ISSUE-V4.md](ISSUE-V4.md).
   decoder mode, not a cache bug. The loop lies before the 50%/75% DAgger cuts and is masked.
   Across 30 songs, v4a10 top-16 n-gram p90 24/max 66 vs human p90 5/max 25; the tail is heavier
   even though the median is fine.
+- Plan-authority diagnostic: `--plan-gain` on `generate.py` and `train_self_prefix.py` scales the
+  projected plan (and its detached match target) without changing checkpoint weights. Probe
+  `13369507` shows gain 2 improves produced/plan 1.169→1.006 and the slope/intercept
+  0.662/5.92→0.845/1.88, but stars do not follow; plan rows are controllable, texture is not.
+  The consistency target stays detached, so the plan head is not fitted to the decoder's errors.
+- Tests: plan gain is applied in both cached and uncached generation and in the training losses
+  (239 pass).
 
 ### Fixed
 
