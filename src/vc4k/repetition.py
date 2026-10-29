@@ -8,6 +8,11 @@ The top-k n-gram is the most frequent exact sequence of k row tokens.  ``count``
 window starts, ``coverage`` is the union of the rows those windows cover divided by the chart's row
 count.  A single occurrence covers k rows but is not a repetition, so callers that rank severity
 should gate on ``count >= min_count`` and use ``repeat_coverage``.
+
+The n-gram only detects periods that divide k and needs ``count`` to reach the threshold, so a
+6-row loop repeated 20 times can be missed.  ``tandem_repeats`` scans every period directly and
+reports the covered span, the repeat count, and the coverage; use it for loop warnings and loop
+cuts.
 """
 from __future__ import annotations
 
@@ -36,6 +41,58 @@ class RepeatStats:
     repeat_coverage: float
     span: int
     starts: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class TandemRepeat:
+    """A periodic run: ``period`` rows repeated over ``span`` rows.
+
+    The k-gram detector only sees a period that divides ``k``; this representation has no such
+    constraint, so it catches short motifs (2-8 rows) and long motifs with only a few repeats.
+    """
+
+    period: int
+    span: int
+    repeats: float
+    coverage: float
+    start: int
+    end: int
+    covered_rows: int
+    total_rows: int
+    pattern: tuple[RowToken, ...]
+
+
+@dataclass(frozen=True)
+class IdenticalRun:
+    """Consecutive rows with the same column set, regardless of the timing gap.
+
+    The tandem detector compares full row tokens ``(gap, columns)``, so a chord repeated with a
+    changing rhythm evades it. A run of 8+ identical chords is already a stutter; this catches it.
+    """
+
+    start: int
+    end: int
+    length: int
+    columns: tuple[int, ...]
+
+
+def identical_runs(rows: Sequence[RowToken], min_len: int = 8) -> list[IdenticalRun]:
+    """Maximal runs of equal column sets, ignoring the gap token."""
+    if min_len < 2:
+        raise ValueError("min_len must be >= 2")
+    runs: list[IdenticalRun] = []
+    if not rows:
+        return runs
+    start = 0
+    for index in range(1, len(rows)):
+        if rows[index][1] != rows[index - 1][1]:
+            if index - start >= min_len:
+                runs.append(IdenticalRun(start, index, index - start, rows[start][1]))
+            start = index
+    if len(rows) - start >= min_len:
+        runs.append(IdenticalRun(
+            start, len(rows), len(rows) - start, rows[start][1]))
+    return runs
 
 
 def _row_tokens(times_and_columns: Sequence[tuple[float, set[int]]]) -> list[RowToken]:
@@ -141,6 +198,152 @@ def ngram_stats(
     )
 
 
+def tandem_repeats(
+    rows: Sequence[RowToken],
+    *,
+    max_period: int = 32,
+    min_span: int = 16,
+    min_repeats: float = 3.0,
+) -> list[TandemRepeat]:
+    """All maximal periodic runs with at least ``min_repeats`` repetitions.
+
+    For each candidate period ``p`` the scan finds maximal runs where ``rows[i] == rows[i+p]``.
+    A run of ``L`` matching positions covers ``L + p`` rows and has ``(L + p) / p`` periods.
+    Results are deduplicated by ``(start, span)``, keeping the smallest period, and ranked by
+    coverage then repeats.  This has no fixed k, so a 6-row loop repeated 20 times is found even
+    though 16 is not a multiple of 6.
+    """
+    if max_period < 1:
+        raise ValueError("max_period must be >= 1")
+    if min_span < 2:
+        raise ValueError("min_span must be >= 2")
+    if min_repeats < 1.0:
+        raise ValueError("min_repeats must be >= 1")
+    n = len(rows)
+    if n < min_span:
+        return []
+    found: dict[tuple[int, int], TandemRepeat] = {}
+    for period in range(1, min(max_period, n - 1) + 1):
+        index = 0
+        while index + period < n:
+            if rows[index] != rows[index + period]:
+                index += 1
+                continue
+            start = index
+            while index + period < n and rows[index] == rows[index + period]:
+                index += 1
+            length = index - start
+            span = length + period
+            if span < min_span:
+                continue
+            repeats = span / period
+            if repeats + 1e-9 < min_repeats:
+                continue
+            key = (start, span)
+            previous = found.get(key)
+            if previous is not None and previous.period <= period:
+                continue
+            found[key] = TandemRepeat(
+                period=period,
+                span=span,
+                repeats=repeats,
+                coverage=span / n,
+                start=start,
+                end=start + span,
+                covered_rows=span,
+                total_rows=n,
+                pattern=tuple(rows[start:start + period]),
+            )
+    return sorted(
+        found.values(),
+        key=lambda repeat: (-repeat.coverage, -repeat.repeats, repeat.period),
+    )
+
+
+def is_loop_repeat(repeat: TandemRepeat | None) -> bool:
+    """Tiered loop rule: short motifs are loops at fewer repeats than long sections.
+
+    A 2-row trill repeated 10 times is a stutter; a 32-row chorus repeated 4 times is structure.
+    Thresholds are deliberately below the human p99 for short periods and above it for long ones.
+    """
+    if repeat is None:
+        return False
+    period, repeats, span = repeat.period, repeat.repeats, repeat.span
+    if period <= 4:
+        return repeats >= 10 and span >= 32
+    if period <= 8:
+        return repeats >= 8 and span >= 48
+    if period <= 16:
+        return repeats >= 5 and span >= 64
+    return repeats >= 5 and span >= 128
+
+
+def loop_repeats(
+    rows: Sequence[RowToken],
+    *,
+    max_period: int = 32,
+    min_span: int = 16,
+    min_repeats: float = 3.0,
+) -> list[TandemRepeat]:
+    """Tandem repeats that pass the tiered loop rule, most severe first."""
+    return [
+        repeat for repeat in tandem_repeats(
+            rows,
+            max_period=max_period,
+            min_span=min_span,
+            min_repeats=min_repeats,
+        )
+        if is_loop_repeat(repeat)
+    ]
+
+
+def tandem_repeat_stats(
+    rows: Sequence[RowToken],
+    *,
+    max_period: int = 32,
+    min_span: int = 16,
+    min_repeats: float = 3.0,
+) -> TandemRepeat | None:
+    """The most covered periodic run, or ``None``."""
+    repeats = tandem_repeats(
+        rows, max_period=max_period, min_span=min_span, min_repeats=min_repeats)
+    return repeats[0] if repeats else None
+
+
+def chart_tandem_stats(
+    path: str | Path,
+    *,
+    max_period: int = 32,
+    min_span: int = 16,
+    min_repeats: float = 3.0,
+) -> TandemRepeat | None:
+    return tandem_repeat_stats(
+        chart_row_tokens(path),
+        max_period=max_period,
+        min_span=min_span,
+        min_repeats=min_repeats,
+    )
+
+
+def chart_loop_repeats(
+    path: str | Path,
+    *,
+    max_period: int = 32,
+    min_span: int = 16,
+    min_repeats: float = 3.0,
+) -> list[TandemRepeat]:
+    return loop_repeats(
+        chart_row_tokens(path),
+        max_period=max_period,
+        min_span=min_span,
+        min_repeats=min_repeats,
+    )
+
+
+def chart_identical_runs(path: str | Path, min_len: int = 8) -> list[IdenticalRun]:
+    return identical_runs(chart_row_tokens(path), min_len=min_len)
+
+
 def chart_repeat_stats(path: str | Path, k: int = 16, min_count: int = 2) -> RepeatStats | None:
     return ngram_stats(chart_row_tokens(path), k, min_count=min_count)
 
@@ -163,22 +366,35 @@ def loop_cuts(
     n_bars: int,
     bar_slots: Sequence[int] | None = None,
     meter: int = 4,
-    k: int = 16,
-    min_count: int = 2,
+    *,
+    max_period: int = 32,
+    min_span: int = 16,
+    min_repeats: float = 3.0,
+    min_coverage: float = 0.0,
+    min_identical: int = 8,
 ) -> list[int]:
     """BAR-token cut indices whose human continuation starts inside a detected loop.
 
     ``self_pair`` treats cut c as "keep generated bars 0..c-1, then use the human rows from
     content bar c".  A loop covering content bar b therefore contributes cut b; cut 0 is illegal
-    because it would have no generated prefix.
+    because it would have no generated prefix.  The tandem scan finds any period, not only
+    periods that divide a fixed k.
     """
     rows, bars = token_row_tokens(head_ids, state_ids, bar_slots, meter)
-    stats = ngram_stats(rows, k, min_count=min_count)
-    if stats is None or stats.count < min_count:
-        return []
-    covered = set()
-    for start in stats.starts:
-        covered.update(range(start, start + k))
+    repeats = loop_repeats(
+        rows,
+        max_period=max_period,
+        min_span=min_span,
+        min_repeats=min_repeats,
+    )
+    covered: set[int] = set()
+    for repeat in repeats:
+        if repeat.coverage < min_coverage:
+            continue
+        covered.update(range(repeat.start, repeat.end))
+    if min_identical:
+        for run in identical_runs(rows, min_len=min_identical):
+            covered.update(range(run.start, run.end))
     cuts = sorted({
         bars[index]
         for index in covered

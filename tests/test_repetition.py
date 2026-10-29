@@ -1,7 +1,12 @@
 from vc4k.repetition import (
+    is_loop_repeat,
     loop_cuts,
+    identical_runs,
+    loop_repeats,
     ngram_stats,
     random_cuts,
+    tandem_repeat_stats,
+    tandem_repeats,
     token_row_tokens,
 )
 from vc4k.tokenizer import HEAD_BAR, HEAD_POS_BASE, NONE, TAP
@@ -43,9 +48,47 @@ def test_single_occurrence_has_zero_repeat_coverage():
     assert stats.coverage == 1.0
 
 
+def _motif(period, repeats):
+    return [(12 + index, (index % 4,)) for index in range(period)] * repeats
+
+
+def test_tandem_finds_short_period_not_divisible_by_sixteen():
+    rows = _motif(period=6, repeats=20)
+    stats = tandem_repeat_stats(rows, min_repeats=3.0, min_span=16)
+    assert stats is not None
+    assert stats.period == 6
+    assert stats.repeats == 20
+    assert stats.coverage == 1.0
+
+
+def test_tandem_finds_long_period_with_few_repeats():
+    rows = _motif(period=16, repeats=5)
+    stats = tandem_repeat_stats(rows, min_repeats=3.0, min_span=16)
+    assert stats is not None
+    assert stats.period == 16
+    assert stats.repeats == 5
+
+
+def test_tandem_ignores_plain_two_repeat_block():
+    rows = _motif(period=16, repeats=2)
+    assert tandem_repeat_stats(rows, min_repeats=3.0, min_span=16) is None
+    stats = tandem_repeat_stats(rows, min_repeats=2.0, min_span=16)
+    assert stats is not None
+    assert stats.repeats == 2
+
+
+def test_tandem_prefers_the_smallest_period():
+    rows = _motif(period=6, repeats=10)
+    candidates = tandem_repeats(rows, min_repeats=3.0, min_span=16)
+    starts = [candidate for candidate in candidates if candidate.span == len(rows)]
+    assert starts
+    assert min(candidate.period for candidate in starts) == 6
+    assert starts[0].period == 6
+
+
 def test_loop_cuts_land_inside_a_repeated_run():
     heads, states = _period_two_stream(bars=6)
-    cuts = loop_cuts(heads, states, n_bars=6, bar_slots=[192] * 6, k=4, min_count=2)
+    cuts = loop_cuts(heads, states, n_bars=6, bar_slots=[192] * 6, min_repeats=3.0)
     assert cuts
     assert all(1 <= cut < 6 for cut in cuts)
     assert 2 in cuts  # content bar 2 is inside the repeated run
@@ -56,3 +99,43 @@ def test_random_cuts_are_legal_and_sorted():
     assert len(cuts) == 4
     assert cuts == sorted(cuts)
     assert all(1 <= cut < 8 for cut in cuts)
+
+
+def test_tiered_rule_flags_short_loop():
+    stats = tandem_repeat_stats(_motif(period=6, repeats=10), min_repeats=3.0)
+    assert is_loop_repeat(stats)
+
+
+def test_tiered_rule_rejects_two_repeats_and_long_sections():
+    assert not is_loop_repeat(tandem_repeat_stats(_motif(period=16, repeats=2)))
+    assert not is_loop_repeat(tandem_repeat_stats(_motif(period=32, repeats=4)))
+    assert is_loop_repeat(tandem_repeat_stats(_motif(period=32, repeats=5)))
+
+
+def test_loop_repeats_filters_by_tier():
+    flagged = loop_repeats(_motif(period=6, repeats=10), min_repeats=3.0)
+    assert flagged
+    assert all(is_loop_repeat(repeat) for repeat in flagged)
+    assert loop_repeats(_motif(period=16, repeats=2), min_repeats=3.0) == []
+
+
+def test_identical_runs_ignore_the_gap():
+    rows = [(index, (0, 1)) for index in range(10)]
+    runs = identical_runs(rows, min_len=8)
+    assert len(runs) == 1
+    assert runs[0].length == 10
+    assert runs[0].columns == (0, 1)
+
+
+def test_identical_run_shorter_than_limit_is_ignored():
+    rows = [(index % 4, (0, 1)) for index in range(7)]
+    assert identical_runs(rows, min_len=8) == []
+
+
+def test_loop_cuts_include_a_gap_varying_identical_run():
+    heads, states = [HEAD_BAR, HEAD_BAR], [[NONE] * 4, [NONE] * 4]
+    for row in range(10):
+        heads.append(HEAD_POS_BASE + row * 12 + (row % 3))
+        states.append([TAP, TAP, NONE, NONE])
+    cuts = loop_cuts(heads, states, n_bars=2, bar_slots=[192, 192], min_identical=8)
+    assert 1 in cuts
