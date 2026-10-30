@@ -35,6 +35,7 @@ from vc4k.osu import load
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.repetition import loop_cut_rows, token_row_tokens
 from vc4k.selfprefix import (
+    choose_repeat_cut,
     contrastive_repetition_loss,
     row_records,
     self_pair_row,
@@ -138,7 +139,7 @@ def main() -> int:
     parser.add_argument("--slow-lr", type=float, default=1e-5,
                         help="lr for encoder-side tensors and the plan head; the decoder keeps --lr")
     parser.add_argument("--accum", type=int, default=4)
-    parser.add_argument("--self-prob", type=float, default=0.5)
+    parser.add_argument("--self-prob", type=float, default=0.75)
     parser.add_argument("--match-weight", type=float, default=0.0,
                         help="weight of the realised rows/events moment matching term")
     parser.add_argument("--plan-gain", type=float, default=1.0,
@@ -172,12 +173,21 @@ def main() -> int:
                         help="minimum periods before the tiered loop rule applies")
     parser.add_argument("--repeat-min-identical", type=int, default=8,
                         help="minimum consecutive identical chords treated as a stutter")
-    parser.add_argument("--repeat-song-prob", type=float, default=0.0,
+    parser.add_argument("--repeat-song-prob", type=float, default=0.75,
                         help="fraction of self examples drawn from songs with a loop negative; "
                              "the 1k prefix pool has only ~1.6%% severe loops, so a formal run "
                              "needs oversampling to make the contrast term effective")
+    parser.add_argument("--repeat-loop-prob", type=float, default=0.9,
+                        help="probability that a self example from a repeat song uses a loop "
+                             "cut instead of a random cut")
+    parser.add_argument("--repeat-cut-weights", default="0.30,0.45,0.20,0.05",
+                        metavar="INSIDE,BEFORE,AFTER,RANDOM",
+                        help="category weights for loop cuts; empty categories are skipped and "
+                             "their weight is redistributed")
     parser.add_argument("--repeat-margin", type=float, default=1.0,
                         help="NLL margin between human and loop continuations")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="build examples and cut pools, print counts, then exit")
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
     if not 0.0 <= args.self_prob <= 1.0:
@@ -205,6 +215,15 @@ def main() -> int:
         parser.error("--repeat-weight must be >= 0")
     if not 0.0 <= args.repeat_song_prob <= 1.0:
         parser.error("--repeat-song-prob must be in [0, 1]")
+    if not 0.0 <= args.repeat_loop_prob <= 1.0:
+        parser.error("--repeat-loop-prob must be in [0, 1]")
+    try:
+        repeat_cut_weights = tuple(float(v) for v in args.repeat_cut_weights.split(","))
+    except ValueError:
+        parser.error("--repeat-cut-weights must be four comma-separated numbers")
+    if len(repeat_cut_weights) != 4 or min(repeat_cut_weights) < 0.0 \
+            or sum(repeat_cut_weights) <= 0.0:
+        parser.error("--repeat-cut-weights must be four non-negative numbers with a positive sum")
     if args.repeat_max_period < 1:
         parser.error("--repeat-max-period must be >= 1")
     if args.repeat_min_span < 2:
@@ -257,8 +276,6 @@ def main() -> int:
         records = row_records(heads, states, example.bar_slots, example.meter)
         if len(rows) != len(records):
             raise SystemExit("row/token mismatch for " + song)
-        human_records = row_records(
-            example.head_ids, example.state_ids, example.bar_slots, example.meter)
         token_of_row = [record.token_index for record in records]
         row_cuts = loop_cut_rows(
             rows,
@@ -266,8 +283,6 @@ def main() -> int:
             max_period=args.repeat_max_period,
             min_span=args.repeat_min_span,
             min_repeats=args.repeat_min_repeats,
-            row_slots=[record.slot for record in records],
-            human_rows=[(record.slot, record.columns) for record in human_records],
         )
         before_cuts = [token_of_row[index] for index in row_cuts["before"]
                        if 0 <= index < len(token_of_row)]
@@ -297,6 +312,15 @@ def main() -> int:
             args.repeat_song_prob), flush=True)
     print("self-prefix cuts: {} songs, {} total candidate cuts".format(
         len(cut_pools), sum(len(pool) for pool in cut_pools.values())), flush=True)
+    if args.repeat_weight > 0.0:
+        print("loop cut pool: before {} inside {} after {} unique negatives {}".format(
+            sum(len(pool) for pool in before_pools.values()),
+            sum(len(pool) for pool in inside_pools.values()),
+            sum(len(pool) for pool in after_pools.values()),
+            sum(len(pool) for pool in repeat_cut_pools.values())), flush=True)
+    if args.dry_run:
+        print("dry run: stopping before teacher load and optimizer", flush=True)
+        return 0
 
     if args.teacher_data:
         teacher_examples = load_teacher_examples(
@@ -366,7 +390,9 @@ def main() -> int:
                                 "self_prefix_repeat_min_repeats": args.repeat_min_repeats,
                                 "self_prefix_repeat_min_identical": args.repeat_min_identical,
                                 "self_prefix_repeat_margin": args.repeat_margin,
-                                "self_prefix_repeat_song_prob": args.repeat_song_prob}
+                                "self_prefix_repeat_song_prob": args.repeat_song_prob,
+                                "self_prefix_repeat_loop_prob": args.repeat_loop_prob,
+                                "self_prefix_repeat_cut_weights": list(repeat_cut_weights)}
         torch.save(checkpoint, path)
         print("saved", path, flush=True)
 
@@ -403,16 +429,13 @@ def main() -> int:
                 inside = inside_pools.get(song, [])
                 before = before_pools.get(song, [])
                 after = after_pools.get(song, [])
-                if args.repeat_weight > 0.0 and neg_cuts and rng.random() < 0.8:
-                    pick = rng.random()
-                    if pick < 0.6 and inside:
-                        cut = rng.choice(inside)
-                    elif pick < 0.8 and before:
-                        cut = rng.choice(before)
-                    elif pick < 0.9 and after:
-                        cut = rng.choice(after)
-                    else:
-                        cut = rng.choice(pool)
+                if args.repeat_weight > 0.0 and neg_cuts and rng.random() < args.repeat_loop_prob:
+                    cut = choose_repeat_cut(
+                        rng,
+                        {"inside": inside, "before": before, "after": after},
+                        repeat_cut_weights,
+                        pool,
+                    )
                 else:
                     cut = rng.choice(pool)
                 pair = self_pair_row(example, generated, cut, continuation="human")
