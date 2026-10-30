@@ -2,6 +2,7 @@ from vc4k.repetition import (
     is_loop_repeat,
     loop_cuts,
     identical_runs,
+    loop_cut_rows,
     loop_repeats,
     ngram_stats,
     random_cuts,
@@ -139,3 +140,24 @@ def test_loop_cuts_include_a_gap_varying_identical_run():
         states.append([TAP, TAP, NONE, NONE])
     cuts = loop_cuts(heads, states, n_bars=2, bar_slots=[192, 192], min_identical=8)
     assert 1 in cuts
+
+
+def test_loop_cut_rows_have_before_inside_and_after():
+    rows = [(12, (3,))] + [(12 + index, (index % 4,)) for index in range(6)] * 10
+    cuts = loop_cut_rows(rows, min_identical=8, min_span=16, min_repeats=3)
+    assert cuts["before"]
+    assert cuts["inside"]
+    assert cuts["after"]
+    assert cuts["before"][0] == 0
+
+
+def test_loop_cut_rows_follow_the_human_break_not_a_fixed_repeat_count():
+    # The model holds one chord for 20 rows; the human holds it for 16 then changes.  The old
+    # 2-6-repeat cuts would target a continuation that is still the run, teaching the model to
+    # keep it.  With the human rows supplied, the cut lands where the human actually leaves.
+    rows = [(12, (0, 1, 2, 3))] * 20
+    human = [(index * 12, (0, 1, 2, 3) if index < 16 else (0,)) for index in range(20)]
+    cuts = loop_cut_rows(
+        rows, min_identical=8, min_span=16, min_repeats=3,
+        row_slots=[index * 12 for index in range(20)], human_rows=human)
+    assert cuts["inside"] == [15]

@@ -7,14 +7,78 @@ unit-tested; the cluster script only owns the training loop.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from .model import joint_state_index_tensor
-from .tokenizer import COLUMNS, HEAD_BAR, HEAD_POS_BASE
+from .tokenizer import COLUMNS, HEAD_BAR, HEAD_POS_BASE, NONE, R
 
 MIN_CONTINUATION = 16  # tokens; shorter tails do not carry a useful continuation objective
+
+
+@dataclass(frozen=True)
+class RowRecord:
+    """One POS row and its token index in the stream."""
+
+    token_index: int
+    slot: int
+    bar: int
+    columns: tuple[int, ...]
+
+
+def _bar_offsets(bar_slots: list[int] | None, meter: int) -> list[int]:
+    offsets = [0]
+    if bar_slots:
+        for span in bar_slots:
+            offsets.append(offsets[-1] + int(span))
+    return offsets
+
+
+def token_slots(heads, bar_slots: list[int] | None = None, meter: int = 4) -> list[int]:
+    """Absolute 1/48-beat slot for every token (BAR tokens sit at their bar start)."""
+    offsets = _bar_offsets(bar_slots, meter)
+    slots: list[int] = []
+    bar = -1
+    for head in heads:
+        if int(head) == HEAD_BAR:
+            bar += 1
+            if bar_slots and bar < len(offsets) - 1:
+                slot = offsets[bar]
+            else:
+                slot = bar * R * meter
+        else:
+            position = int(head) - HEAD_POS_BASE
+            if bar < 0:
+                slot = position
+            elif bar_slots:
+                base = offsets[min(bar, len(offsets) - 1)]
+                width = (offsets[bar + 1] - offsets[bar]) if bar + 1 < len(offsets) else R * meter
+                slot = base + min(position, max(width - 1, 0))
+            else:
+                slot = bar * R * meter + position
+        slots.append(slot)
+    return slots
+
+
+def row_records(heads, states, bar_slots: list[int] | None = None,
+                meter: int = 4) -> list[RowRecord]:
+    """POS rows with their token index, slot, bar and column set."""
+    slots = token_slots(heads, bar_slots, meter)
+    records: list[RowRecord] = []
+    bar = -1
+    for index, head in enumerate(heads):
+        if int(head) == HEAD_BAR:
+            bar += 1
+            continue
+        columns = tuple(
+            column for column, value in enumerate(states[index]) if int(value) != NONE)
+        if not columns:
+            continue
+        records.append(RowRecord(index, slots[index], max(bar, 0), columns))
+    return records
 
 
 def self_pair(
@@ -69,6 +133,51 @@ def self_pair(
     if cut >= len(source_bars):
         return None
     source_start = int(source_bars[cut]) + 1
+    if len(source_h) - source_start < MIN_CONTINUATION:
+        return None
+    combined_h = np.concatenate([heads_g[:prefix_end], source_h[source_start:]])
+    combined_s = np.concatenate([states_g[:prefix_end], source_s[source_start:]])
+    return combined_h, combined_s, prefix_end
+
+
+def self_pair_row(
+    example,
+    generated,
+    cut_index: int,
+    *,
+    continuation: str = "human",
+):
+    """Cut the generated stream *after a row token* instead of at a bar boundary.
+
+    The human continuation starts at the first human token whose musical slot is greater than the
+    cut row's slot. That is what makes a cut inside a repeated run possible: the prefix can end
+    after 2-6 repeated rows, and the target is the human row that breaks the stutter.
+    """
+    if continuation not in ("human", "generated"):
+        raise ValueError("continuation must be 'human' or 'generated'")
+    heads_g = np.asarray(generated["heads"], dtype=np.int64)
+    states_g = np.asarray(generated["states"], dtype=np.int64)
+    if not 0 <= int(cut_index) < len(heads_g):
+        return None
+    cut_index = int(cut_index)
+    if int(heads_g[cut_index]) == HEAD_BAR:
+        return None
+    prefix_end = cut_index + 1
+    gen_slots = token_slots(heads_g, example.bar_slots, example.meter)
+    cut_slot = gen_slots[cut_index]
+
+    gold_h = np.asarray(example.head_ids, dtype=np.int64)
+    gold_s = np.asarray(example.state_ids, dtype=np.int64)
+    if continuation == "human":
+        source_h, source_s = gold_h, gold_s
+        human_slots = token_slots(source_h, example.bar_slots, example.meter)
+        source_start = next(
+            (index for index, slot in enumerate(human_slots) if slot > cut_slot), None)
+        if source_start is None:
+            return None
+    else:
+        source_h, source_s = heads_g, states_g
+        source_start = prefix_end
     if len(source_h) - source_start < MIN_CONTINUATION:
         return None
     combined_h = np.concatenate([heads_g[:prefix_end], source_h[source_start:]])

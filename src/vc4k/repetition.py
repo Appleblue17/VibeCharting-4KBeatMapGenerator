@@ -16,6 +16,7 @@ cuts.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -295,6 +296,62 @@ def loop_repeats(
         )
         if is_loop_repeat(repeat)
     ]
+
+
+def loop_cut_rows(
+    rows: Sequence[RowToken],
+    *,
+    min_identical: int = 8,
+    max_period: int = 32,
+    min_span: int = 16,
+    min_repeats: float = 3.0,
+    row_slots: Sequence[int] | None = None,
+    human_rows: Sequence[tuple[int, tuple[int, ...]]] | None = None,
+) -> dict[str, list[int]]:
+    """Row indices for before/inside/after loop cuts.
+
+    ``inside`` normally includes a cut after 2-6 repeated rows, so the prefix contains a partial
+    stutter and the human continuation shows the break.  For a *long* generated identical run
+    that rule is wrong when the human chart keeps the same chord far beyond row 6: the target
+    continuation is still the run, so cross-entropy teaches the model to continue it.  When
+    ``human_rows`` and ``row_slots`` are supplied, an identical run gets a single inside cut at
+    the first generated row whose human successor changes chord -- the point where the human
+    actually leaves the pattern.  ``before`` is a clean prefix (learn not to enter); ``after``
+    contains the whole run (recovery).
+    """
+    before: set[int] = set()
+    inside: set[int] = set()
+    after: set[int] = set()
+    human_slots = [slot for slot, _ in human_rows] if human_rows else []
+    for run in identical_runs(rows, min_len=min_identical):
+        if run.start > 0:
+            before.add(run.start - 1)
+        if human_rows and row_slots:
+            for index in range(run.start, run.end):
+                position = bisect_right(human_slots, row_slots[index])
+                if position >= len(human_rows):
+                    break
+                if human_rows[position][1] != run.columns:
+                    inside.add(index)
+                    break
+        else:
+            for repeated in range(2, min(6, run.length - 1) + 1):
+                inside.add(run.start + repeated - 1)
+        after.add(run.end - 1)
+    for repeat in loop_repeats(
+        rows, max_period=max_period, min_span=min_span, min_repeats=min_repeats
+    ):
+        if repeat.start > 0:
+            before.add(repeat.start - 1)
+        step = max(1, repeat.period)
+        for extra in range(0, min(4, repeat.end - repeat.start - step)):
+            inside.add(repeat.start + step + extra)
+        after.add(repeat.end - 1)
+    return {
+        "before": sorted(before),
+        "inside": sorted(inside),
+        "after": sorted(after),
+    }
 
 
 def tandem_repeat_stats(
