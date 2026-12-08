@@ -308,32 +308,45 @@ def loop_cut_rows(
     row_slots: Sequence[int] | None = None,
     human_rows: Sequence[tuple[int, tuple[int, ...]]] | None = None,
 ) -> dict[str, list[int]]:
-    """Row indices for before/inside/after loop cuts.
+    """Row indices for before/entry/inside/after loop cuts.
 
-    ``inside`` normally includes a cut after 2-6 repeated rows, so the prefix contains a partial
-    stutter and the human continuation shows the break.  For a *long* generated identical run
-    that rule is wrong when the human chart keeps the same chord far beyond row 6: the target
-    continuation is still the run, so cross-entropy teaches the model to continue it.  When
-    ``human_rows`` and ``row_slots`` are supplied, an identical run gets a single inside cut at
-    the first generated row whose human successor changes chord -- the point where the human
-    actually leaves the pattern.  ``before`` is a clean prefix (learn not to enter); ``after``
-    contains the whole run (recovery).
+    ``before`` is a clean prefix (learn not to enter), ``entry`` ends after the first row of an
+    identical run when the human leaves immediately, and ``inside`` ends partway through the run.
+    ``after`` contains the whole run (recovery; not used for contrast).
+
+    When ``human_rows`` and ``row_slots`` are supplied, identical runs are cut around the
+    **human break** instead of a fixed 2-6-repeat count.  A single break-aligned cut is not enough:
+    cuts approaching the break (learn to leave on time) and shortly after it (recover from having
+    looped too long) are all wrong cases.  If the human never leaves the run, there is no
+    inside/entry correction to learn -- a music-aligned human repeat is not a failure.
     """
     before: set[int] = set()
+    entry: set[int] = set()
     inside: set[int] = set()
     after: set[int] = set()
     human_slots = [slot for slot, _ in human_rows] if human_rows else []
     for run in identical_runs(rows, min_len=min_identical):
         if run.start > 0:
             before.add(run.start - 1)
-        if human_rows and row_slots:
+        if human_rows and row_slots and human_slots:
+            break_index = None
             for index in range(run.start, run.end):
                 position = bisect_right(human_slots, row_slots[index])
                 if position >= len(human_rows):
                     break
                 if human_rows[position][1] != run.columns:
-                    inside.add(index)
+                    break_index = index
                     break
+            if break_index is not None:
+                if break_index == run.start:
+                    entry.add(run.start)
+                # Cut at the break, shortly before it (approach), and shortly after it
+                # (recovery after looping past the human break).  The negative continuation still
+                # contains the rest of the run, so every one is a wrong case.
+                for offset in (-6, -4, -3, -2, -1, 0, 1, 2, 3, 4, 6):
+                    index = break_index + offset
+                    if run.start <= index < run.end and index not in entry:
+                        inside.add(index)
         else:
             for repeated in range(2, min(6, run.length - 1) + 1):
                 inside.add(run.start + repeated - 1)
@@ -349,6 +362,7 @@ def loop_cut_rows(
         after.add(repeat.end - 1)
     return {
         "before": sorted(before),
+        "entry": sorted(entry),
         "inside": sorted(inside),
         "after": sorted(after),
     }

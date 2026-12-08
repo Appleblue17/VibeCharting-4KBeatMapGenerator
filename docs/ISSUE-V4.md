@@ -327,3 +327,38 @@ channels. Do not add texture channels until the decoder follows the existing pla
 `scripts/generate.py`, `scripts/hpc/train_self_prefix.py`,
 [EVALUATION.md](EVALUATION.md), [PLAN.md](PLAN.md) section 4c.
 
+---
+
+<a id="iss-v4-10"></a>
+## ISS-V4-10 - contrast coverage, human-aligned runs, and the step-300 check
+
+**Problem.** v4a20 (900-step plan-free fine-tune on 150 hard prefixes) still had a repetition
+tail, and it was unclear whether the 900 steps were overfitting.
+
+**Evidence.** On the 15-song set, three seeds give star **+0.32 / 0.78**, slope **1.19**,
+`ident_run` max **20.7**, 4.3/15 songs at ≥8 (human 1/15), but hold **0.062** vs human 0.242.
+The step-300 checkpoint of the same run is worse: star +0.78 / 0.98, slope 1.58, `ident_run` max
+56, notes 3528 vs 2787. So the 900-step checkpoint is the better one; the ident tail is not
+"trained too long."
+
+**Pool measurement.** The old 150-song pool had only **52 songs with a before/inside cut** (98
+songs contributed no contrast), **588** unique before+inside pairs, and a very skewed distribution
+(31 songs at 1 before/5 inside; one song at 10/46). Listening to the human ident-run charts showed
+that most long human runs are not evenly spaced and are music-induced. The target is therefore not
+"no identical rows" but "not much longer / more mechanical than the human chart."
+
+**Fix (implemented, not yet trained).** `loop_cut_rows` now has an `entry` cut after the first
+row of an identical run when the human breaks immediately, and cuts before/at/shortly after the
+human break (approach and recovery). The trainer passes the human rows and restricts contrast to
+**before + entry + inside**; `after` and random cuts remain CE-only. Sampling is uniform over the
+combined contrast pool, not category-weighted. A dry-run on the old 150 songs gives **99 before /
+83 entry / 517 inside = 697 unique contrast pairs** (74% inside, 86% including entry), up from 588,
+and 1,990 total candidate cuts.
+
+**Next.** A 600-step run on a 400-song pool (150 replay + 250 new census, 3 seeds), teacher limit
+1,500, checkpoints at 150/300/450/600. Gates: relative `ident_run` vs the same-song human, star
+signed ≤ +0.3, abs ≤ 0.95, slope ≤ 1.3, hold ≥ 0.15. The final pool has **400 songs**, **112 with
+contrast cuts**, and **2,432 unique before/entry/inside pairs** (350 / 289 / 1,798; 5,914 total
+cuts). Files: `src/vc4k/repetition.py`, `scripts/hpc/train_self_prefix.py`,
+`scripts/hpc/selfsp_census250.sbatch`, `scripts/hpc/selfsp_train_next.sbatch`.
+

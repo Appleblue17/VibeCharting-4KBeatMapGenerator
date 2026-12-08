@@ -1,5 +1,12 @@
 # Plan: clean v3 + plan head
 
+> **Current (2026-10-30).** The plan-conditioning line is deprecated for now. The candidate is
+> `v4a20_census150.pt` (900-step plan-free fine-tune): 15-song/3-seed star +0.32/0.78, slope
+> 1.19, `ident_run` max 20.7, hold 0.062. The remaining target is music-aligned repetition, not
+> plan authority. The next run is a 600-step fine-tune on a 400-song pool with contrast restricted
+> to before/entry/inside cuts and sampled uniformly; see [ISS-V4-10](ISSUE-V4.md#iss-v4-10).
+> The sections below describe the earlier plan-head line and are kept as history.
+
 Status: v4a and v4a.1 *did* train the decoder jointly, but their plan paths were either
 zero-initialised dead (v4a) or too weak and one-sided (v4a.1). v4a.4 was head-only by design and is
 the current head artifact; v4a.5's run is invalid; v4a.6 was abandoned. None of these is a clean

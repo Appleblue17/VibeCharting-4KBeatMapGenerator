@@ -27,6 +27,6 @@ python scripts/hpc/train_self_prefix.py \
   --teacher-data data/vc4k/samples --teacher-limit 8 \
   --steps 8 --accum 2 --self-prob 0.75 --self-cuts 4 \
   --plan-free --repeat-weight 1.0 --repeat-song-prob 0.75 --repeat-loop-prob 0.9 \
-  --repeat-cut-weights 0.30,0.45,0.20,0.05 --repeat-min-identical 8 \
+  --repeat-min-identical 8 \
   --save-every 4 --seed 7 --device cuda
 echo "===== smoke done ====="

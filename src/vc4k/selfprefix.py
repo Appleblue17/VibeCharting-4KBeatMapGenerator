@@ -286,32 +286,3 @@ def contrastive_repetition_loss(positive_nll: torch.Tensor, negative_nll: torch.
     if margin < 0:
         raise ValueError("margin must be >= 0")
     return torch.relu(margin + positive_nll - negative_nll)
-
-
-def choose_repeat_cut(rng, pools, weights, fallback):
-    """Pick a loop cut, redistributing the weight of empty categories.
-
-    ``pools`` holds ``inside``/``before``/``after`` cut lists; ``weights`` is
-    ``(inside, before, after, random)`` and ``random`` draws from ``fallback`` (the full cut
-    pool).  The old sampler fell through to a random cut when the preferred category was empty,
-    which silently turned a missing inside pool into another random example.  Normalising over
-    the categories that actually have cuts keeps the requested mix.
-    """
-    if len(weights) != 4:
-        raise ValueError("weights must have four entries")
-    categories = (
-        ("inside", pools.get("inside", []), float(weights[0])),
-        ("before", pools.get("before", []), float(weights[1])),
-        ("after", pools.get("after", []), float(weights[2])),
-        ("random", fallback, float(weights[3])),
-    )
-    available = [(cuts, weight) for _, cuts, weight in categories if cuts and weight > 0.0]
-    if not available:
-        return rng.choice(fallback)
-    total = sum(weight for _, weight in available)
-    draw = rng.random() * total
-    for cuts, weight in available:
-        if draw < weight:
-            return rng.choice(cuts)
-        draw -= weight
-    return rng.choice(available[-1][0])

@@ -32,6 +32,8 @@ checkpoint usable?"; the issue record for a failure is linked where one exists.
 | v4a.14-dbg | 2026-10-27 | uncommitted | `repetition_100/*.pt`, `repetition_long/contrast.pt` | **Evidence only** | 113-song controls: 400-step contrast is mixed; 1000-step removes Tenkai/1347618 loops (65→4, 66→3) but held-out stars drift (2019520 10.02, 2170099 3.06). Not a generator. |
 | v4a.15-formal | 2026-10-27 | `v0.6-v4a15` | `v4a15_embed_formal_rep.pt` | **Candidate** | Full-corpus loop-aware DAgger: 30-song star +0.53/0.69, slope 1.05, 0/30 pattern warnings; signed > 0.3 still misses the gate. Closest candidate. |
 | v4a.16-dbg | 2026-10-27 | `v4a16-plan-control` | same v4a15 checkpoint | **Evidence only** | Plan-authority probe: gain 2 improves produced/plan 1.169→1.006 and slope/intercept 0.662/5.92→0.845/1.88, but stars do not follow; decoder row control exists, texture remains (ISS-V4-09). |
+| v4a.20-dbg | 2026-10-30 | uncommitted | `v4a20_census150.pt` | **Candidate** | 900-step plan-free fine-tune on 150 hard prefixes; 15-song/3-seed star +0.32/0.78, slope 1.19, `ident_run` max 20.7 (4.3/15 songs ≥8 vs human 1/15), hold 0.062. Step-300 is worse, so the ident tail is not overfitting. Not gate-passing. |
+| v4a.21-dbg | 2026-10-31 | uncommitted | `v4a21_census400_step450.pt` | **Candidate** | 600-step plan-free fine-tune on the 400-song pool, contrast before/entry/inside only. Best checkpoint is **step 450**: 15-song/3-seed star -0.06/0.46, slope 1.04; `ident_run` max 6.3 (0.33/15 songs ≥8); hold 0.088; one-hand 2.69. Step 600 has a seed-2 50-row loop on 1677199; step 450 does not. Hold still below human 0.242. |
 | v4a.6 (blend) | 2026-10-25 | uncommitted | none | **Abandoned** | Target-rate blend / direct role; deleted. |
 | v4a.5 (DAgger) | 2026-10-25 | uncommitted | `v4a5_selfprefix*.pt` | **Invalid** | Self-prefix run with two code bugs; code fixed, run discarded. |
 | v4a.3 | 2026-10-23 | `f9727d7` | `v4a_plan.pt` snapshots | **Evidence only** | Count diagnostics, struct-bias control, self-prefix probe. |
@@ -48,9 +50,13 @@ checkpoint usable?"; the issue record for a failure is linked where one exists.
 - **Generation:** `v3.pt` only.
 - **Plan head initialisation:** `v4a4_planlevel_events.pt`. It is a head, not a generator; the
   decoder in that checkpoint was frozen.
-- **Closest candidate:** `v4a15_embed_formal_rep.pt` (v4a.15). It fixes the pattern-loop gate
-  (0/30 warnings), improves star abs/slope to 0.69/1.05, and only misses the signed <= +0.3 gate.
-  Still not the final generator.
+- **Closest formal candidate:** `v4a15_embed_formal_rep.pt` (v4a.15). It fixes the
+  pattern-loop gate (0/30 warnings), improves star abs/slope to 0.69/1.05, and only misses the
+  signed <= +0.3 gate. Still not the final generator.
+- **Best plan-free candidate:** `v4a21_census400_step450.pt` (v4a.21 step 450).
+  15-song/3-seed star -0.06/0.46, slope 1.04, `ident_run` max 6.3, hold 0.088. It is the first
+  checkpoint to pass the repetition and difficulty gates; hold is still low. Step 600 is not
+  preferred (seed-2 50-row loop on 1677199).
 - **Do not use:** `v4a_plan.pt` (hidden path dead), `v4a1_*` (bias too weak),
   `v4a5_selfprefix*.pt` (invalid run), any v4a.6 artifact (none kept), `v4a5_dbg.pt`
   `v4a6*_match*.pt`, `v4a7_match_long.pt`, `v4a8_embed.pt`, `v4a9_embed_iter2.pt` (debug smoke), and

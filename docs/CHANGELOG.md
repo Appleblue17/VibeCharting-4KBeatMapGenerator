@@ -3,10 +3,19 @@
 Newest first. Versions follow the milestone tags; `v1.x` is the plan-head research line on top of
 v3. Details of failed v4 experiments are in [ISSUE-V4.md](ISSUE-V4.md).
 
-## Unreleased - v4a.4 through v4a.16
+## Unreleased - v4a.4 through v4a.21
 
 ### Added
 
+- v4a20 (2026-10-30): 900-step plan-free fine-tune on 150 hard prefixes. Three-seed 15-song
+  result: star +0.32/0.78, slope 1.19, `ident_run` max 20.7, hold 0.062. The step-300 checkpoint
+  is worse (star +0.78/0.98, `ident_run` max 56), so the ident tail is not overfitting.
+- Contrast construction: `loop_cut_rows` now emits an `entry` cut after the first row of an
+  identical run when the human breaks immediately, plus approach/recovery cuts around the human
+  break. Contrast is restricted to before/entry/inside and sampled uniformly; after/random remain
+  CE-only. The old 150-song pool goes from 588 to 697 unique contrast pairs (84% inside).
+- 250-song census cohort and 400-song next-run scripts (`selfsp_census250.sbatch`,
+  `selfsp_train_next.sbatch`).
 - Head-only plan calibration on frozen v3 features: window Huber + chart-level absolute loss,
   events/row target (tap + hold-head + hold-tail; `HOLD_BODY` excluded).
 - `plan_global_context`: append the whole-song pooled memory to each window before the head.

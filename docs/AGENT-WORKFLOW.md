@@ -23,7 +23,7 @@
 - **Deliver after testing**: when reporting development progress, state which tests you ran and their results.
 - **Keep documentation fresh and in sync**: any change to design, interfaces, or data structures must be accompanied by a documentation update. Documentation is the bridge for communication; keeping it accurate matters.
 
-## Hard rules (learned from the v4 plan work)
+## Hard rules
 
 These are not style preferences. Each one comes from a concrete failure in the v4 line; breaking one
 is how this project wasted runs.
@@ -60,6 +60,7 @@ is how this project wasted runs.
     it should work, and its failure modes. A formula without a causal explanation is not a design.
 12. **Report honestly.** State the tests run, what is verified, what is directional and what is
     unverified. Do not claim "works" from an inference-only or buggy run.
+13. **Discuss before implementing.** Whenever you propose a new mechanism, interface or design decision, write it down and explain the core idea to the user. Do not invent a new mechanism and implement silently.
 
 ### Pre-experiment checklist
 
@@ -70,6 +71,11 @@ Before submitting any run:
 - The experiment answers one question, with a stated causal or level gate.
 - The sample size, seeds, steps and cost are written down.
 - The run was requested, or approval was given after stating the cost.
+
+Hints about submission:
+- For short jobs (<30min), submit to the DEBUG job queue. DEBUG queue is free and has a 30-minute walltime limit. Use DEBUG for testing new code, small experiments, or debugging.
+- For long jobs (>30min), submit to the NORMAL job queue (A800/A40). Do not split a long job into multiple short jobs and submit them to DEBUG. Use NORMAL for production runs, large experiments, or long-running jobs.
+- You can setup a watcher to monitor the job queue if you believe the job will finish soon. If it keeps queuing or will take a long time, you can instead notify the user, in which case the user will ping you when the job is done.
 
 ## Development process
 

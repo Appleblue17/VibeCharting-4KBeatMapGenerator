@@ -35,7 +35,6 @@ from vc4k.osu import load
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.repetition import loop_cut_rows, token_row_tokens
 from vc4k.selfprefix import (
-    choose_repeat_cut,
     contrastive_repetition_loss,
     row_records,
     self_pair_row,
@@ -180,10 +179,6 @@ def main() -> int:
     parser.add_argument("--repeat-loop-prob", type=float, default=0.9,
                         help="probability that a self example from a repeat song uses a loop "
                              "cut instead of a random cut")
-    parser.add_argument("--repeat-cut-weights", default="0.30,0.45,0.20,0.05",
-                        metavar="INSIDE,BEFORE,AFTER,RANDOM",
-                        help="category weights for loop cuts; empty categories are skipped and "
-                             "their weight is redistributed")
     parser.add_argument("--repeat-margin", type=float, default=1.0,
                         help="NLL margin between human and loop continuations")
     parser.add_argument("--dry-run", action="store_true",
@@ -217,13 +212,6 @@ def main() -> int:
         parser.error("--repeat-song-prob must be in [0, 1]")
     if not 0.0 <= args.repeat_loop_prob <= 1.0:
         parser.error("--repeat-loop-prob must be in [0, 1]")
-    try:
-        repeat_cut_weights = tuple(float(v) for v in args.repeat_cut_weights.split(","))
-    except ValueError:
-        parser.error("--repeat-cut-weights must be four comma-separated numbers")
-    if len(repeat_cut_weights) != 4 or min(repeat_cut_weights) < 0.0 \
-            or sum(repeat_cut_weights) <= 0.0:
-        parser.error("--repeat-cut-weights must be four non-negative numbers with a positive sum")
     if args.repeat_max_period < 1:
         parser.error("--repeat-max-period must be >= 1")
     if args.repeat_min_span < 2:
@@ -261,6 +249,7 @@ def main() -> int:
     # missed: a loop before the cut was entirely inside the frozen prefix.
     cut_pools: dict[str, list[int]] = {}
     repeat_cut_pools: dict[str, list[int]] = {}
+    entry_pools: dict[str, list[int]] = {}
     inside_pools: dict[str, list[int]] = {}
     before_pools: dict[str, list[int]] = {}
     after_pools: dict[str, list[int]] = {}
@@ -276,6 +265,10 @@ def main() -> int:
         records = row_records(heads, states, example.bar_slots, example.meter)
         if len(rows) != len(records):
             raise SystemExit("row/token mismatch for " + song)
+        # The human break decides where an inside cut is a real correction, not a forced break
+        # on a music-aligned repeat.
+        human_records = row_records(
+            example.head_ids, example.state_ids, example.bar_slots, example.meter)
         token_of_row = [record.token_index for record in records]
         row_cuts = loop_cut_rows(
             rows,
@@ -283,9 +276,13 @@ def main() -> int:
             max_period=args.repeat_max_period,
             min_span=args.repeat_min_span,
             min_repeats=args.repeat_min_repeats,
+            row_slots=[record.slot for record in records],
+            human_rows=[(record.slot, record.columns) for record in human_records],
         )
         before_cuts = [token_of_row[index] for index in row_cuts["before"]
                        if 0 <= index < len(token_of_row)]
+        entry_cuts = [token_of_row[index] for index in row_cuts["entry"]
+                      if 0 <= index < len(token_of_row)]
         inside_cuts = [token_of_row[index] for index in row_cuts["inside"]
                        if 0 <= index < len(token_of_row)]
         after_cuts = [token_of_row[index] for index in row_cuts["after"]
@@ -295,11 +292,15 @@ def main() -> int:
             base_cuts = sorted(cut_rng.sample(random_pool, args.self_cuts))
         else:
             base_cuts = list(random_pool)
-        loop_cuts_all = sorted(set(before_cuts + inside_cuts + after_cuts))
-        neg_cuts = loop_cuts_all if args.repeat_weight > 0.0 else []
+        loop_cuts_all = sorted(set(before_cuts + entry_cuts + inside_cuts + after_cuts))
+        # Contrast is only before/entry/inside: after is recovery and random cuts are not wrong
+        # cases.  Inside and entry are sampled uniformly with before, not by category weight.
+        neg_cuts = (sorted(set(before_cuts + entry_cuts + inside_cuts))
+                    if args.repeat_weight > 0.0 else [])
         cuts = sorted(set(base_cuts + loop_cuts_all))
         cut_pools[song] = cuts
         repeat_cut_pools[song] = neg_cuts
+        entry_pools[song] = entry_cuts
         inside_pools[song] = inside_cuts
         before_pools[song] = before_cuts
         after_pools[song] = after_cuts
@@ -313,8 +314,9 @@ def main() -> int:
     print("self-prefix cuts: {} songs, {} total candidate cuts".format(
         len(cut_pools), sum(len(pool) for pool in cut_pools.values())), flush=True)
     if args.repeat_weight > 0.0:
-        print("loop cut pool: before {} inside {} after {} unique negatives {}".format(
+        print("loop cut pool: before {} entry {} inside {} after {} unique negatives {}".format(
             sum(len(pool) for pool in before_pools.values()),
+            sum(len(pool) for pool in entry_pools.values()),
             sum(len(pool) for pool in inside_pools.values()),
             sum(len(pool) for pool in after_pools.values()),
             sum(len(pool) for pool in repeat_cut_pools.values())), flush=True)
@@ -391,8 +393,7 @@ def main() -> int:
                                 "self_prefix_repeat_min_identical": args.repeat_min_identical,
                                 "self_prefix_repeat_margin": args.repeat_margin,
                                 "self_prefix_repeat_song_prob": args.repeat_song_prob,
-                                "self_prefix_repeat_loop_prob": args.repeat_loop_prob,
-                                "self_prefix_repeat_cut_weights": list(repeat_cut_weights)}
+                                "self_prefix_repeat_loop_prob": args.repeat_loop_prob}
         torch.save(checkpoint, path)
         print("saved", path, flush=True)
 
@@ -426,16 +427,10 @@ def main() -> int:
                 if not pool:
                     continue
                 neg_cuts = repeat_cut_pools.get(song, [])
-                inside = inside_pools.get(song, [])
-                before = before_pools.get(song, [])
-                after = after_pools.get(song, [])
                 if args.repeat_weight > 0.0 and neg_cuts and rng.random() < args.repeat_loop_prob:
-                    cut = choose_repeat_cut(
-                        rng,
-                        {"inside": inside, "before": before, "after": after},
-                        repeat_cut_weights,
-                        pool,
-                    )
+                    # Uniform over the combined before/entry/inside pool.  No category weights:
+                    # inside naturally dominates because a loop yields many more inside cuts.
+                    cut = rng.choice(neg_cuts)
                 else:
                     cut = rng.choice(pool)
                 pair = self_pair_row(example, generated, cut, continuation="human")

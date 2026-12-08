@@ -6,6 +6,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .venv-goct/
+.tmp/
 data/
 submit/
 
@@ -16,3 +17,8 @@ submit/
 # Private cluster runbook (credentials/paths); kept locally, never committed
 /docs/HPC.md
 scripts/hpc/*
+# Recipe entry points that must be versioned even though the rest of scripts/hpc is local.
+!scripts/hpc/select_census.py
+!scripts/hpc/selfsp_census250.sbatch
+!scripts/hpc/selfsp_train_next.sbatch
+!scripts/hpc/selfsp_eval_next.sbatch

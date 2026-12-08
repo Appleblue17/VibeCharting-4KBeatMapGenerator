@@ -154,10 +154,27 @@ def test_loop_cut_rows_have_before_inside_and_after():
 def test_loop_cut_rows_follow_the_human_break_not_a_fixed_repeat_count():
     # The model holds one chord for 20 rows; the human holds it for 16 then changes.  The old
     # 2-6-repeat cuts would target a continuation that is still the run, teaching the model to
-    # keep it.  With the human rows supplied, the cut lands where the human actually leaves.
+    # keep it.  With the human rows supplied, the cuts approach the point where the human leaves.
     rows = [(12, (0, 1, 2, 3))] * 20
     human = [(index * 12, (0, 1, 2, 3) if index < 16 else (0,)) for index in range(20)]
     cuts = loop_cut_rows(
         rows, min_identical=8, min_span=16, min_repeats=3,
         row_slots=[index * 12 for index in range(20)], human_rows=human)
-    assert cuts["inside"] == [15]
+    assert 9 in cuts["inside"]   # approach
+    assert 15 in cuts["inside"]  # the human break
+    assert 19 in cuts["inside"]  # recovery after looping too long
+    assert cuts["entry"] == []
+
+
+def test_loop_cut_rows_entry_after_first_row_when_human_breaks_immediately():
+    # Human leaves the chord immediately: the earliest correction is the entry cut after one row.
+    rows = [(12, (0, 1, 2, 3))] * 20
+    human = [(index * 12, (0, 1, 2, 3) if index == 0 else (0,)) for index in range(20)]
+    cuts = loop_cut_rows(
+        rows, min_identical=8, min_span=16, min_repeats=3,
+        row_slots=[index * 12 for index in range(20)], human_rows=human)
+    assert cuts["entry"] == [0]
+    assert 0 not in cuts["inside"]
+    # Human breaks immediately; later cuts are recovery states after over-looping.
+    assert 1 in cuts["inside"]
+    assert 6 in cuts["inside"]
