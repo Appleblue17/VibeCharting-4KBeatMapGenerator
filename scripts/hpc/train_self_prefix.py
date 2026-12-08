@@ -86,7 +86,8 @@ def load_teacher_examples(model, data_root, cache_dir, exclude_sets, limit, seed
                           msd_targets=None):
     """Whole-song teacher examples from the full corpus (held-out sets excluded)."""
     excluded = {s.strip() for s in str(exclude_sets or "").split(",") if s.strip()}
-    charts = [c for c in find_charts(Path(data_root)) if set_key(c[0]) not in excluded]
+    charts = [c for c in find_charts(Path(data_root), require_audio=False)
+              if set_key(c[0]) not in excluded]
     random.Random(seed).shuffle(charts)
     if limit:
         charts = charts[:limit]

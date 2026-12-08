@@ -28,14 +28,18 @@ def find_audio(folder: Path) -> Path:
     raise SystemExit("no audio file next to the .osu")
 
 
-def find_charts(root: Path):
-    """(folder, .osu, audio) for every sample folder that has both, in sorted order."""
+def find_charts(root: Path, *, require_audio: bool = True):
+    """(folder, .osu, audio) for every sample folder that has both, in sorted order.
+
+    ``require_audio=False`` keeps folders that only carry the chart and a cached mel, which is
+    enough for teacher-forced training. The audio entry is then ``None``.
+    """
     charts = []
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
         osu = sorted(folder.glob("*.osu"))
         audio = [f for f in sorted(folder.iterdir()) if f.suffix.lower() in AUDIO_EXT]
-        if osu and audio:
-            charts.append((folder, osu[0], audio[0]))
+        if osu and (audio or not require_audio):
+            charts.append((folder, osu[0], audio[0] if audio else None))
     return charts
 
 

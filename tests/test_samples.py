@@ -92,3 +92,12 @@ def test_find_charts_and_audio(tmp_path):
     charts = find_charts(tmp_path)
     assert [folder.name for folder, _, _ in charts] == ["111_1", "222_2"]
     assert find_audio(first).name == "a.mp3"
+
+
+def test_find_charts_can_skip_the_audio_requirement(tmp_path):
+    first = make_sample(tmp_path, "111_1")
+    (first / "a.mp3").unlink()
+    assert find_charts(tmp_path) == []
+    charts = find_charts(tmp_path, require_audio=False)
+    assert [folder.name for folder, _, _ in charts] == ["111_1"]
+    assert charts[0][2] is None
