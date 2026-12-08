@@ -44,7 +44,7 @@ from vc4k.timing import TimingSchedule
 from vc4k.train import batch_loss, build_model, resolve_device
 
 
-def build(ckpt_path: str, device: str):
+def build(ckpt_path: str, device: str, msd_dim: int = 0):
     checkpoint = torch.load(ckpt_path, map_location="cpu")
     config = checkpoint.get("config", {})
     state = checkpoint["state_dict"]
@@ -69,6 +69,7 @@ def build(ckpt_path: str, device: str):
         rope=config.get("rope", False),
         plan_window_bars=config.get("plan_window_bars", 0),
         plan_global_context=config.get("plan_global_context", False),
+        msd_dim=msd_dim,
     )
     load_state(model, state, allow_plan_migration=True)
     model.to(device)
@@ -81,7 +82,8 @@ EXCLUDE_SETS = ("1072867,1128596,1307846,1347618,1359424,1386965,1429714,1557840
                 "829383,928232")
 
 
-def load_teacher_examples(model, data_root, cache_dir, exclude_sets, limit, seed):
+def load_teacher_examples(model, data_root, cache_dir, exclude_sets, limit, seed,
+                          msd_targets=None):
     """Whole-song teacher examples from the full corpus (held-out sets excluded)."""
     excluded = {s.strip() for s in str(exclude_sets or "").split(",") if s.strip()}
     charts = [c for c in find_charts(Path(data_root)) if set_key(c[0]) not in excluded]
@@ -108,6 +110,12 @@ def load_teacher_examples(model, data_root, cache_dir, exclude_sets, limit, seed
             if len(example.head_ids) - 1 > model.max_tokens:
                 skipped += 1
                 continue
+            if msd_targets is not None:
+                target = msd_targets.get(folder.name)
+                if target is None:
+                    skipped += 1
+                    continue
+                example.msd = target
             examples.append(example)
         except Exception as error:
             skipped += 1
@@ -181,6 +189,12 @@ def main() -> int:
                              "cut instead of a random cut")
     parser.add_argument("--repeat-margin", type=float, default=1.0,
                         help="NLL margin between human and loop continuations")
+    parser.add_argument("--msd-targets", default=None,
+                        help="npz with songs[N] and msd[N,8] targets for the Etterna auxiliary head")
+    parser.add_argument("--msd-weight", type=float, default=0.0,
+                        help="weight of the MSD Huber loss; 0 disables the auxiliary head")
+    parser.add_argument("--msd-dim", type=int, default=8,
+                        help="width of the MSD head (8 for Etterna MSD)")
     parser.add_argument("--dry-run", action="store_true",
                         help="build examples and cut pools, print counts, then exit")
     parser.add_argument("--device", default="auto")
@@ -222,15 +236,35 @@ def main() -> int:
         parser.error("--repeat-min-identical must be >= 2")
     if args.repeat_margin < 0.0:
         parser.error("--repeat-margin must be >= 0")
+    if args.msd_weight < 0.0:
+        parser.error("--msd-weight must be >= 0")
+    if args.msd_weight > 0.0 and not args.msd_targets:
+        parser.error("--msd-targets is required when --msd-weight > 0")
+    if args.msd_targets and args.msd_dim < 1:
+        parser.error("--msd-dim must be >= 1 when MSD targets are supplied")
 
     device = resolve_device(args.device)
-    model, config = build(args.ckpt, device)
+    msd_dim = args.msd_dim if args.msd_targets else 0
+    model, config = build(args.ckpt, device, msd_dim=msd_dim)
     band = config.get("band", 16)
     enc_band = config.get("enc_band", 64)
     prefix_dir = Path(args.prefix_dir)
     songs = sorted(path.stem for path in prefix_dir.glob("*.npz"))
     if not songs:
         raise SystemExit("no generated prefixes in " + str(prefix_dir))
+    msd_targets = None
+    if args.msd_targets:
+        msd_data = np.load(args.msd_targets)
+        target_songs = [str(song) for song in msd_data["songs"]]
+        target_values = np.asarray(msd_data["msd"], dtype=np.float32)
+        if target_values.ndim != 2 or target_values.shape[1] != model.msd_dim:
+            raise SystemExit(
+                "MSD target shape {} does not match head width {}".format(
+                    target_values.shape, model.msd_dim))
+        msd_targets = {song: target_values[index].tolist()
+                       for index, song in enumerate(target_songs)}
+        print("MSD targets {} songs, dim {}".format(len(msd_targets), model.msd_dim),
+              flush=True)
     self_examples = {}
     for song in songs:
         folder = Path(args.data_root) / song
@@ -238,9 +272,12 @@ def main() -> int:
         beatmap = load(osu_path)
         schedule = TimingSchedule.from_beatmap(beatmap)
         mel = np.load(Path(args.cache) / (song + ".npy"))
-        self_examples[song] = whole_song_example(
+        example = whole_song_example(
             beatmap, schedule, mel, difficulty=read_difficulty(folder), window="audio",
             plan_window_bars=model.plan_window_bars)
+        if msd_targets is not None:
+            example.msd = msd_targets.get(song)
+        self_examples[song] = example
     songs = [song for song in songs if self_examples[song].n_bars >= 2]
     print("self-prefix songs", len(songs), flush=True)
 
@@ -327,12 +364,19 @@ def main() -> int:
     if args.teacher_data:
         teacher_examples = load_teacher_examples(
             model, args.teacher_data, args.teacher_cache or args.cache,
-            args.exclude_sets, args.teacher_limit, args.seed)
+            args.exclude_sets, args.teacher_limit, args.seed, msd_targets=msd_targets)
         if not teacher_examples:
             raise SystemExit("no teacher examples loaded")
     else:
         teacher_examples = list(self_examples.values())
         print("teacher songs", len(teacher_examples), "(prefix set)", flush=True)
+
+    if args.msd_weight > 0.0:
+        missing = [index for index, example in enumerate(teacher_examples)
+                   if example.msd is None]
+        if missing:
+            raise SystemExit(
+                "{} teacher examples have no MSD target".format(len(missing)))
 
     frozen_prefixes = ()
     if args.freeze_encoder:
@@ -393,7 +437,10 @@ def main() -> int:
                                 "self_prefix_repeat_min_identical": args.repeat_min_identical,
                                 "self_prefix_repeat_margin": args.repeat_margin,
                                 "self_prefix_repeat_song_prob": args.repeat_song_prob,
-                                "self_prefix_repeat_loop_prob": args.repeat_loop_prob}
+                                "self_prefix_repeat_loop_prob": args.repeat_loop_prob,
+                                "msd_dim": model.msd_dim,
+                                "msd_weight": args.msd_weight,
+                                "msd_targets": Path(args.msd_targets).name if args.msd_targets else None}
         torch.save(checkpoint, path)
         print("saved", path, flush=True)
 
@@ -457,7 +504,8 @@ def main() -> int:
             else:
                 example = rng.choice(teacher_examples)
                 loss, _, _ = batch_loss(
-                    model, example, device, band=band, enc_band=enc_band, **plan_kwargs)
+                    model, example, device, band=band, enc_band=enc_band,
+                    msd_weight=args.msd_weight, msd_target=example.msd, **plan_kwargs)
             (loss / args.accum).backward()
             total += float(loss.detach()) / args.accum
             used += 1

@@ -51,6 +51,7 @@ class Example:
     bar_activity: list[int] | None = None  # non-none key states per content bar (aux density target)
     bar_onset_prior: list | None = None  # per-bar onset distribution over slots (output-side prior)
     plan_profile: list[list[float]] | None = None  # per-window (rows/bar, cells/row, hold frac), normalised
+    msd: list[float] | None = None  # optional chart-level Etterna MSD target for the aux head
 
 
 def tokens_by_bar(tokens, first_bar: int) -> dict[int, list[Token]]:

@@ -318,6 +318,8 @@ def batch_loss(
     chord_weight: float = 0.0,
     jack_weight: float = 0.0,
     tail_weight: float = 0.0,
+    msd_weight: float = 0.0,
+    msd_target=None,
     plan_weight: float = 0.0,
     plan_teacher_prob: float = 1.0,
     plan_dropout: float = 0.0,
@@ -360,6 +362,17 @@ def batch_loss(
         mel, difficulty, enc_band=enc_band, meter=example.meter,
         bar_slots=example.bar_slots, return_bar_summaries=True,
     )
+    msd_loss = torch.zeros((), device=device)
+    if msd_weight:
+        if msd_target is None:
+            raise ValueError("msd_weight > 0 but no msd_target was supplied")
+        target = torch.as_tensor(msd_target, dtype=torch.float32, device=device).view(1, -1)
+        prediction = model.predict_msd(memory)
+        if prediction.shape != target.shape:
+            raise ValueError(
+                "MSD target shape {} does not match head output {}".format(
+                    tuple(target.shape), tuple(prediction.shape)))
+        msd_loss = F.huber_loss(prediction, target, delta=1.0)
     # Windowed plan (v4a): regress the profile from the pooled memory, then condition the decoder
     # on the gold profile (teacher) or the prediction. Plan dropout zeroes the vector so the
     # audio-only path survives; the projection is zero-initialised, so this is a no-op at step 0.
@@ -515,11 +528,13 @@ def batch_loss(
     total = (head_loss + state_loss + aux_weight * density_loss
              + align_weight * align_loss + onset_weight * onset_loss
              + chord_weight * chord_loss + jack_weight * jack_loss
-             + tail_weight * tail_loss + plan_weight * plan_loss
+             + tail_weight * tail_loss + msd_weight * msd_loss
+             + plan_weight * plan_loss
              + match_weight * match_loss + plan_level_weight * plan_level)
     if return_parts:
         parts = {"plan": float(plan_loss.detach()), "windows": plan_windows,
-                 "match": float(match_loss.detach()), "level": float(plan_level.detach())}
+                 "match": float(match_loss.detach()), "level": float(plan_level.detach()),
+                 "msd": float(msd_loss.detach())}
         return total, float(head_loss.detach()), float(state_loss.detach()), parts
     return total, float(head_loss.detach()), float(state_loss.detach())
 
@@ -582,6 +597,7 @@ def build_model(
     rope: bool = False,
     plan_window_bars: int = 0,
     plan_global_context: bool = False,
+    msd_dim: int = 0,
 ) -> VC4KModel:
     if model_version == "v2":
         from .v2 import V2Model
@@ -593,7 +609,7 @@ def build_model(
             difficulty_in_decoder=difficulty_in_decoder, head_mode=head_mode,
             state_head=state_head, cross_band=cross_band, time_embed=time_embed, rope=rope,
             plan_window_bars=plan_window_bars,
-            plan_global_context=plan_global_context)
+            plan_global_context=plan_global_context, msd_dim=msd_dim)
     return VC4KModel(
         n_mels=n_mels,
         d_model=d_model,
@@ -615,6 +631,7 @@ def build_model(
         rope=rope,
         plan_window_bars=plan_window_bars,
         plan_global_context=plan_global_context,
+        msd_dim=msd_dim,
     )
 
 
@@ -744,4 +761,3 @@ def mean_loss(model: VC4KModel, examples, *, band=None, enc_band=None, device: s
     if was_training:
         model.train()
     return sum(losses) / len(losses) if losses else 0.0
-

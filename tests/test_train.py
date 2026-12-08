@@ -633,6 +633,25 @@ def test_batch_loss_with_tail_weight_backpropagates():
     assert torch.isfinite(model.state_out.weight.grad).all()
 
 
+def test_msd_head_predicts_and_backpropagates():
+    model = build_model(
+        d_model=32, nhead=2, enc_layers=1, dec_layers=1, model_version="v2",
+        max_bars=16, max_audio_tokens=128, max_tokens=128, msd_dim=8)
+    memory = torch.randn(2, 12, 32)
+    prediction = model.predict_msd(memory)
+    assert prediction.shape == (2, 8)
+    prediction.sum().backward()
+    assert model.msd_out[0].weight.grad is not None
+
+
+def test_model_without_msd_head_rejects_predict_msd():
+    model = build_model(d_model=32, nhead=2, enc_layers=1, dec_layers=1,
+                        model_version="v2", max_bars=16, max_audio_tokens=128,
+                        max_tokens=128)
+    with pytest.raises(RuntimeError, match="without an MSD head"):
+        model.predict_msd(torch.randn(1, 12, 32))
+
+
 def test_evaluate_examples_samples_by_default():
     """The F1 report must be measured under sampling, not greedy (greedy is a fixed template)."""
     import argparse
@@ -671,4 +690,3 @@ def test_evaluate_examples_samples_by_default():
     module.evaluate_examples(model, [example], args, count=1)
     assert [call["temperature"] for call in calls] == [0.0, 1.0]
     assert calls[0]["seed"] == 0
-

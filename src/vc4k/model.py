@@ -286,6 +286,10 @@ def load_state(model, state, *, allow_state_head: bool = False,
     missing, unexpected = model.load_state_dict(state, strict=False)
     allowed_missing = {"bar_count_out.weight", "bar_count_out.bias"}
     allowed_unexpected = set()
+    # The MSD auxiliary head is a training-only addition. Old checkpoints do not have it, and a
+    # model built without it must still load a checkpoint that does.
+    allowed_missing |= {k for k in model.state_dict() if k.startswith("msd_out.")}
+    allowed_unexpected |= {k for k in state if k.startswith("msd_out.")}
     if allow_state_head:
         allowed_missing |= {"state_out.weight", "state_out.bias",
                             "state_joint_out.weight", "state_joint_out.bias"}
@@ -373,6 +377,7 @@ class VC4KModel(nn.Module):
         rope: bool = False,
         plan_window_bars: int = 0,
         plan_global_context: bool = False,
+        msd_dim: int = 0,
     ):
         super().__init__()
         if attention not in ("banded", "dense"):
@@ -470,7 +475,24 @@ class VC4KModel(nn.Module):
         # added, so it cannot read the bar index instead of the audio). This forces the encoder
         # to represent *where the music is active*, which cross-attention can then use.
         self.bar_count_out = nn.Linear(d_model, 1)
+        # Optional Etterna-MSD auxiliary head. It reads pooled encoder memory and is only used
+        # by the training loss; generation never evaluates it. msd_dim=0 keeps every pre-MSD
+        # checkpoint byte-compatible.
+        self.msd_dim = int(msd_dim)
+        if self.msd_dim:
+            self.msd_out = nn.Sequential(
+                nn.LayerNorm(d_model),
+                nn.Linear(d_model, d_model),
+                nn.GELU(),
+                nn.Linear(d_model, self.msd_dim),
+            )
         self.difficulty_in_decoder = difficulty_in_decoder
+
+    def predict_msd(self, memory: torch.Tensor) -> torch.Tensor:
+        """Predict the chart-level Etterna MSD vector from pooled encoder memory."""
+        if not self.msd_dim:
+            raise RuntimeError("predict_msd called on a model without an MSD head")
+        return self.msd_out(memory.mean(dim=1))
 
     def _state_input(self, state_in: torch.Tensor) -> torch.Tensor:
         """Column-resolved embedding of a row's four key states.
