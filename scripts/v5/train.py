@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from vc4k.dataset import whole_song_example
 from vc4k.osu import load
-from vc4k.samples import find_charts, parse_stem_strides, read_difficulty
+from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.timing import TimingSchedule
 from vc4k.train import resolve_device
 from vc4k.v5 import V5Model, alignment_weight, load_v2_backbone, v5_batch_loss
@@ -41,6 +41,8 @@ def load_style_targets(path: str | None):
 
 def load_examples(args, device: str, conv_stride: int, max_audio_tokens: int):
     charts = find_charts(Path(args.data_root), require_audio=False)
+    excluded = {part for part in (args.exclude_sets or "").split(",") if part}
+    charts = [chart for chart in charts if set_key(chart[0]) not in excluded]
     random.Random(args.seed).shuffle(charts)
     if args.limit:
         charts = charts[: args.limit]
@@ -106,6 +108,8 @@ def main() -> int:
     parser.add_argument("--data-root", default="data/vc4k/samples")
     parser.add_argument("--cache", default="data/vc4k/mel")
     parser.add_argument("--style-targets", default=None)
+    parser.add_argument("--exclude-sets", default=None,
+                        help="comma-separated beatmapset ids to hold out")
     parser.add_argument("--init-ckpt", default=None)
     parser.add_argument("--out", required=True)
     parser.add_argument("--limit", type=int, default=0)
