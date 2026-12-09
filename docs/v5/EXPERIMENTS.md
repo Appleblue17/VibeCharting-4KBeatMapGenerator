@@ -360,9 +360,9 @@ v4 的 `selfsp_formal_rep.sbatch` 用过 `--self-cuts 6 --repeat-weight 0.2`，�
 | jack r | 0.781 | 0.709 |
 | min_gap r | 0.791 | **0.900** |
 
-初步判断：Stage2 把 rows/bar 和 hold 的 tracking 拉高了一些，但 cells/row 在 mid 曲上反而变差，
-dense 曲的 cells/row / hold 也低于 Stage1。按 G2 的“produced/plan tracking 必须接近 1.0”，
-Stage2 目前不能直接算通过；需要 15 首同条件审计确认 star / `ident_run` 是否也退化。
+逐窗口相关系数有升有降：mid 曲 cells/row 变差，dense 曲 cells/row / hold 低于 Stage1。
+但 G2 的“produced/plan tracking”看的是水平比，不是逐窗口相关；Stage2 的 rows/cells
+水平比在 mid 为 1.03/1.07，dense 为 1.00/0.96，已接近 1。最终判定见 10.4。
 
 ### 10.3 G2 审计
 
