@@ -604,3 +604,40 @@ Stage2 policy 自己生成的 prefix 已经带有严重 jack；DAgger 在这些�
 
 结论：**Stage 2 不需要延长，保留 step1000 的 `v5_stage2.pt`。**
 继续微调会破坏已有的 hold/jack 平衡；下一步应转去做 Stage 2 的 style sweep，而不是加步数。
+## 15. Stage 2 style sweep
+
+固定 `v5_stage2.pt`，曲目 `2166237_4570038`，seed 0/1，`cfg_scale` 分别 1.0 / 2.0；
+Jumpstream / JackSpeed / Chordjack 从 -2 扫到 +2。
+
+### 15.1 cfg=1.0
+
+`+2 - (-2)` 的 per-seed delta：
+
+| dim | seed | cells/row | chord | hold |
+|---|---:|---:|---:|---:|
+| Jumpstream | 0 | +0.074 | +0.089 | +0.025 |
+| Jumpstream | 1 | +0.108 | +0.104 | -0.038 |
+| JackSpeed | 0 | -0.104 | -0.111 | +0.012 |
+| JackSpeed | 1 | -0.297 | -0.293 | +0.198 |
+| Chordjack | 0 | -0.043 | -0.047 | +0.132 |
+| Chordjack | 1 | -0.165 | -0.165 | +0.015 |
+
+### 15.2 cfg=2.0
+
+| dim | seed | cells/row | chord | hold |
+|---|---:|---:|---:|---:|
+| Jumpstream | 0 | +0.073 | +0.076 | +0.062 |
+| Jumpstream | 1 | +0.181 | +0.181 | +0.034 |
+| JackSpeed | 0 | -0.151 | -0.147 | +0.047 |
+| JackSpeed | 1 | -0.068 | -0.065 | -0.003 |
+| Chordjack | 0 | -0.028 | -0.030 | +0.093 |
+| Chordjack | 1 | +0.081 | +0.083 | +0.020 |
+
+### 15.3 结论
+
+- **Jumpstream**：两个 seed、两个 cfg 下 cells/row 和 chord 都上升，方向稳定正确；
+- **JackSpeed**：两个 seed、两个 cfg 下 cells/row 和 chord 都下降，符合“更多单键 jack、更少和弦”的预期；
+  当前这张谱本身 jack 很稀疏，直接 jack rate 接近 0，方向主要由 chord/density 推断；
+- **Chordjack**：cfg1 两个 seed 都下降，cfg2 一个下降一个上升，方向仍不稳定，不合格。
+
+产品判断：Stage 2 的 style 控制**部分可用**，Jumpstream 已可演示，Chordjack 还不能承诺。
