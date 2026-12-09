@@ -167,6 +167,15 @@ def main() -> int:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     generator = torch.Generator(device="cpu").manual_seed(args.seed)
     config = {key: value for key, value in vars(args).items() if key != "out"}
+    # Persist architecture values inherited from the warm-start checkpoint. Without this a
+    # resumed/generated model can rebuild the wrong stem/position encoding.
+    if args.init_ckpt:
+        init_ckpt = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+        init_cfg = init_ckpt.get("config", {})
+        for key in ("stem_strides", "rope", "attention", "state_head", "time_embed"):
+            if init_cfg.get(key) is not None:
+                config[key] = init_cfg[key]
+        config["max_bars"] = init_ckpt["state_dict"]["bar_pos.weight"].shape[0]
     config["model_version"] = "v5"
     config["style_dims"] = 7
     config["window_channels"] = 6

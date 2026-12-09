@@ -46,17 +46,26 @@ def build_model(ckpt: str, device: str):
     checkpoint = torch.load(ckpt, map_location="cpu", weights_only=False)
     config = checkpoint.get("config", {})
     state = checkpoint["state_dict"]
+    stem_strides = parse_stem_strides(config.get("stem_strides"))
+    # v4/v5 checkpoints written before stem_strides was persisted still carry the four-block
+    # (1,2,2,2) ConvNeXt stem; infer it from the state dict so old checkpoints stay loadable.
+    if stem_strides is None and "stem.net.3.conv.weight" in state:
+        stem_strides = (1, 2, 2, 2)
+    # Likewise, pre-fix checkpoints omit rope; no learned position table means RoPE was used.
+    rope = config.get("rope")
+    if rope is None:
+        rope = "enc_pos.weight" not in state
     model = V5Model(
         n_mels=80, d_model=config.get("d_model", 256), nhead=4,
         enc_layers=config.get("layers", 6), dec_layers=config.get("layers", 6),
         conv_stride=config.get("conv_stride", 8),
-        stem_strides=parse_stem_strides(config.get("stem_strides")),
+        stem_strides=stem_strides,
         dropout=0.0, max_bars=state["bar_pos.weight"].shape[0],
         max_audio_tokens=(state["enc_pos.weight"].shape[0] if "enc_pos.weight" in state
                           else config.get("max_audio_tokens", 16384)),
         max_tokens=(state["dec_pos.weight"].shape[0] if "dec_pos.weight" in state
                     else config.get("max_tokens", 16384)),
-        cross_band=config.get("cross_band", 128), rope=config.get("rope", False),
+        cross_band=config.get("cross_band", 128), rope=bool(rope),
         state_head="joint", time_embed=True, plan_window_bars=0,
         window_bars=config.get("window_bars", 8),
         window_channels=config.get("window_channels", 6),
