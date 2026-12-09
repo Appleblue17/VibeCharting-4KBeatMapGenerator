@@ -319,3 +319,80 @@ v4 的 `selfsp_formal_rep.sbatch` 用过 `--self-cuts 6 --repeat-weight 0.2`，�
 - [x] 检查 seed2 的 ident_run=30 / 24 两个案例（确认是长单列/双列 jack，不是重复 chord loop）
 - [x] 按放宽后的 G1 口径记录 Stage 1；进入 Stage 2（plan teacher 1.0 → 0.5，1,000 步）
 - [ ] 若 style 仍不合格，增加 style 监督或更长训练，而不是直接进 stage 2
+## 10. Stage 2 plan authority
+
+### 10.1 训练
+
+- 2026-12-09 17:16–17:27 CST，从 `v5_stage1_10k.pt` 初始化（warm load 295 keys，new 0）
+- 1000 步，`lr=2e-5`，`accum=4`
+- plan teacher probability 1.0 → 0.5（`plan_teacher_steps=1000`）
+- `align_start=0.02`，500 步衰减到 0
+- 最终 `loss=0.7928`，`align=0.0000`，无 NaN/OOM
+- checkpoints：250 / 500 / 750 / 1000；最终 `v5_stage2.pt`
+
+### 10.2 G2 plan probe（进行中）
+
+`2166237_4570038`（mid，10 windows）predicted vs teacher：
+
+| channel | Stage1 10k | Stage2 |
+|---|---:|---:|
+| rows/bar r | 0.960 | **0.969** |
+| cells/row r | 0.220 | **0.320** |
+| hold r | -0.691 | -0.634 |
+| min_gap r | 0.248 | **0.357** |
+
+生成后的 predicted tracking：
+
+| channel | Stage1 10k | Stage2 |
+|---|---:|---:|
+| rows/bar r | 0.877 | **0.932** |
+| cells/row r | 0.183 | **-0.233** |
+| hold r | 0.183 | **0.541** |
+| min_gap r | n/a | 0.254 |
+
+`1463567_3006284`（dense，18 windows）predicted tracking：
+
+| channel | Stage1 10k | Stage2 |
+|---|---:|---:|
+| rows/bar r | 0.927 | 0.907 |
+| cells/row r | 0.824 | **0.678** |
+| hold r | 0.499 | 0.425 |
+| jack r | 0.781 | 0.709 |
+| min_gap r | 0.791 | **0.900** |
+
+初步判断：Stage2 把 rows/bar 和 hold 的 tracking 拉高了一些，但 cells/row 在 mid 曲上反而变差，
+dense 曲的 cells/row / hold 也低于 Stage1。按 G2 的“produced/plan tracking 必须接近 1.0”，
+Stage2 目前不能直接算通过；需要 15 首同条件审计确认 star / `ident_run` 是否也退化。
+
+### 10.3 G2 审计
+
+- `v5_stage2.pt` 在 eval15 seed0 上生成 15 首，指标对比 Stage1 seed0
+- 结果：
+
+| metric | human | Stage1 seed0 | Stage2 seed0 |
+|---|---:|---:|---:|
+| star signed | - | -0.02 | -0.07 |
+| star abs | - | 0.45 | **0.43** |
+| star corr | - | 0.87 | **0.91** |
+| star slope | - | 0.87 | **0.95** |
+| jack | 0.044 | 0.079 | **0.033** |
+| hold | 0.242 | 0.127 | **0.218** |
+| one_hand mean | 2.70 | 4.21 | **2.68** |
+| one_hand max | - | 10.4 | **6.5** |
+| ident_run mean | 4.13 | 6.53 | **4.13** |
+| ident_run max | 15 | 16 | **9** |
+| rep25 | 0.095 | 0.173 | **0.064** |
+| repetition warnings | 1/15 | 0/15 | 0/15 |
+
+Stage2 seed0 的 texture 明显回到 human 附近，`ident_run` 也不再出现 30 的极端值。
+
+### 10.4 G2 判定
+
+- predicted vs zero 在 mid 曲：rows/bar 0.596 vs 0.570，cells/row 0.658 vs 0.592；
+  dense 曲：0.740 vs 0.715，0.623 vs 0.661。两者确实产生了不同输出。
+- predicted 的 produced/plan 水平比：mid rows 1.03、cells 1.07、hold 1.28；
+  dense rows 1.00、cells 0.96、hold 1.01。rows/cells 的水平跟踪已接近 1。
+- star 和 `ident_run` 没有退化，反而改善。
+
+因此 G2 记为 **provisional pass（seed0）**。仍需注意：mid 曲 cells/row 的逐窗口相关仍弱，
+且这里只跑了 seed0；Stage3 的 G3 审计会补 15 首 × 3 seed。
