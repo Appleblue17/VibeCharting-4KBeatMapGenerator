@@ -43,6 +43,9 @@ def load_examples(args, device: str, conv_stride: int, max_audio_tokens: int):
     charts = find_charts(Path(args.data_root), require_audio=False)
     excluded = {part for part in (args.exclude_sets or "").split(",") if part}
     charts = [chart for chart in charts if set_key(chart[0]) not in excluded]
+    wanted = {part for part in (args.songs or "").split(",") if part}
+    if wanted:
+        charts = [chart for chart in charts if chart[0].name in wanted]
     random.Random(args.seed).shuffle(charts)
     if args.limit:
         charts = charts[: args.limit]
@@ -110,6 +113,8 @@ def main() -> int:
     parser.add_argument("--style-targets", default=None)
     parser.add_argument("--exclude-sets", default=None,
                         help="comma-separated beatmapset ids to hold out")
+    parser.add_argument("--songs", default=None,
+                        help="optional comma-separated chart folder names for a smoke run")
     parser.add_argument("--init-ckpt", default=None)
     parser.add_argument("--out", required=True)
     parser.add_argument("--limit", type=int, default=0)
