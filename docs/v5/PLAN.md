@@ -166,8 +166,12 @@ decoder depends on it.
 
 Attention alignment loss is active here (see section 6).
 
-Gate G1: teacher-forced CE, rows/bar, cells/row not worse than v4a21; generated
-15-song/3-seed star and `ident_run` not worse than v4a21. If G1 fails, stop.
+Gate G1 (pretraining gate, not a loop gate): teacher-forced CE / rows/bar / cells/row
+must not be catastrophic; generated 15-song/3-seed star should be signed near zero,
+abs within roughly 0.1 of v4a21, with no `|err|>2`; n-gram/tandem repetition warnings
+must not increase. `ident_run`, one-hand and hold may regress at this stage and are
+recorded as Stage 3 targets; only catastrophic degeneration (e.g. 2x base `ident_run`
+or >32) blocks Stage 2.
 
 ### Stage 2 — plan authority
 

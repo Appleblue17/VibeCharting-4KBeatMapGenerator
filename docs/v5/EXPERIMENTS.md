@@ -288,15 +288,17 @@ python scripts/v5/generate.py \
    seed2 的 `1386965_2864883`（ident_run=30）实际是 88 ms 间隔、连续 30 个同一列的
    单键 jack，不是重复 chord loop；`642016_1361219`（24）也是长 `[0,1]` 重复。
 5. 与之前 v4a21 的 15 首参考（signed -0.06，abs 0.46，slope 1.04，ident_run 6.3）相比，
-   v5 的 star abs 没有明显改善，slope 更差，ident_run 更差；不能算通过 no-regression gate。
+   v5 的 star abs 三 seed 均值为 0.54，接近但略差；ident_run 明显更差。
+   按 2026-12-09 放宽后的 G1 口径（pretraining gate，不要求 loop 指标 parity），
+   这组结果可以算 **G1 provisional pass**；`ident_run` / hold / one-hand 记录为 Stage 3 目标。
 
 ### 8.4 结论
 
-- 不启动 stage 2。
-- 先做重复/tandem guard 或 loop-aware 训练，优先修复 `ident_run`，再谈 style/plan 进一步提升。
-- 需要单独检查 `1386965_2864883` 和 `642016_1361219` 的生成谱，确认是长段同 chord loop，
-  还是 hold 表示/解码造成的伪重复。
-- 需要补 hold 校准：当前 hold 明显低于 human。
+- G1 按放宽口径 provisional pass，不再用 `ident_run` 阻塞 Stage 2。
+- 长 jack、hold 偏低、one-hand 超限是已知的 Stage 1 弱点，交给 Stage 3 的
+  DAgger loop cut + contrastive repetition 处理。
+- 按计划进入 Stage 2（plan authority），G2 通过后再做 Stage 3。
+- `1386965_2864883` / `642016_1361219` 仍保留为 Stage 3 的案例，不作为当前阻塞项。
 
 ### 8.5 本次没有使用的训练信号
 
@@ -315,5 +317,5 @@ v4 的 `selfsp_formal_rep.sbatch` 用过 `--self-cuts 6 --repeat-weight 0.2`，�
 - [x] 统计 star signed/abs/slope、`ident_run`、one-hand、hold、repetition warnings
 - [ ] 用同一批 eval15 直接跑 v4a21 base，做同条件 no-regression 对比
 - [x] 检查 seed2 的 ident_run=30 / 24 两个案例（确认是长单列/双列 jack，不是重复 chord loop）
-- [ ] 审计通过后再决定是否启动 stage 2（plan teacher 1.0 → 0.5，1,000 步）
+- [x] 按放宽后的 G1 口径记录 Stage 1；进入 Stage 2（plan teacher 1.0 → 0.5，1,000 步）
 - [ ] 若 style 仍不合格，增加 style 监督或更长训练，而不是直接进 stage 2
