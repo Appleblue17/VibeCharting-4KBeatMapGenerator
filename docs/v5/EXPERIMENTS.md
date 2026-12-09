@@ -412,6 +412,9 @@ Stage2 seed0 的 texture 明显回到 human 附近，`ident_run` 也不再出现
   - teacher 半保留 v5 style dropout 和 plan 条件。
 - 测试：`tests/test_v5.py` 12 passed。
 
+与完整 PLAN 的差距：self-prefix 半的 `style=None`，没有 style 条件；没有做显式 CFG
+unconditional-branch 训练；teacher 子集是 1,200 首而不是全量。
+
 ### 11.2 第一次 Stage 3 的规模
 
 - prefix pool：60 首训练曲（4 shards 生成），611 个候选 cut；
@@ -530,7 +533,21 @@ contrast 不是唯一原因。
 - 不是 contrast loss 单独造成；
 - 不是 4k 步数单独造成；
 - 不是单纯 lr 太高；
-- hold 头对 Stage3 的 continuation 分布/微调非常敏感，可能在 self-prefix 数据上发生了
-  state/hold 分布塌缩；需要检查 teacher-forced hold marginal，或冻结/正则 hold 相关参数。
+- teacher-forced hold marginal 没有明显变化（见 13.6），所以不是 hold 头被直接抹掉；
+  generation 的 hold 下降更可能是 loop/density 退化后的次生现象。
+
+### 13.6 teacher-forced hold marginal
+
+在 hold 较高的训练曲 `1986830_4127622` 上，用 human prefix 做 teacher-forced forward，
+统计每个 note 的 predicted hold marginal：
+
+| checkpoint | actual hold/note | predicted hold/note |
+|---|---:|---:|
+| Stage2 | 0.087 | 0.284 |
+| Stage3 lr2e-6 | 0.087 | 0.281 |
+
+state head 的 hold marginal 基本没变，因此 Stage3 生成谱的 hold 崩溃不是 state 头被直接训练坏，
+而是生成过程进入无 hold 的 loop/jack 模式后的结果。下一步应优先查 DAgger 为什么让 loop/jack
+分布恶化，而不是只修 hold loss。
 
 当前仍以 `v5_stage2.pt` 为最好可用模型，Stage3 相关 checkpoint 仅保留作诊断。
