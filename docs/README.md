@@ -9,6 +9,7 @@ research state.
 | [ARCHITECTURE.md](ARCHITECTURE.md) | current v3 model, tokenizer, training, inference |
 | [TOKENIZER.md](TOKENIZER.md) | grid, rows, key states, plan channels |
 | [PLAN.md](PLAN.md) | clean v3 + plan head; next experiment and gates |
+| [v5/PLAN.md](v5/PLAN.md) | style-conditioned + window-plan v5 architecture, training stages, gates |
 | [ISSUE-V4.md](ISSUE-V4.md) | what was tried in v4 and why the coupling failed |
 | [EVALUATION.md](EVALUATION.md) | 30-song numbers and plan/DAgger diagnostics |
 | [ISSUE-RECORD.md](ISSUE-RECORD.md) | historical v1-v3 issues and resolutions |
@@ -20,4 +21,3 @@ research state.
 
 `archive/` holds retired v1/v2 configs and scripts. `goct/` is the old Stage 0 reproduction and is
 not part of the current model.
-
