@@ -440,3 +440,39 @@ Stage2 seed0 的 texture 明显回到 human 附近，`ident_run` 也不再出现
 1. 15 首 × 3 seed star/abs/slope
 2. `ident_run` / one-hand / hold / rep25
 3. 30-song audit 只在 G3 通过后考虑
+## 12. G3 审计结果：未通过
+
+Stage3 完成后在 eval15 上生成 15 首 × 3 seed：
+
+| 指标 | human | Stage2 seed0 | Stage3 seed0 | Stage3 seed1 | Stage3 seed2 |
+|---|---:|---:|---:|---:|---:|
+| star signed | - | -0.07 | +0.11 | -0.14 | -0.13 |
+| star abs | - | 0.43 | 0.64 | 0.52 | 0.38 |
+| star slope | - | 0.95 | 0.89 | 0.91 | 0.69 |
+| \|err\|>2 | - | 0/15 | 1/15 | 0/15 | 0/15 |
+| hold | 0.242 | 0.218 | **0.054** | **0.056** | **0.041** |
+| ident_run mean | 4.13 | 4.13 | 8.93 | 5.33 | 6.73 |
+| ident_run max | 15 | 9 | 25 | 13 | 31 |
+| ident_run>=8 | 1/15 | 1/15 | 7/15 | 2/15 | 3/15 |
+| one_hand max | - | 6.5 | 16.5 | 32.8 | 10.5 |
+| rep25 | 0.095 | 0.064 | 0.142 | 0.070 | 0.125 |
+| repetition warnings | 1/15 | 0/15 | 0/15 | 1/15 | 1/15 |
+
+结论：**G3 未通过，而且比 Stage2 明显退化。**
+
+最严重的是 hold fraction 从 Stage2 的 0.218 掉到 0.04–0.06，三个 seed 一致；
+同时 ident_run 和 one-hand 变差，seed0 还出现了 1 个 >2 星的错误。
+
+可能原因：
+
+- prefix pool 只有 60 首，self-prefix 分布过窄；
+- 4,000 步在 1,200 首 teacher 子集上偏多，可能过拟合；
+- `repeat` loss 后段已降到 0，contrast 信号消失，但 self-prefix CE 仍在继续；
+- self-prefix 半没有显式 hold/plan 正则，hold 头可能在 own-prefix 分布上退化。
+
+当前处理：
+
+- **保留 `v5_stage2.pt` 作为当前最好 checkpoint，不回退到 `v5_stage3.pt`**；
+- 不跑 30 首审计；
+- 重新设计 Stage3 前先做小规模对照（更多 prefix、较少步数、较低 lr、逐步监控 hold），
+  不直接把这次 4k 步配置再放大。
