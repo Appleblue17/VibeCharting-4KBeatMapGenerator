@@ -6,6 +6,8 @@ stage-1 teacher-forced trainer, v5 generation CLI, and CPU smoke test are in `sc
 Style CFG is implemented for cached decoding; not yet wired: full corpus/stage orchestration
 and the v5 evaluation pipeline.
 
+Experimental results and reproduction commands: [`EXPERIMENTS.md`](EXPERIMENTS.md).
+
 ## 1. Goal
 
 v5 has two user-facing controls and one internal control:
