@@ -581,3 +581,26 @@ Stage2 policy 自己生成的 prefix 已经带有严重 jack；DAgger 在这些�
 - 或在生成 prefix 时加严格 jack guard，再重跑小规模 Stage3。
 
 当前仍以 `v5_stage2.pt` 为最好可用模型，Stage3 相关 checkpoint 仅保留作诊断。
+## 14. Stage 2 延长训练扫描（1k → 2k）
+
+从 `v5_stage2.pt`（step 1000）全量 resume，再训练 1,000 步；
+`lr=2e-5`，plan teacher 固定 0.5（step > 1000 后 schedule 已饱和），align=0。
+在 eval15 seed0 上比较 step1250 / 1500 / 1750 / 2000。
+
+| checkpoint | signed | abs | slope | \|err\|>2 | hold | ident mean | ident max | one_hand max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000（baseline） | -0.07 | **0.43** | **0.95** | 0 | **0.218** | **4.13** | **9** | **6.5** |
+| 1250 | +0.25 | 0.62 | 1.08 | 0 | 0.139 | 5.53 | 22 | 6.0 |
+| 1500 | +0.47 | 0.75 | 1.11 | 1 | 0.169 | 5.40 | 23 | 5.0 |
+| 1750 | +0.13 | 0.43 | 1.05 | 0 | 0.146 | 7.60 | **31** | 17.7 |
+| 2000 | +0.25 | 0.77 | 1.25 | 2 | 0.115 | 4.73 | 16 | 6.7 |
+
+规律：
+
+- 1000 步仍是综合最好：abs 0.43、hold 0.218、ident max 9、one-hand max 6.5；
+- 继续训练后 signed 变正（整体偏难），abs 变差；
+- 1250–1750 的 jack/ident/one-hand 明显变差，1750 出现 ident_run=31、one-hand=17.7；
+- 2000 的 star slope 变大，但 signed +0.25、abs 0.77，且有 2 个 >2 星错误。
+
+结论：**Stage 2 不需要延长，保留 step1000 的 `v5_stage2.pt`。**
+继续微调会破坏已有的 hold/jack 平衡；下一步应转去做 Stage 2 的 style sweep，而不是加步数。
