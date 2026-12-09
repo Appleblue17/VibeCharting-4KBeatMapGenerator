@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from vc4k.dataset import whole_song_example
+from vc4k.model import load_state
 from vc4k.osu import load
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.timing import TimingSchedule
@@ -84,9 +85,10 @@ def build_model(args):
         window_channels=6, window_layers=args.window_layers, max_windows=args.max_windows,
         style_dims=7,
     )
+    source = args.resume or args.init_ckpt
     init = None
-    if args.init_ckpt:
-        init = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+    if source:
+        init = torch.load(source, map_location="cpu", weights_only=False)
         cfg = init.get("config", {})
         kwargs.update(
             d_model=cfg.get("d_model", 256), nhead=4,
@@ -106,8 +108,12 @@ def build_model(args):
         )
     model = V5Model(**kwargs)
     if init is not None:
-        report = load_v2_backbone(model, init["state_dict"])
-        print("warm start loaded", report["loaded"], "new", len(report["new"]), flush=True)
+        if args.resume:
+            load_state(model, init["state_dict"])
+            print("resumed full state at step", init.get("step"), flush=True)
+        else:
+            report = load_v2_backbone(model, init["state_dict"])
+            print("warm start loaded", report["loaded"], "new", len(report["new"]), flush=True)
     return model
 
 
@@ -121,6 +127,8 @@ def main() -> int:
     parser.add_argument("--songs", default=None,
                         help="optional comma-separated chart folder names for a smoke run")
     parser.add_argument("--init-ckpt", default=None)
+    parser.add_argument("--resume", default=None,
+                        help="full v5 checkpoint to resume from; --steps is the total target step")
     parser.add_argument("--out", required=True)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--steps", type=int, default=1000)
@@ -161,6 +169,11 @@ def main() -> int:
     random.seed(args.seed)
     np.random.seed(args.seed)
     device = resolve_device(args.device)
+    start_step = 0
+    if args.resume:
+        start_step = int(torch.load(args.resume, map_location="cpu", weights_only=False).get("step", 0))
+        if start_step >= args.steps:
+            raise SystemExit(f"resume step {start_step} >= target steps {args.steps}")
     model = build_model(args).to(device)
     examples = load_examples(args, device, model.conv_stride, model.max_audio_tokens)
     styles = load_style_targets(args.style_targets)
@@ -169,8 +182,9 @@ def main() -> int:
     config = {key: value for key, value in vars(args).items() if key != "out"}
     # Persist architecture values inherited from the warm-start checkpoint. Without this a
     # resumed/generated model can rebuild the wrong stem/position encoding.
-    if args.init_ckpt:
-        init_ckpt = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+    source = args.resume or args.init_ckpt
+    if source:
+        init_ckpt = torch.load(source, map_location="cpu", weights_only=False)
         init_cfg = init_ckpt.get("config", {})
         for key in ("stem_strides", "rope", "attention", "state_head", "time_embed"):
             if init_cfg.get(key) is not None:
@@ -182,7 +196,8 @@ def main() -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     optimizer.zero_grad(set_to_none=True)
-    for step in range(1, args.steps + 1):
+    print(f"training from step {start_step} to {args.steps}", flush=True)
+    for step in range(start_step + 1, args.steps + 1):
         example, song = examples[(step - 1) % len(examples)]
         style_values = styles.get(song)
         style = style_mask = None
@@ -215,7 +230,7 @@ def main() -> int:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
-        if step == 1 or step % 10 == 0:
+        if step == start_step + 1 or step % 10 == 0:
             print(f"step {step:5d} loss {float(loss.detach()):.4f} align {align:.4f}", flush=True)
         if args.save_every and step % args.save_every == 0:
             torch.save({"state_dict": model.state_dict(), "config": config, "step": step},
