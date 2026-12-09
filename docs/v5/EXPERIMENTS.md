@@ -666,3 +666,35 @@ MSD 8 维为：`Overall, Stream, Jumpstream, Handstream, Stamina, JackSpeed, Cho
 
 结论与 proxy 指标一致：Jumpstream 稳定有效；JackSpeed 在 cfg2 下明显有效；
 Chordjack 的 target residual 基本不动，仍不合格。Overall 变化很小，说明这些效果不是单纯改难度。
+## 17. 剩余 4 维 style sweep（MSD）
+
+同样固定 `v5_stage2.pt`，曲目 `2166237_4570038`，2 seeds，cfg 1.0 / 2.0；
+对生成谱重跑 Etterna MSD，并按训练 targets 的 residual z-score 归一化。
+表中是 `+2 - (-2)` 的 target 维度 residual delta。
+
+| cfg | 维度 | seed0 Δ | seed1 Δ | Overall Δ |
+|---|---|---:|---:|---:|
+| 1.0 | Stream | -0.21 | +0.35 | +0.20 / -0.18 |
+| 1.0 | Handstream | +0.34 | -0.39 | +0.02 / +0.13 |
+| 1.0 | Stamina | +0.79 | -0.10 | +0.11 / +0.18 |
+| 1.0 | Technical | -0.22 | +0.07 | -0.10 / -0.02 |
+| 2.0 | Stream | -0.02 | -0.22 | -0.07 / -0.09 |
+| 2.0 | Handstream | +0.36 | -0.02 | +0.03 / +0.36 |
+| 2.0 | Stamina | **+0.56** | **+1.35** | +0.40 / +0.23 |
+| 2.0 | Technical | -0.12 | +0.11 | -0.21 / +0.19 |
+
+### 17.1 完整 7D 状态
+
+| 维度 | 状态 |
+|---|---|
+| Jumpstream | 可用（cfg1/2、2 seeds 都为正） |
+| JackSpeed | 基本可用（cfg2 较强，cfg1 一个 seed 不稳） |
+| Chords / Handstream / Stream / Technical | 目前不可用 |
+| Stamina | 仅 cfg2 两个 seed 都为正（+0.56 / +1.35），但 Overall 也上升 |
+
+### 17.2 结论
+
+- 完整 7D 中，目前只有 **Jumpstream、JackSpeed、Stamina（仅 cfg2）** 有可复现的 MSD 方向；
+- Stream / Handstream / Technical / Chordjack 仍不能承诺；
+- Stamina 的 Overall 同向上升，可能混入了整体难度变化，需要换曲复测；
+- 单曲 2 seeds 仍是 screening，不是产品级结论。
