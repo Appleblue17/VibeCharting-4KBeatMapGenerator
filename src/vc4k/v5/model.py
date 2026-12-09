@@ -5,6 +5,8 @@ Existing v1/v2 checkpoints and training code are untouched.
 """
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 
@@ -55,6 +57,10 @@ class V5DecoderStack(nn.Module):
 class V5DecoderLayer(V2DecoderLayer):
     """V2 layer with an optional windowed cross-attention alignment loss."""
 
+    def __init__(self, *args, max_align_rows: int = 512, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.max_align_rows = int(max_align_rows)
+
     def forward(self, tgt, memory, centers, tgt_mask=None, align_center=None,
                 align_valid=None, align_sigma=1.5):
         normed = self.norm1(tgt)
@@ -62,18 +68,30 @@ class V5DecoderLayer(V2DecoderLayer):
             self.self_attn(normed, normed, normed, attn_mask=tgt_mask, need_weights=False)[0]
         )
         normed = self.norm2(tgt)
+        cross = banded_cross_attention(
+            self.multihead_attn, normed, memory, memory, centers, self.cross_band,
+        )
         align = tgt.new_zeros(())
         if align_center is not None:
-            cross, probs, index, valid = banded_cross_attention_with_probs(
-                self.multihead_attn, normed, memory, memory, centers, self.cross_band,
-            )
-            align = window_alignment_loss(
-                probs, index, valid, align_center, row_valid=align_valid, sigma=align_sigma,
-            )
-        else:
-            cross = banded_cross_attention(
-                self.multihead_attn, normed, memory, memory, centers, self.cross_band,
-            )
+            # Only a capped subset of rows is needed for the alignment gradient. The full-row
+            # probability gather is quadratic in the wrong dimension and OOMed on long V100 songs.
+            valid = align_valid[0] if align_valid is not None else torch.ones(
+                align_center.shape[1], dtype=torch.bool, device=align_center.device)
+            index = torch.nonzero(valid, as_tuple=False).flatten()
+            if index.numel() > self.max_align_rows:
+                stride = math.ceil(index.numel() / self.max_align_rows)
+                index = index[::stride][: self.max_align_rows]
+            if index.numel():
+                sub_center = align_center[:, index]
+                sub_valid = align_valid[:, index] if align_valid is not None else None
+                _, probs, window_index, window_valid = banded_cross_attention_with_probs(
+                    self.multihead_attn, normed[:, index], memory, memory,
+                    centers[:, index], self.cross_band,
+                )
+                align = window_alignment_loss(
+                    probs, window_index, window_valid, sub_center, row_valid=sub_valid,
+                    sigma=align_sigma,
+                )
         tgt = tgt + self.dropout2(cross)
         tgt = tgt + self.dropout3(
             self.linear2(self.dropout(self.activation(self.linear1(self.norm3(tgt)))))
