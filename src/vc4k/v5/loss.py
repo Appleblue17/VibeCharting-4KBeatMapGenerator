@@ -25,7 +25,11 @@ def v5_batch_loss(model, example, *, style=None, style_mask=None, window_plan=No
     mel, difficulty, heads, states = example_to_tensors(example, device)
     if window_plan is None:
         window_plan = window_features(heads.tolist(), states.tolist(), model.window_bars)
-    if not window_plan:
+    if isinstance(window_plan, torch.Tensor):
+        empty = window_plan.numel() == 0
+    else:
+        empty = not window_plan
+    if empty:
         raise ValueError("v5 needs at least one window target")
     if not isinstance(window_plan, torch.Tensor):
         window_plan = torch.tensor(window_plan, dtype=torch.float32, device=device)

@@ -78,10 +78,10 @@ def window_features(head_ids, state_ids, window_bars: int = 8):
         center = statistics.median(bar_jack) if bar_jack else 0.0
         abrupt = max((value - center for value in bar_jack), default=0.0)
         features.append([
-            math.log1p(rows_per_bar) / 3.0,
-            math.log1p(cells_per_row),
-            hold_fraction,
-            jack_rate,
+            min(math.log1p(rows_per_bar) / math.log1p(32), 1.0),
+            min(math.log1p(cells_per_row) / math.log1p(4), 1.0),
+            min(max(hold_fraction, 0.0), 1.0),
+            min(max(jack_rate, 0.0), 1.0),
             min(max(gap, 0.0), 1.0),
             min(max(abrupt, 0.0), 1.0),
         ])

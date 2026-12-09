@@ -68,7 +68,7 @@ def test_window_features_are_bounded():
     features = window_features(heads, states, window_bars=1)
     assert len(features) == 2
     assert all(len(row) == 6 for row in features)
-    assert all(0.0 <= value <= 1.5 for row in features for value in row)
+    assert all(0.0 <= value <= 1.0 for row in features for value in row)
 
 
 def test_v5_forward_backward_with_style_and_plan():
