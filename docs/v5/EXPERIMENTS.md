@@ -298,6 +298,17 @@ python scripts/v5/generate.py \
   还是 hold 表示/解码造成的伪重复。
 - 需要补 hold 校准：当前 hold 明显低于 human。
 
+### 8.5 本次没有使用的训练信号
+
+10k 是纯 Stage 1 teacher-forced 训练，loss 只有 CE + plan Huber + alignment。
+**没有**接入 DAgger self-prefix cut，也**没有** contrastive repetition loss。
+
+这两项目前只存在于 v4 的 [`scripts/hpc/train_self_prefix.py`](../../scripts/hpc/train_self_prefix.py)：
+`--self-cuts 6` 会加入随机 cut 和 before/entry/inside/after loop cut，
+`--repeat-weight` 使用 `contrastive_repetition_loss` 让 human continuation 的 NLL 低于模型循环 continuation。
+v4 的 `selfsp_formal_rep.sbatch` 用过 `--self-cuts 6 --repeat-weight 0.2`，但 v5 还没有端口；
+且 v4 的 prefix 生成/损失没有 style/plan/window 条件，不能直接用于 v5。
+
 ## 9. 待办
 
 - [x] 上传 eval15，跑 15 首 × 3 seed 的 held-out 审计
