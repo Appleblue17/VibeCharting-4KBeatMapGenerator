@@ -429,7 +429,9 @@ Stage2 seed0 的 texture 明显回到 human 附近，`ident_run` 也不再出现
 - `repeat_min_identical=8`
 - style/plan dropout 保持
 - 启动：2026-12-09 18:27 CST
-- 速度约 40 步/分钟，预计 **20:05–20:15** 完成
+- 完成：2026-12-09 20:21 CST，最终 `loss=0.2891`
+- 速度约 40 步/分钟；checkpoint 每 500 步保存
+- `repeat` 项在训练后段基本降到 0，说明 human continuation 已经优于 loop continuation
 
 ### 11.4 G3
 
