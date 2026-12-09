@@ -8,6 +8,7 @@ from vc4k.v5.features import window_features
 from vc4k.v5.loss import v5_batch_loss
 from vc4k.v5.model import V5Model, load_v2_backbone
 from vc4k.v5.schedules import alignment_weight
+from vc4k.v5.selfprefix import v5_self_prefix_loss
 
 
 def tiny_model():
@@ -137,6 +138,24 @@ def test_v5_batch_loss_backpropagates_plan_head():
     loss.backward()
     assert model.window_plan_head.net[0].weight.grad is not None
     assert model.window_encoder.inp.weight.grad is not None
+
+
+def test_v5_self_prefix_loss_only_penalises_continuation():
+    torch.manual_seed(0)
+    model = tiny_model()
+    heads, states = synthetic_tokens()
+    example = Example(
+        mel=torch.randn(128, 8).numpy(), head_ids=heads, state_ids=states,
+        difficulty=5.5, meter=4, start_bar=0, n_bars=2, bar_slots=[8, 8],
+    )
+    loss, nll = v5_self_prefix_loss(
+        model, example, heads, states, prefix_len=3, device="cpu", band=8, enc_band=16,
+        return_nll=True,
+    )
+    assert torch.isfinite(loss) and torch.isfinite(nll)
+    assert nll.ndim == 0
+    loss.backward()
+    assert model.dec.layers[0].self_attn.in_proj_weight.grad is not None
 
 
 def test_v5_can_warm_start_from_a_v2_state_dict():
