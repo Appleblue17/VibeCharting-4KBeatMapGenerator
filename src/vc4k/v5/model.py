@@ -203,11 +203,6 @@ class V5Model(V2Model):
             return struct_logits, pos_logits, state_logits, align_loss
         return struct_logits, pos_logits, state_logits
 
-    def _condition_at(self, style_embed: torch.Tensor, plan_tokens: torch.Tensor,
-                      bar_index: int) -> torch.Tensor:
-        window = min(max(bar_index, 0) // self.window_bars, plan_tokens.shape[1] - 1)
-        return (plan_tokens[:, window] + style_embed).unsqueeze(1)
-
     def _cached_logits(self, x, cond, cache, position, is_bar, band, center):
         x = self.dec.film_in(x, cond)
         for index, layer in enumerate(self.dec.layers):
@@ -262,8 +257,11 @@ class V5Model(V2Model):
                 bar_coord=bar_coord,
                 inbar_coord=inbar_coord,
             )
-            cond = self._condition_at(style_embed, plan_tokens, max(emitted - 1, 0))
-            uncond = torch.zeros_like(cond)
+            window = min(max(emitted - 1, 0) // self.window_bars, plan_tokens.shape[1] - 1)
+            window_cond = plan_tokens[:, window].unsqueeze(1)
+            cond = window_cond + style_embed.unsqueeze(1)
+            # CFG here guides the style channel only; the window plan stays in both branches.
+            uncond = window_cond
             is_bar = previous_head == HEAD_BAR
             center = torch.tensor(
                 [[min(prev_slot // self.conv_stride, max(memory_len - 1, 0))]], device=device)
