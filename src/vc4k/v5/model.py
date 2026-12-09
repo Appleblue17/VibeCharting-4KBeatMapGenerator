@@ -208,13 +208,22 @@ class V5Model(V2Model):
         window = min(max(bar_index, 0) // self.window_bars, plan_tokens.shape[1] - 1)
         return (plan_tokens[:, window] + style_embed).unsqueeze(1)
 
+    def _cached_logits(self, x, cond, cache, position, is_bar, band, center):
+        x = self.dec.film_in(x, cond)
+        for index, layer in enumerate(self.dec.layers):
+            x = cache.step(index, layer, x, position, is_bar, band, center, cond)
+        struct_logits, pos_logits = self._head_logits(x)
+        state_logits = self._state_logits(x)
+        return struct_logits, pos_logits, state_logits
+
     @torch.no_grad()
     def _generate_cached(self, mel, difficulty, *, bars, max_steps, meter, band, enc_band,
                          bar_slots=None, temperature=0.0, top_k=0, generator=None,
                          struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
                          max_hold_beats=None, guard_report=None, window_plan=None,
                          plan_gain=1.0, plan_channel_gain=None, struct_bias=0.0,
-                         style=None, style_mask=None, style_scale: float = 1.0, **kwargs):
+                         style=None, style_mask=None, style_scale: float = 1.0,
+                         cfg_scale: float = 1.0, **kwargs):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
@@ -228,6 +237,10 @@ class V5Model(V2Model):
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         cache = V5DecoderKVCache(self.dec, memory)
+        uncond_cache = (
+            V5DecoderKVCache(self.dec, memory)
+            if style is not None and cfg_scale != 1.0 else None
+        )
         memory_len = memory.shape[1]
         heads = [HEAD_BAR]
         states = [[0] * COLUMNS]
@@ -250,14 +263,20 @@ class V5Model(V2Model):
                 inbar_coord=inbar_coord,
             )
             cond = self._condition_at(style_embed, plan_tokens, max(emitted - 1, 0))
-            x = self.dec.film_in(x, cond)
+            uncond = torch.zeros_like(cond)
             is_bar = previous_head == HEAD_BAR
             center = torch.tensor(
                 [[min(prev_slot // self.conv_stride, max(memory_len - 1, 0))]], device=device)
-            for index, layer in enumerate(self.dec.layers):
-                x = cache.step(index, layer, x, position, is_bar, band, center, cond)
-            struct_logits, pos_logits = self._head_logits(x)
-            state_logits = self._state_logits(x)
+            struct_logits, pos_logits, state_logits = self._cached_logits(
+                x, cond, cache, position, is_bar, band, center,
+            )
+            if uncond_cache is not None:
+                struct_u, pos_u, state_u = self._cached_logits(
+                    x, uncond, uncond_cache, position, is_bar, band, center,
+                )
+                struct_logits = struct_u + cfg_scale * (struct_logits - struct_u)
+                pos_logits = pos_u + cfg_scale * (pos_logits - pos_u)
+                state_logits = state_u + cfg_scale * (state_logits - state_u)
             struct_logits = self._bias_struct(struct_logits, struct_bias)
             nxt, best = self._pick(
                 role_decode, struct_logits, pos_logits, state_logits, bar_spans, emitted, meter,
@@ -360,7 +379,7 @@ class V5Model(V2Model):
                  logit_adjust=False, role_decode="marginal", max_hold_beats=None,
                  guard_report=None, window_plan=None, plan_gain=1.0, plan_channel_gain=None,
                  struct_bias=0.0, style=None, style_mask=None, style_scale: float = 1.0,
-                 **kwargs):
+                 cfg_scale: float = 1.0, **kwargs):
         if bars < 1:
             raise ValueError("bars must be >= 1")
         if self.rope and (band is None or enc_band is None):
@@ -385,6 +404,8 @@ class V5Model(V2Model):
                 state_log = torch.log(weight.clamp_min(1e-8))
         if role_decode not in ("marginal", "joint"):
             raise ValueError("role_decode must be 'marginal' or 'joint'")
+        if not use_cache and cfg_scale != 1.0 and style is not None:
+            raise ValueError("style CFG requires use_cache=True")
         decode = self._generate_cached if use_cache else self._generate_uncached
         return decode(
             mel, difficulty, bars=bars, max_steps=max_steps, meter=meter, band=band,
@@ -395,6 +416,7 @@ class V5Model(V2Model):
             plan_channel_gain=plan_channel_gain, struct_bias=struct_bias,
             style=style, style_mask=style_mask,
             style_scale=style_scale,
+            cfg_scale=cfg_scale,
         )
 
 

@@ -2,8 +2,9 @@
 
 Status: **implementation started (2026-12-09).** This document defines the v5 architecture,
 training stages, gates, and evaluation. The isolated code lives in `src/vc4k/v5`; the first
-stage-1 teacher-forced trainer and CPU smoke test are in `scripts/v5`. Not yet wired: full
-corpus/stage orchestration, CFG, and the v5 evaluation pipeline.
+stage-1 teacher-forced trainer, v5 generation CLI, and CPU smoke test are in `scripts/v5`.
+Style CFG is implemented for cached decoding; not yet wired: full corpus/stage orchestration
+and the v5 evaluation pipeline.
 
 ## 1. Goal
 

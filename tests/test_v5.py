@@ -107,6 +107,7 @@ def test_v5_cached_generation_runs_with_conditioning():
             mel, difficulty, bars=2, max_steps=16, meter=4, band=8, enc_band=16,
             bar_slots=[8, 8], temperature=0.0, style=style,
             style_mask=torch.ones(1, 7), window_plan=plan, max_hold_beats=32,
+            cfg_scale=2.0,
         )
     assert heads[0] == HEAD_BAR
     assert len(heads) == len(states)
