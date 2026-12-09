@@ -396,3 +396,45 @@ Stage2 seed0 的 texture 明显回到 human 附近，`ident_run` 也不再出现
 
 因此 G2 记为 **provisional pass（seed0）**。仍需注意：mid 曲 cells/row 的逐窗口相关仍弱，
 且这里只跑了 seed0；Stage3 的 G3 审计会补 15 首 × 3 seed。
+## 11. Stage 3：DAgger + contrastive repetition
+
+### 11.1 实现
+
+- `src/vc4k/v5/selfprefix.py`：v5 专用 self-prefix CE，条件使用 style 和 predicted window plan，
+  只对 prefix 之后的 continuation 计 loss；
+- `scripts/v5/gen_prefix.py`：用当前 v5 policy 从 mel cache 生成 prefix token 流（无需 audio），
+  保存 `heads/states/bars/meter`；
+- `scripts/v5/train_self_prefix.py`：
+  - 复用 v4 的 `self_pair_row` / `loop_cut_rows` / `row_records`；
+  - 50% self-prefix、50% teacher-forced；
+  - loop cut：before / entry / inside / after；
+  - `contrastive_repetition_loss`，margin 1.0；
+  - teacher 半保留 v5 style dropout 和 plan 条件。
+- 测试：`tests/test_v5.py` 12 passed。
+
+### 11.2 第一次 Stage 3 的规模
+
+- prefix pool：60 首训练曲（4 shards 生成），611 个候选 cut；
+- 其中 13 首有 loop/stutter cut；
+- loop cut 池：before 31、entry 26、inside 164、after 32；
+- teacher 子集：1,200 首（不是全量 1,854；加载全量时容器内存被 kill，改为有界 teacher 集）；
+- 这是第一次 Stage 3，规模小于 PLAN 的 1k prefix / 4k–8k 步目标。
+
+### 11.3 训练配置
+
+- checkpoint：`v5_stage2.pt`
+- 4,000 步，`accum=4`，`lr=2e-5`
+- `self_prob=0.5`，`self_cuts=6`
+- `repeat_weight=0.2`，`repeat_song_prob=0.1`，`repeat_margin=1.0`
+- `repeat_min_identical=8`
+- style/plan dropout 保持
+- 启动：2026-12-09 18:27 CST
+- 速度约 40 步/分钟，预计 **20:05–20:15** 完成
+
+### 11.4 G3
+
+训练完成后做：
+
+1. 15 首 × 3 seed star/abs/slope
+2. `ident_run` / one-hand / hold / rep25
+3. 30-song audit 只在 G3 通过后考虑
