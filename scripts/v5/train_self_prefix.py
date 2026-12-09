@@ -36,6 +36,8 @@ def main() -> int:
     parser.add_argument("--style-targets", default=None)
     parser.add_argument("--out", required=True)
     parser.add_argument("--steps", type=int, default=4000)
+    parser.add_argument("--limit", type=int, default=900,
+                        help="teacher examples to load; prefix songs are always included")
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--accum", type=int, default=4)
     parser.add_argument("--self-prob", type=float, default=0.5)
@@ -65,18 +67,24 @@ def main() -> int:
     band = config.get("band", 16)
     enc_band = config.get("enc_band", 64)
 
-    args.songs = None
+    prefix_dir = Path(args.prefix_dir)
+    prefix_names = [path.stem for path in sorted(prefix_dir.glob("*.npz"))]
+    if not prefix_names:
+        raise SystemExit("no usable prefixes in " + str(prefix_dir))
     args.exclude_sets = EXCLUDE
-    args.limit = 0
     args.max_tokens = config.get("max_tokens", 16384)
-    examples = load_examples(args, device, model.conv_stride, model.max_audio_tokens)
-    by_song = {song: example for example, song in examples}
+    teacher_limit = args.limit
+    args.songs = ",".join(prefix_names)
+    args.limit = 0
+    prefix_examples = load_examples(args, device, model.conv_stride, model.max_audio_tokens)
+    args.songs = None
+    args.limit = teacher_limit
+    teacher_examples = load_examples(args, device, model.conv_stride, model.max_audio_tokens)
+    by_song = {song: example for example, song in teacher_examples + prefix_examples}
+    examples = [(example, song) for song, example in by_song.items()]
     styles = load_style_targets(args.style_targets)
 
-    prefix_dir = Path(args.prefix_dir)
-    songs = [path.stem for path in sorted(prefix_dir.glob("*.npz")) if path.stem in by_song]
-    if not songs:
-        raise SystemExit("no usable prefixes in " + str(prefix_dir))
+    songs = [song for song in prefix_names if song in by_song]
     self_examples = {song: by_song[song] for song in songs}
     print(f"self-prefix songs {len(songs)}, teacher examples {len(examples)}", flush=True)
 
