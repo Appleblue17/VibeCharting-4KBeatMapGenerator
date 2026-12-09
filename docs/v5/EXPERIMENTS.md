@@ -476,3 +476,61 @@ Stage3 完成后在 eval15 上生成 15 首 × 3 seed：
 - 不跑 30 首审计；
 - 重新设计 Stage3 前先做小规模对照（更多 prefix、较少步数、较低 lr、逐步监控 hold），
   不直接把这次 4k 步配置再放大。
+## 13. Stage 3 失败诊断（控制实验）
+
+为定位 hold 崩溃，跑了小规模对照。所有对照都从 `v5_stage2.pt` 初始化，
+用同一批 60 个 prefix / 1,200 首 teacher。
+
+### 13.1 崩溃时间
+
+在 3 首代表曲上生成 step500 / step1000 / step2000 / final：
+
+| checkpoint | hold（3 首） |
+|---|---|
+| Stage2 | 0.172 / 0.089 / 0.496 |
+| Stage3 step500 | 0.040 / 0.083 / 0.023 |
+| Stage3 step1000 | 0.017 / 0.006 / 0.008 |
+| Stage3 step2000 | 0.017 / 0.005 / 0.108 |
+| Stage3 final | 0.085 / 0.168 / 0.035 |
+
+hold 在 **step500 之前就已经崩**，不是 4,000 步过拟合造成的。
+
+### 13.2 去掉 contrast 仍然崩
+
+`repeat_weight=0`、其余相同，跑 500 步；step100 的三首 hold：
+
+```text
+0.034 / 0.103 / 0.026
+```
+
+contrast 不是唯一原因。
+
+### 13.3 teacher-only 也会漂移
+
+`self_prob=0`（只做 teacher-forced 微调）、100 步、lr2e-5，三首 hold：
+
+```text
+0.243 / 0.046 / 0.056
+```
+
+说明单纯在 1,200 首 teacher 子集上继续微调，也会让 per-song hold 大幅漂移。
+
+### 13.4 降 lr 到 2e-6 仍然低
+
+`self_prob=0.5`、100 步、lr=2e-6，三首 hold：
+
+```text
+0.054 / 0.011 / 0.098
+```
+
+比 lr2e-5 好一点，但仍然远低于 Stage2。
+
+### 13.5 当前结论
+
+- 不是 contrast loss 单独造成；
+- 不是 4k 步数单独造成；
+- 不是单纯 lr 太高；
+- hold 头对 Stage3 的 continuation 分布/微调非常敏感，可能在 self-prefix 数据上发生了
+  state/hold 分布塌缩；需要检查 teacher-forced hold marginal，或冻结/正则 hold 相关参数。
+
+当前仍以 `v5_stage2.pt` 为最好可用模型，Stage3 相关 checkpoint 仅保留作诊断。
