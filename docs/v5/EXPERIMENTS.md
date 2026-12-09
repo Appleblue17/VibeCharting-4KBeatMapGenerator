@@ -549,5 +549,35 @@ contrast 不是唯一原因。
 state head 的 hold marginal 基本没变，因此 Stage3 生成谱的 hold 崩溃不是 state 头被直接训练坏，
 而是生成过程进入无 hold 的 loop/jack 模式后的结果。下一步应优先查 DAgger 为什么让 loop/jack
 分布恶化，而不是只修 hold loss。
+### 13.7 prefix corpus 本身已有病态 jack
+
+对 60 个 Stage2 生成的 prefix 计算最长 same-column run：
+
+| corpus | ident_run mean | ident_run max |
+|---|---:|---:|
+| Stage2 prefix | 6.15 | **52** |
+| human | 4.18 | 21 |
+
+prefix 中已经包含比 human 更长的 jack/loop。DAgger 会把这些状态当作训练输入；
+即使只用随机 cut（`--no-loop-cuts`）、完全不用 contrast，100 步后仍然出现 ident_run=37。
+
+### 13.8 其他控制
+
+- `--no-loop-cuts`（只用随机 cut，无 contrast）100 步：
+  hold `0.094 / 0.144 / 0.314`，ident `37 / 7 / 5`；
+  说明 loop cut 不是唯一问题，随机 DAgger 也会放大 prefix 里的病态 jack。
+- teacher-only、1,500 首、100 步：
+  hold `0.121 / 0.059 / 0.263`；比 1,200 首略接近 Stage2，但仍有漂移。
+  所以 teacher 子集不是唯一原因。
+
+### 13.9 修正后的判断
+
+当前证据更支持：**Stage3 的失败主要来自 prefix 数据质量 + self-prefix CE 分布，而不是 contrast loss 或 hold 头代码错误。**
+Stage2 policy 自己生成的 prefix 已经带有严重 jack；DAgger 在这些状态上继续训练，
+会把病态 pattern 进一步放大。下一步应先过滤 prefix/cut：
+
+- 跳过 ident_run 超过阈值（例如 8 或 12）的 cut；
+- 只保留 loop 的 before / entry / correction 点，不训练 loop 内部的长 jack；
+- 或在生成 prefix 时加严格 jack guard，再重跑小规模 Stage3。
 
 当前仍以 `v5_stage2.pt` 为最好可用模型，Stage3 相关 checkpoint 仅保留作诊断。

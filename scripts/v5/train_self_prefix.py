@@ -42,6 +42,8 @@ def main() -> int:
     parser.add_argument("--accum", type=int, default=4)
     parser.add_argument("--self-prob", type=float, default=0.5)
     parser.add_argument("--self-cuts", type=int, default=6)
+    parser.add_argument("--no-loop-cuts", action="store_true",
+                        help="diagnostic: use only random cuts, no loop/stutter cuts")
     parser.add_argument("--repeat-weight", type=float, default=0.2)
     parser.add_argument("--repeat-max-period", type=int, default=32)
     parser.add_argument("--repeat-min-span", type=int, default=16)
@@ -124,8 +126,12 @@ def main() -> int:
             base = sorted(cut_rng.sample(random_pool, args.self_cuts))
         else:
             base = list(random_pool)
-        cut_pools[song] = sorted(set(base + before + entry + inside + after))
-        repeat_cut_pools[song] = sorted(set(before + entry + inside))
+        if args.no_loop_cuts:
+            cut_pools[song] = sorted(set(base))
+            repeat_cut_pools[song] = []
+        else:
+            cut_pools[song] = sorted(set(base + before + entry + inside + after))
+            repeat_cut_pools[song] = sorted(set(before + entry + inside))
         entry_pools[song] = entry
         inside_pools[song] = inside
         before_pools[song] = before
