@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Teacher-forced v5 training entry (stage 1).
+
+This is intentionally separate from scripts/hpc/train_self_prefix.py: v5's conditioning and
+loss are versioned in src/vc4k/v5, and the v2/v3 path must stay unchanged.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+from vc4k.dataset import whole_song_example
+from vc4k.osu import load
+from vc4k.samples import find_charts, parse_stem_strides, read_difficulty
+from vc4k.timing import TimingSchedule
+from vc4k.train import resolve_device
+from vc4k.v5 import V5Model, alignment_weight, load_v2_backbone, v5_batch_loss
+
+
+def load_style_targets(path: str | None):
+    if not path:
+        return {}
+    data = np.load(path)
+    songs = [str(song) for song in data["songs"]]
+    values = np.asarray(data["msd"], dtype=np.float32)
+    if values.ndim != 2 or values.shape[1] not in (7, 8):
+        raise ValueError("style targets must be [N, 7] or [N, 8] (Overall is dropped)")
+    if values.shape[1] == 8:
+        values = values[:, 1:]
+    return {song: values[index].tolist() for index, song in enumerate(songs)}
+
+
+def load_examples(args, device: str):
+    charts = find_charts(Path(args.data_root), require_audio=False)
+    random.Random(args.seed).shuffle(charts)
+    if args.limit:
+        charts = charts[: args.limit]
+    examples = []
+    for folder, osu_path, _audio in charts:
+        cache_path = Path(args.cache) / (folder.name + ".npy")
+        if not cache_path.exists():
+            continue
+        try:
+            beatmap = load(osu_path)
+            schedule = TimingSchedule.from_beatmap(beatmap)
+            mel = np.load(cache_path)
+            example = whole_song_example(
+                beatmap, schedule, mel, difficulty=read_difficulty(folder), window="audio",
+            )
+            if len(example.mel) // args.conv_stride > args.max_audio_tokens:
+                continue
+            if len(example.head_ids) - 1 > args.max_tokens:
+                continue
+            examples.append((example, folder.name))
+        except Exception as error:
+            print("skip", folder.name, str(error)[:120], flush=True)
+    if not examples:
+        raise SystemExit("no usable examples")
+    print("examples", len(examples), "device", device, flush=True)
+    return examples
+
+
+def build_model(args):
+    kwargs = dict(
+        d_model=args.d_model, nhead=args.nhead, enc_layers=args.layers,
+        dec_layers=args.layers, conv_stride=args.conv_stride, dropout=args.dropout,
+        max_bars=args.max_bars, max_audio_tokens=args.max_audio_tokens,
+        max_tokens=args.max_tokens, cross_band=args.cross_band, rope=False,
+        state_head="joint", time_embed=True, window_bars=args.window_bars,
+        window_channels=6, window_layers=args.window_layers, max_windows=args.max_windows,
+        style_dims=7,
+    )
+    init = None
+    if args.init_ckpt:
+        init = torch.load(args.init_ckpt, map_location="cpu", weights_only=False)
+        cfg = init.get("config", {})
+        kwargs.update(
+            d_model=cfg.get("d_model", 256), nhead=4,
+            enc_layers=cfg.get("layers", 6), dec_layers=cfg.get("layers", 6),
+            conv_stride=cfg.get("conv_stride", 8),
+            stem_strides=parse_stem_strides(cfg.get("stem_strides")),
+            dropout=cfg.get("dropout", 0.0),
+            cross_band=cfg.get("cross_band", 128), rope=cfg.get("rope", False),
+            max_bars=init["state_dict"]["bar_pos.weight"].shape[0],
+            max_audio_tokens=cfg.get("max_audio_tokens", args.max_audio_tokens),
+            max_tokens=cfg.get("max_tokens", args.max_tokens),
+        )
+    model = V5Model(**kwargs)
+    if init is not None:
+        report = load_v2_backbone(model, init["state_dict"])
+        print("warm start loaded", report["loaded"], "new", len(report["new"]), flush=True)
+    return model
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-root", default="data/vc4k/samples")
+    parser.add_argument("--cache", default="data/vc4k/mel")
+    parser.add_argument("--style-targets", default=None)
+    parser.add_argument("--init-ckpt", default=None)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--steps", type=int, default=1000)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--accum", type=int, default=1)
+    parser.add_argument("--band", type=int, default=16)
+    parser.add_argument("--enc-band", type=int, default=64)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--save-every", type=int, default=0)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--plan-weight", type=float, default=1.0)
+    parser.add_argument("--plan-teacher-prob", type=float, default=1.0)
+    parser.add_argument("--plan-dropout", type=float, default=0.0)
+    parser.add_argument("--align-start", type=float, default=0.1)
+    parser.add_argument("--align-decay-steps", type=int, default=2000)
+    parser.add_argument("--align-stop-step", type=int, default=None)
+    parser.add_argument("--style-dim-dropout", type=float, default=0.25)
+    parser.add_argument("--style-dropout", type=float, default=0.1)
+    parser.add_argument("--d-model", type=int, default=256)
+    parser.add_argument("--nhead", type=int, default=4)
+    parser.add_argument("--layers", type=int, default=6)
+    parser.add_argument("--conv-stride", type=int, default=8)
+    parser.add_argument("--dropout", type=float, default=0.0)
+    parser.add_argument("--cross-band", type=int, default=128)
+    parser.add_argument("--max-bars", type=int, default=128)
+    parser.add_argument("--max-audio-tokens", type=int, default=16384)
+    parser.add_argument("--max-tokens", type=int, default=16384)
+    parser.add_argument("--window-bars", type=int, default=8)
+    parser.add_argument("--window-layers", type=int, default=2)
+    parser.add_argument("--max-windows", type=int, default=256)
+    args = parser.parse_args()
+
+    torch.manual_seed(args.seed)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    device = resolve_device(args.device)
+    model = build_model(args).to(device)
+    examples = load_examples(args, device)
+    styles = load_style_targets(args.style_targets)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    generator = torch.Generator(device="cpu").manual_seed(args.seed)
+    config = {key: value for key, value in vars(args).items() if key != "out"}
+    config["model_version"] = "v5"
+    config["style_dims"] = 7
+    config["window_channels"] = 6
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    optimizer.zero_grad(set_to_none=True)
+    for step in range(1, args.steps + 1):
+        example, song = examples[(step - 1) % len(examples)]
+        style_values = styles.get(song)
+        style = style_mask = None
+        if style_values is not None:
+            style = torch.tensor([style_values], dtype=torch.float32, device=device)
+            style_mask = torch.ones(1, 7, device=device)
+            keep = (torch.rand(7, generator=generator) >= args.style_dim_dropout).float().to(device)
+            style_mask = style_mask * keep.unsqueeze(0)
+            if torch.rand(1, generator=generator) < args.style_dropout:
+                style_mask.zero_()
+        align = alignment_weight(
+            step, start=args.align_start, decay_steps=args.align_decay_steps,
+            stop_step=args.align_stop_step,
+        )
+        loss = v5_batch_loss(
+            model, example, style=style, style_mask=style_mask, device=device,
+            band=args.band, enc_band=args.enc_band, plan_weight=args.plan_weight,
+            plan_teacher_prob=args.plan_teacher_prob, plan_dropout=args.plan_dropout,
+            align_weight=align, generator=generator,
+        )
+        (loss / args.accum).backward()
+        if step % args.accum == 0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+        if step == 1 or step % 10 == 0:
+            print(f"step {step:5d} loss {float(loss.detach()):.4f} align {align:.4f}", flush=True)
+        if args.save_every and step % args.save_every == 0:
+            torch.save({"state_dict": model.state_dict(), "config": config, "step": step},
+                       out.with_name(out.stem + f"_step{step}" + out.suffix))
+    torch.save({"state_dict": model.state_dict(), "config": config, "step": args.steps}, out)
+    print("saved", out, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

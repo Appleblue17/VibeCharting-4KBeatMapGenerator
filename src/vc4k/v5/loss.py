@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 from ..model import STATE_CLASSES, joint_class_weight, joint_state_index_tensor
 from ..tokenizer import HEAD_POS_BASE
-from ..train import example_to_tensors
+from ..train import alignment_index, example_to_tensors
 from .features import window_features
 
 
@@ -15,6 +15,7 @@ def v5_batch_loss(model, example, *, style=None, style_mask=None, window_plan=No
                   plan_dropout: float = 0.0, plan_gain: float = 1.0,
                   plan_channel_gain=None, device: str = "cpu", band=None, enc_band=None,
                   struct_weight=None, pos_weight=None, state_weight=None,
+                  align_weight: float = 0.0, align_sigma: float = 1.5,
                   generator=None, return_parts: bool = False):
     """One teacher-forced v5 step.
 
@@ -47,6 +48,17 @@ def v5_batch_loss(model, example, *, style=None, style_mask=None, window_plan=No
     plan_hat = model.predict_window_plan(
         memory, example.bar_slots, n_windows=window_plan.shape[1],
     )
+    head_target = heads[1:]
+    if align_weight > 0.0:
+        target = alignment_index(
+            example, head_target, model.conv_stride, memory.shape[1], device,
+        )
+        align_center, align_valid = (
+            (target[0].unsqueeze(0), target[1].unsqueeze(0)) if target is not None
+            else (None, None)
+        )
+    else:
+        align_center = align_valid = None
     count = min(plan_hat.shape[1], window_plan.shape[1])
     plan_loss = F.huber_loss(plan_hat[:, :count], window_plan[:, :count], delta=1.0)
     if generator is not None and float(torch.rand(1, generator=generator)) < plan_teacher_prob:
@@ -57,16 +69,22 @@ def v5_batch_loss(model, example, *, style=None, style_mask=None, window_plan=No
         if float(torch.rand(1, generator=generator)) < plan_dropout:
             plan_for_decoder = torch.zeros_like(plan_for_decoder)
 
-    struct_logits, pos_logits, state_logits = model(
+    outputs = model(
         mel, heads[:-1][None], states[:-1][None], difficulty, memory=memory, band=band,
         meter=example.meter, bar_slots=example.bar_slots, style=style, style_mask=style_mask,
         window_plan=plan_for_decoder, plan_gain=plan_gain,
         plan_channel_gain=plan_channel_gain,
+        align_center=align_center, align_valid=align_valid, align_sigma=align_sigma,
+        return_align=align_weight > 0.0,
     )
+    if align_weight > 0.0:
+        struct_logits, pos_logits, state_logits, align_loss = outputs
+    else:
+        struct_logits, pos_logits, state_logits = outputs
+        align_loss = torch.zeros((), device=device)
     struct_logits = struct_logits[0]
     pos_logits = pos_logits[0]
     state_logits = state_logits[0]
-    head_target = heads[1:]
     state_target = states[1:]
     is_pos = head_target >= HEAD_POS_BASE
 
@@ -96,13 +114,14 @@ def v5_batch_loss(model, example, *, style=None, style_mask=None, window_plan=No
     else:
         state_loss = torch.zeros((), device=device)
 
-    total = head_loss + state_loss + plan_weight * plan_loss
+    total = head_loss + state_loss + plan_weight * plan_loss + align_weight * align_loss
     if return_parts:
         parts = {
             "plan": float(plan_loss.detach()),
             "windows": int(count),
             "head": float(head_loss.detach()),
             "state": float(state_loss.detach()),
+            "align": float(align_loss.detach()),
         }
         return total, parts
     return total

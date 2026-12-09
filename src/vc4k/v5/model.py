@@ -11,7 +11,9 @@ import torch.nn as nn
 from ..attention import BandSpec
 from ..model import banded_causal_mask, joint_class_weight, warm_start_state
 from ..tokenizer import COLUMNS, HEAD_BAR, HEAD_POS_BASE, HOLD_HEAD, HOLD_TAIL, R
+from ..v2.attention import V2DecoderLayer, banded_cross_attention
 from ..v2.model import V2DecoderKVCache, V2Model
+from .alignment import banded_cross_attention_with_probs, window_alignment_loss
 from .conditioning import (
     FiLMAdapter,
     StyleConditioner,
@@ -32,14 +34,51 @@ class V5DecoderStack(nn.Module):
             FiLMAdapter(d_model, film_hidden) for _ in self.layers
         ])
 
-    def forward(self, tgt, memory, centers, tgt_mask=None, cond_seq=None):
+    def forward(self, tgt, memory, centers, tgt_mask=None, cond_seq=None,
+                align_center=None, align_valid=None, align_sigma=1.5, return_align=False):
         if cond_seq is not None:
             tgt = self.film_in(tgt, cond_seq)
+        align_total = tgt.new_zeros(())
         for index, layer in enumerate(self.layers):
-            tgt = layer(tgt, memory, centers, tgt_mask=tgt_mask)
+            tgt, align = layer(
+                tgt, memory, centers, tgt_mask=tgt_mask,
+                align_center=align_center, align_valid=align_valid, align_sigma=align_sigma,
+            )
+            align_total = align_total + align
             if cond_seq is not None:
                 tgt = self.films[index](tgt, cond_seq)
+        if return_align:
+            return tgt, align_total
         return tgt
+
+
+class V5DecoderLayer(V2DecoderLayer):
+    """V2 layer with an optional windowed cross-attention alignment loss."""
+
+    def forward(self, tgt, memory, centers, tgt_mask=None, align_center=None,
+                align_valid=None, align_sigma=1.5):
+        normed = self.norm1(tgt)
+        tgt = tgt + self.dropout1(
+            self.self_attn(normed, normed, normed, attn_mask=tgt_mask, need_weights=False)[0]
+        )
+        normed = self.norm2(tgt)
+        align = tgt.new_zeros(())
+        if align_center is not None:
+            cross, probs, index, valid = banded_cross_attention_with_probs(
+                self.multihead_attn, normed, memory, memory, centers, self.cross_band,
+            )
+            align = window_alignment_loss(
+                probs, index, valid, align_center, row_valid=align_valid, sigma=align_sigma,
+            )
+        else:
+            cross = banded_cross_attention(
+                self.multihead_attn, normed, memory, memory, centers, self.cross_band,
+            )
+        tgt = tgt + self.dropout2(cross)
+        tgt = tgt + self.dropout3(
+            self.linear2(self.dropout(self.activation(self.linear1(self.norm3(tgt)))))
+        )
+        return tgt, align
 
 
 class V5DecoderKVCache(V2DecoderKVCache):
@@ -59,7 +98,7 @@ class V5Model(V2Model):
 
     def __init__(self, *, style_dims: int = 7, window_bars: int = 8, window_channels: int = 6,
                  window_layers: int = 2, max_windows: int = 256, film_hidden: int | None = None,
-                 **kwargs):
+                 window_local_radius: int = 2, **kwargs):
         # v5 owns the plan path; do not build the legacy v4a plan projection.
         kwargs["plan_window_bars"] = 0
         super().__init__(**kwargs)
@@ -68,15 +107,25 @@ class V5Model(V2Model):
         self.window_bars = int(window_bars)
         self.window_channels = int(window_channels)
         self.max_windows = int(max_windows)
-        film_hidden = film_hidden or int(kwargs.get("d_model", 128)) * 2
-        self.dec = V5DecoderStack(list(self.dec.layers), self.dec.layers[0].norm1.normalized_shape[0],
-                                  film_hidden)
-        d_model = self.dec.film_in.net[0].in_features
+        template = self.dec.layers[0]
+        d_model = template.norm1.normalized_shape[0]
+        film_hidden = film_hidden or d_model * 2
+        # Rebuild the layers so each one can return its cross-attention alignment when asked.
+        # Existing v2 layer weights are loaded by load_v2_backbone().
+        layers = [
+            V5DecoderLayer(
+                d_model, template.self_attn.num_heads, template.linear1.out_features,
+                template.dropout1.p, template.cross_band,
+                rope=getattr(template.self_attn, "rope", False),
+            )
+            for _ in self.dec.layers
+        ]
+        self.dec = V5DecoderStack(layers, d_model, film_hidden)
         self.style_conditioner = StyleConditioner(d_model, self.style_dims, film_hidden)
         self.window_plan_head = WindowPlanHead(d_model, self.window_channels, self.window_bars)
         self.window_encoder = WindowPlanEncoder(
             d_model, self.window_channels, nhead=4, layers=window_layers,
-            max_windows=self.max_windows,
+            max_windows=self.max_windows, local_radius=window_local_radius,
         )
 
     def predict_window_plan(self, memory: torch.Tensor, bar_slots: list[int] | None = None,
@@ -94,7 +143,8 @@ class V5Model(V2Model):
             plan = plan * float(plan_gain)
         return self.window_encoder(plan)
 
-    def _style_embedding(self, style, style_mask, batch: int, device) -> torch.Tensor:
+    def _style_embedding(self, style, style_mask, batch: int, device,
+                         scale: float = 1.0) -> torch.Tensor:
         if style is None:
             return torch.zeros(batch, self.dec.film_in.net[0].in_features, device=device)
         if style.ndim == 1:
@@ -104,7 +154,7 @@ class V5Model(V2Model):
         style = style.to(device=device, dtype=torch.float32)
         if style_mask is not None:
             style_mask = style_mask.to(device=device)
-        return self.style_conditioner(style, style_mask)
+        return self.style_conditioner(style, style_mask) * float(scale)
 
     def _window_embedding(self, style_embed: torch.Tensor, plan_tokens: torch.Tensor,
                           bar_coord: torch.Tensor) -> torch.Tensor:
@@ -117,13 +167,17 @@ class V5Model(V2Model):
     def forward(self, mel, head_in, state_in, difficulty, memory=None, band=None, enc_band=None,
                 meter=None, bar_slots=None, return_attn=False, style=None, style_mask=None,
                 window_plan=None, plan_gain: float = 1.0, plan_channel_gain=None, n_windows=None,
+                align_center=None, align_valid=None, align_sigma: float = 1.5, return_align=False,
+                style_scale: float = 1.0,
                 **kwargs):
         if memory is None:
             memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         if window_plan is None:
             window_plan = self.predict_window_plan(memory, bar_slots, n_windows=n_windows)
         plan_tokens = self.plan_tokens(window_plan, plan_gain, plan_channel_gain)
-        style_embed = self._style_embedding(style, style_mask, mel.shape[0], mel.device)
+        style_embed = self._style_embedding(
+            style, style_mask, mel.shape[0], mel.device, scale=style_scale,
+        )
         batch, length = head_in.shape
         bar_coord, inbar_coord = self._infer_time(head_in)
         x = self._decoder_input(
@@ -138,9 +192,15 @@ class V5Model(V2Model):
         else:
             causal = banded_causal_mask(head_in, band)
         centers = self._band_centers(head_in, bar_slots, meter, memory.shape[1])
-        x = self.dec(x, memory, centers, tgt_mask=causal, cond_seq=cond_seq)
+        x, align_loss = self.dec(
+            x, memory, centers, tgt_mask=causal, cond_seq=cond_seq,
+            align_center=align_center, align_valid=align_valid, align_sigma=align_sigma,
+            return_align=True,
+        )
         struct_logits, pos_logits = self._head_logits(x)
         state_logits = self._state_logits(x)
+        if return_align or return_attn:
+            return struct_logits, pos_logits, state_logits, align_loss
         return struct_logits, pos_logits, state_logits
 
     def _condition_at(self, style_embed: torch.Tensor, plan_tokens: torch.Tensor,
@@ -154,7 +214,7 @@ class V5Model(V2Model):
                          struct_log=None, pos_log=None, state_log=None, role_decode="marginal",
                          max_hold_beats=None, guard_report=None, window_plan=None,
                          plan_gain=1.0, plan_channel_gain=None, struct_bias=0.0,
-                         style=None, style_mask=None, **kwargs):
+                         style=None, style_mask=None, style_scale: float = 1.0, **kwargs):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
@@ -162,7 +222,9 @@ class V5Model(V2Model):
         if window_plan is None:
             window_plan = self.predict_window_plan(memory, bar_slots)
         plan_tokens = self.plan_tokens(window_plan, plan_gain, plan_channel_gain)
-        style_embed = self._style_embedding(style, style_mask, mel.shape[0], device)
+        style_embed = self._style_embedding(
+            style, style_mask, mel.shape[0], device, scale=style_scale,
+        )
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         cache = V5DecoderKVCache(self.dec, memory)
@@ -235,13 +297,16 @@ class V5Model(V2Model):
                            struct_log=None, pos_log=None, state_log=None,
                            role_decode="marginal", max_hold_beats=None, guard_report=None,
                            window_plan=None, plan_gain=1.0, plan_channel_gain=None,
-                           struct_bias=0.0, style=None, style_mask=None, **kwargs):
+                           struct_bias=0.0, style=None, style_mask=None,
+                           style_scale: float = 1.0, **kwargs):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
         if window_plan is None:
             window_plan = self.predict_window_plan(memory, bar_slots)
-        style_embed = self._style_embedding(style, style_mask, mel.shape[0], device)
+        style_embed = self._style_embedding(
+            style, style_mask, mel.shape[0], device, scale=style_scale,
+        )
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         heads = [HEAD_BAR]
@@ -294,7 +359,8 @@ class V5Model(V2Model):
                  use_cache=True, struct_weight=None, pos_weight=None, state_weight=None,
                  logit_adjust=False, role_decode="marginal", max_hold_beats=None,
                  guard_report=None, window_plan=None, plan_gain=1.0, plan_channel_gain=None,
-                 struct_bias=0.0, style=None, style_mask=None, **kwargs):
+                 struct_bias=0.0, style=None, style_mask=None, style_scale: float = 1.0,
+                 **kwargs):
         if bars < 1:
             raise ValueError("bars must be >= 1")
         if self.rope and (band is None or enc_band is None):
@@ -328,6 +394,7 @@ class V5Model(V2Model):
             window_plan=window_plan, plan_gain=plan_gain,
             plan_channel_gain=plan_channel_gain, struct_bias=struct_bias,
             style=style, style_mask=style_mask,
+            style_scale=style_scale,
         )
 
 

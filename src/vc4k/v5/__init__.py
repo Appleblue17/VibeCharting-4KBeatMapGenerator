@@ -3,6 +3,7 @@ from .conditioning import FiLMAdapter, StyleConditioner, WindowPlanEncoder, Wind
 from .features import WINDOW_CHANNELS, window_features
 from .loss import v5_batch_loss
 from .model import V5Model, load_v2_backbone
+from .schedules import alignment_weight
 
 __all__ = [
     "FiLMAdapter",
@@ -12,6 +13,7 @@ __all__ = [
     "WindowPlanEncoder",
     "WindowPlanHead",
     "load_v2_backbone",
+    "alignment_weight",
     "v5_batch_loss",
     "window_features",
 ]

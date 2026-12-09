@@ -86,12 +86,13 @@ class WindowPlanEncoder(nn.Module):
     """Turn per-window raw plan values into d_model tokens with temporal context."""
 
     def __init__(self, d_model: int, channels: int = 6, nhead: int = 4, layers: int = 2,
-                 max_windows: int = 256, dropout: float = 0.0):
+                 max_windows: int = 256, dropout: float = 0.0, local_radius: int = 2):
         super().__init__()
         if d_model % nhead != 0:
             nhead = 1
         self.channels = int(channels)
         self.max_windows = int(max_windows)
+        self.local_radius = int(local_radius)
         self.inp = nn.Linear(channels, d_model)
         self.pos = nn.Parameter(torch.zeros(1, max_windows, d_model))
         layer = nn.TransformerEncoderLayer(
@@ -112,7 +113,11 @@ class WindowPlanEncoder(nn.Module):
         if windows > self.max_windows:
             raise ValueError(f"plan has {windows} windows > max_windows={self.max_windows}")
         x = self.inp(plan) + self.pos[:, :windows]
-        return self.out(self.encoder(x))
+        mask = None
+        if self.local_radius > 0:
+            index = torch.arange(windows, device=x.device)
+            mask = (index[:, None] - index[None, :]).abs() > self.local_radius
+        return self.out(self.encoder(x, mask=mask))
 
 
 class WindowPlanHead(nn.Module):

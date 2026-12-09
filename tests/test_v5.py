@@ -7,6 +7,7 @@ from vc4k.v5.conditioning import FiLMAdapter, StyleConditioner, WindowPlanEncode
 from vc4k.v5.features import window_features
 from vc4k.v5.loss import v5_batch_loss
 from vc4k.v5.model import V5Model, load_v2_backbone
+from vc4k.v5.schedules import alignment_weight
 
 
 def tiny_model():
@@ -168,3 +169,34 @@ def test_v5_cached_and_uncached_greedy_decodes_match():
         cached = model.generate(mel, difficulty, use_cache=True, **kwargs)
         full = model.generate(mel, difficulty, use_cache=False, **kwargs)
     assert cached == full
+
+
+def test_v5_alignment_loss_is_finite_and_trainable():
+    torch.manual_seed(0)
+    model = tiny_model()
+    heads, states = synthetic_tokens()
+    example = Example(
+        mel=torch.randn(128, 8).numpy(),
+        head_ids=heads,
+        state_ids=states,
+        difficulty=5.5,
+        meter=4,
+        start_bar=0,
+        n_bars=2,
+        bar_slots=[8, 8],
+    )
+    loss, parts = v5_batch_loss(
+        model, example, style=torch.randn(1, 7), style_mask=torch.ones(1, 7),
+        band=8, enc_band=16, align_weight=0.1, return_parts=True,
+    )
+    assert torch.isfinite(loss)
+    assert parts["align"] >= 0.0
+    loss.backward()
+    assert model.dec.layers[0].multihead_attn.in_proj_weight.grad is not None
+
+
+def test_alignment_schedule_decays_and_stops():
+    assert alignment_weight(0, start=0.1, decay_steps=2000) == 0.1
+    assert alignment_weight(1000, start=0.1, decay_steps=2000) == 0.05
+    assert alignment_weight(2000, start=0.1, decay_steps=2000) == 0.0
+    assert alignment_weight(10, start=0.1, decay_steps=2000, stop_step=10) == 0.0

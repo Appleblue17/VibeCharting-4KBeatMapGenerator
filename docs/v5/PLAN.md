@@ -1,8 +1,9 @@
 # v5 plan: style-conditioned, window-plan chart generator
 
-Status: **plan only, not started.** This document defines the v5 architecture, training
-stages, gates, and evaluation. It supersedes the MSD auxiliary-head line recorded in
-[VERSIONS.md](../VERSIONS.md) and the negative result in this session.
+Status: **implementation started (2026-12-09).** This document defines the v5 architecture,
+training stages, gates, and evaluation. The isolated code lives in `src/vc4k/v5`; the first
+stage-1 teacher-forced trainer and CPU smoke test are in `scripts/v5`. Not yet wired: full
+corpus/stage orchestration, CFG, and the v5 evaluation pipeline.
 
 ## 1. Goal
 
