@@ -641,3 +641,28 @@ Jumpstream / JackSpeed / Chordjack 从 -2 扫到 +2。
 - **Chordjack**：cfg1 两个 seed 都下降，cfg2 一个下降一个上升，方向仍不稳定，不合格。
 
 产品判断：Stage 2 的 style 控制**部分可用**，Jumpstream 已可演示，Chordjack 还不能承诺。
+## 16. 生成谱重新跑 MSD
+
+MSD 8 维为：`Overall, Stream, Jumpstream, Handstream, Stamina, JackSpeed, Chordjack, Technical`。
+其中 Overall 是难度，其余 7 维是 style；第一次 style screen 只测了 Jumpstream / JackSpeed / Chordjack 三个。
+
+用 `.tmp/osumania_map_analyser` 的 Etterna 0.72.3 对 24 个 style sweep 生成谱重新跑 MSD，
+再按训练 targets 的同一变换（Overall z-score，其余对 Overall 回归后取 residual z-score）归一化：
+
+| cfg | dim | seed | target MSD residual Δ | Overall Δ |
+|---|---|---:|---:|---:|
+| 1.0 | Jumpstream | 0 | +0.30 | -0.07 |
+| 1.0 | Jumpstream | 1 | +0.48 | +0.19 |
+| 1.0 | JackSpeed | 0 | +0.92 | -0.01 |
+| 1.0 | JackSpeed | 1 | -0.07 | -0.24 |
+| 1.0 | Chordjack | 0 | +0.20 | +0.06 |
+| 1.0 | Chordjack | 1 | +0.02 | -0.13 |
+| 2.0 | Jumpstream | 0 | +0.23 | +0.02 |
+| 2.0 | Jumpstream | 1 | +1.13 | +0.15 |
+| 2.0 | JackSpeed | 0 | +1.66 | -0.10 |
+| 2.0 | JackSpeed | 1 | +0.42 | -0.14 |
+| 2.0 | Chordjack | 0 | -0.01 | +0.08 |
+| 2.0 | Chordjack | 1 | -0.06 | +0.08 |
+
+结论与 proxy 指标一致：Jumpstream 稳定有效；JackSpeed 在 cfg2 下明显有效；
+Chordjack 的 target residual 基本不动，仍不合格。Overall 变化很小，说明这些效果不是单纯改难度。
