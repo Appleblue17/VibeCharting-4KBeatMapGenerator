@@ -98,6 +98,11 @@ def build_model(args):
             max_bars=init["state_dict"]["bar_pos.weight"].shape[0],
             max_audio_tokens=cfg.get("max_audio_tokens", args.max_audio_tokens),
             max_tokens=cfg.get("max_tokens", args.max_tokens),
+            window_bars=cfg.get("window_bars", args.window_bars),
+            window_channels=cfg.get("window_channels", 6),
+            window_layers=cfg.get("window_layers", args.window_layers),
+            max_windows=cfg.get("max_windows", args.max_windows),
+            style_dims=cfg.get("style_dims", 7),
         )
     model = V5Model(**kwargs)
     if init is not None:
