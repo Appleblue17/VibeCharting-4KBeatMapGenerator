@@ -229,9 +229,80 @@ python scripts/v5/generate.py \
   --cfg-scale 2.0 --seed 0 --device cuda
 ```
 
-## 7. 待办
+## 8. 15 首 held-out 审计（10k）
 
-- [ ] 上传 eval15，跑 15 首 × 3 seed 的 held-out 审计
-- [ ] 统计 star signed/abs/slope、`ident_run`、one-hand、hold、repetition warnings
+### 8.1 设置
+
+- eval15：15 首 held-out 曲，全部不在训练 samples 中
+- checkpoint：`v5_stage1_10k.pt`
+- 每首 3 个 seed（0/1/2），`temperature=1.0`，`max_hold_beats=32`
+- 不传 style（unconditional），plan 使用 predicted，不干预
+- 指标复用 `scripts/hpc/audit_compare.py`（rosu_pp star + rows/cells/hold/jack/one-hand/
+  repetition/ident_run）
+- 生成时遇到 `audio.ogg` 无法解码，V100 安装 ffmpeg 后补齐 3 个缺失文件
+
+### 8.2 结果
+
+以下 `human` 列为同一批 human chart 的均值；`signed/abs/slope` 是 15 首汇总。
+
+| metric | human | seed 0 | seed 1 | seed 2 |
+|---|---:|---:|---:|---:|
+| notes | 2867 | 2645 | 2697 | 2637 |
+| rows/bar | 11.76 | 11.39 | 12.00 | 11.51 |
+| cells/row | 1.566 | 1.484 | 1.427 | 1.436 |
+| jack | 0.044 | 0.079 | 0.058 | 0.063 |
+| hold | 0.242 | 0.127 | 0.174 | 0.128 |
+| density_sd | 4.260 | 4.867 | 4.716 | 4.626 |
+| one_hand mean | 2.70 | 4.21 | 3.28 | 4.19 |
+| one_hand max | - | 10.4 | 8.4 | 11.0 |
+| rep25 | 0.095 | 0.173 | 0.110 | 0.136 |
+| rep50 | 0.157 | 0.220 | 0.166 | 0.183 |
+| ident_run mean | 4.13 | 6.53 | 5.93 | 7.80 |
+| ident_run max | 15 | 16 | 11 | **30** |
+
+| star 指标 | seed 0 | seed 1 | seed 2 |
+|---|---:|---:|---:|
+| signed error | -0.02 | +0.03 | -0.06 |
+| abs error | 0.45 | 0.56 | 0.60 |
+| corr | 0.87 | 0.85 | 0.81 |
+| slope | 0.87 | 0.91 | 0.80 |
+| \|err\|>1 | 1/15 | 3/15 | 4/15 |
+| \|err\|>2 | 0/15 | 0/15 | 0/15 |
+
+重复模式：
+
+- n-gram repetition warnings：`0/15`（三个 seed 都是）
+- tandem repeat：绝对 `0/15`，相对 human `0/15`
+- 但 `ident_run >= 8`：human `1/15`，seed0 `4/15`，seed1 `5/15`，seed2 `5/15`
+- seed2 最差：`1386965_2864883` ident_run=30，`642016_1361219` ident_run=24
+
+### 8.3 解释
+
+1. **Star 校准整体还可以**：signed 接近 0，abs 0.45–0.60，没有超过 2 星的错误；
+   但 slope 只有 0.80–0.91，说明难度跨度被压缩（简单曲偏难、困难曲偏简单）。
+2. **重复是当前最大问题**：n-gram/tandem 指标没报警，但存在很长的 identical-chord run；
+   `ident_run` 在 4–5 首上超过 human 基线，seed2 出现 30 的极端值。
+3. **纹理偏硬**：jack 约是 human 的 1.4–1.8 倍，hold 只有 human 的 0.52–0.72；
+   同时 one-hand 在 1–2 首上超过 8 拍。
+4. **seed 方差较大**：abs error 0.45–0.60，ident_run max 11–30，说明采样策略需要 guard。
+   seed2 的 `1386965_2864883`（ident_run=30）实际是 88 ms 间隔、连续 30 个同一列的
+   单键 jack，不是重复 chord loop；`642016_1361219`（24）也是长 `[0,1]` 重复。
+5. 与之前 v4a21 的 15 首参考（signed -0.06，abs 0.46，slope 1.04，ident_run 6.3）相比，
+   v5 的 star abs 没有明显改善，slope 更差，ident_run 更差；不能算通过 no-regression gate。
+
+### 8.4 结论
+
+- 不启动 stage 2。
+- 先做重复/tandem guard 或 loop-aware 训练，优先修复 `ident_run`，再谈 style/plan 进一步提升。
+- 需要单独检查 `1386965_2864883` 和 `642016_1361219` 的生成谱，确认是长段同 chord loop，
+  还是 hold 表示/解码造成的伪重复。
+- 需要补 hold 校准：当前 hold 明显低于 human。
+
+## 9. 待办
+
+- [x] 上传 eval15，跑 15 首 × 3 seed 的 held-out 审计
+- [x] 统计 star signed/abs/slope、`ident_run`、one-hand、hold、repetition warnings
+- [ ] 用同一批 eval15 直接跑 v4a21 base，做同条件 no-regression 对比
+- [x] 检查 seed2 的 ident_run=30 / 24 两个案例（确认是长单列/双列 jack，不是重复 chord loop）
 - [ ] 审计通过后再决定是否启动 stage 2（plan teacher 1.0 → 0.5，1,000 步）
 - [ ] 若 style 仍不合格，增加 style 监督或更长训练，而不是直接进 stage 2
