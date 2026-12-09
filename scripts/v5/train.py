@@ -123,6 +123,10 @@ def main() -> int:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--plan-weight", type=float, default=1.0)
     parser.add_argument("--plan-teacher-prob", type=float, default=1.0)
+    parser.add_argument("--plan-teacher-final", type=float, default=None,
+                        help="linearly move plan teacher probability to this value")
+    parser.add_argument("--plan-teacher-steps", type=int, default=0,
+                        help="steps for the plan teacher schedule (0 = --steps)")
     parser.add_argument("--plan-dropout", type=float, default=0.0)
     parser.add_argument("--align-start", type=float, default=0.1)
     parser.add_argument("--align-decay-steps", type=int, default=2000)
@@ -174,10 +178,17 @@ def main() -> int:
             step, start=args.align_start, decay_steps=args.align_decay_steps,
             stop_step=args.align_stop_step,
         )
+        teacher_prob = args.plan_teacher_prob
+        if args.plan_teacher_final is not None:
+            span = args.plan_teacher_steps or args.steps
+            fraction = min(step / max(span, 1), 1.0)
+            teacher_prob = args.plan_teacher_prob + (
+                args.plan_teacher_final - args.plan_teacher_prob
+            ) * fraction
         loss = v5_batch_loss(
             model, example, style=style, style_mask=style_mask, device=device,
             band=args.band, enc_band=args.enc_band, plan_weight=args.plan_weight,
-            plan_teacher_prob=args.plan_teacher_prob, plan_dropout=args.plan_dropout,
+            plan_teacher_prob=teacher_prob, plan_dropout=args.plan_dropout,
             align_weight=align, generator=generator,
         )
         (loss / args.accum).backward()
