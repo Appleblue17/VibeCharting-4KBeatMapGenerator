@@ -39,7 +39,7 @@ def load_style_targets(path: str | None):
     return {song: values[index].tolist() for index, song in enumerate(songs)}
 
 
-def load_examples(args, device: str):
+def load_examples(args, device: str, conv_stride: int, max_audio_tokens: int):
     charts = find_charts(Path(args.data_root), require_audio=False)
     random.Random(args.seed).shuffle(charts)
     if args.limit:
@@ -56,7 +56,7 @@ def load_examples(args, device: str):
             example = whole_song_example(
                 beatmap, schedule, mel, difficulty=read_difficulty(folder), window="audio",
             )
-            if len(example.mel) // args.conv_stride > args.max_audio_tokens:
+            if len(example.mel) // conv_stride > max_audio_tokens:
                 continue
             if len(example.head_ids) - 1 > args.max_tokens:
                 continue
@@ -144,7 +144,7 @@ def main() -> int:
     np.random.seed(args.seed)
     device = resolve_device(args.device)
     model = build_model(args).to(device)
-    examples = load_examples(args, device)
+    examples = load_examples(args, device, model.conv_stride, model.max_audio_tokens)
     styles = load_style_targets(args.style_targets)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     generator = torch.Generator(device="cpu").manual_seed(args.seed)
