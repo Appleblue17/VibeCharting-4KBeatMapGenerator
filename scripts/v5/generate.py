@@ -18,6 +18,7 @@ from vc4k.model import load_state
 from vc4k.osu import load, set_format_version
 from vc4k.osu_writer import notes_to_hitobject_lines, replace_hitobjects, strip_online_ids
 from vc4k.osz import package_osz
+from vc4k.repair import repair_min_gaps
 from vc4k.samples import find_audio, parse_stem_strides, read_difficulty
 from vc4k.timing import TimingSchedule
 from vc4k.tokenizer import R, decode_notes, first_audible_bar, first_bar_of, from_ids
@@ -98,6 +99,10 @@ def main() -> int:
     parser.add_argument("--top-k", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-hold-beats", type=float, default=32.0)
+    parser.add_argument("--repair-min-gap", action=argparse.BooleanOptionalAction, default=True,
+                        help="repair same-column minimum gaps; --no-repair-min-gap disables")
+    parser.add_argument("--min-gap-ms", type=float, default=None,
+                        help="override the star-based same-column gap threshold")
     parser.add_argument("--role-decode", default="marginal", choices=("marginal", "joint"))
     parser.add_argument("--osz-dir", default=None)
     parser.add_argument("--device", default="auto")
@@ -134,7 +139,14 @@ def main() -> int:
         plan_gain=args.plan_gain,
     )
     notes = list(decode_notes(from_ids(heads, states), schedule, first_bar=first))
+    gap_report = None
+    if args.repair_min_gap:
+        notes, gap_report = repair_min_gaps(
+            notes, schedule, difficulty, threshold_ms=args.min_gap_ms,
+        )
     print("bars", len(bar_slots), "notes", len(notes))
+    if gap_report is not None:
+        print("gap_repair", gap_report.summary())
     text = replace_hitobjects(
         osu_path.read_text(encoding="utf-8-sig"),
         notes_to_hitobject_lines(notes, schedule),

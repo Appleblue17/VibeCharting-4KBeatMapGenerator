@@ -55,3 +55,17 @@ min_gap_ms = clamp(105 - 9 * osu_star, 30, 100)
 - 这个函数基本贴着 human 的 p1，适合作为生成谱的修复阈值；
 - start 和 tail 可以共用同一个阈值；
 - 如果更保守，tail 可以额外加 5ms release margin，但会多删约 1% 的 human tail；先不加。
+
+## 实现
+
+- 模块：`src/vc4k/repair.py`
+- 生成入口默认启用：`scripts/v5/generate.py`
+- 关闭：`--no-repair-min-gap`
+- 覆盖阈值：`--min-gap-ms`
+- 处理顺序：按 beat 逐列比较；tap 优先移到同时间空闲列，否则删除；hold 不移动，违规时删除。
+
+实测：
+
+- 2170099（v5 stage2，star 3.46，阈值 73.9ms）：656 → 619 notes，58 moved / 37 removed，
+  star 5.52 → 4.74，rep25 .436 → .116；
+- 1602476（star 2.52，阈值 82.3ms）：647 notes，0 moved / 0 removed。
