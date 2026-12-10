@@ -25,12 +25,13 @@ from vc4k.train import resolve_device
 from vc4k.v5 import V5Model
 
 
-def parse_style(value: str | None):
+def parse_style(value: str | None, n_dims: int = 7):
     if not value:
         return None, None
     parts = [part.strip() for part in value.split(",")]
-    if len(parts) != 7:
-        raise SystemExit("--style must have seven comma-separated values; use _ for blank")
+    if len(parts) != n_dims:
+        raise SystemExit(
+            "--style must have {} comma-separated values; use _ for blank".format(n_dims))
     values, mask = [], []
     for part in parts:
         if part in ("", "_", "?"):
@@ -102,10 +103,10 @@ def main() -> int:
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
     args.device = resolve_device(args.device)
-    style_values, style_mask = parse_style(args.style)
+    model, config = build_model(args.ckpt, args.device)
+    style_values, style_mask = parse_style(args.style, getattr(model, "style_dims", 7))
     style = None if style_values is None else torch.tensor([style_values], device=args.device)
     mask = None if style_mask is None else torch.tensor([style_mask], device=args.device)
-    model, config = build_model(args.ckpt, args.device)
     print("loaded", args.ckpt, "({} params, device {})".format(
         sum(p.numel() for p in model.parameters()), args.device))
 

@@ -27,16 +27,21 @@ from vc4k.train import resolve_device
 from vc4k.v5 import V5Model, alignment_weight, load_v2_backbone, v5_batch_loss
 
 
-def load_style_targets(path: str | None):
+def load_style_targets(path: str | None, style_dims: int = 7):
     if not path:
         return {}
     data = np.load(path)
     songs = [str(song) for song in data["songs"]]
-    values = np.asarray(data["msd"], dtype=np.float32)
+    # Prefer the raw MSD table: it keeps one consistent ruler across dimensions.
+    # The old residual-z table remains a fallback for pre-v6 target files.
+    values = np.asarray(data["raw"], dtype=np.float32) if "raw" in data else np.asarray(
+        data["msd"], dtype=np.float32)
     if values.ndim != 2 or values.shape[1] not in (7, 8):
-        raise ValueError("style targets must be [N, 7] or [N, 8] (Overall is dropped)")
-    if values.shape[1] == 8:
+        raise ValueError("style targets must be [N, 7] or [N, 8]")
+    if style_dims == 7 and values.shape[1] == 8:
         values = values[:, 1:]
+    elif style_dims == 8 and values.shape[1] != 8:
+        raise ValueError("style_dims=8 requires an eight-column target table")
     return {song: values[index].tolist() for index, song in enumerate(songs)}
 
 
@@ -83,7 +88,7 @@ def build_model(args):
         max_tokens=args.max_tokens, cross_band=args.cross_band, rope=False,
         state_head="joint", time_embed=True, window_bars=args.window_bars,
         window_channels=6, window_layers=args.window_layers, max_windows=args.max_windows,
-        style_dims=7,
+        style_dims=args.style_dims,
     )
     source = args.resume or args.init_ckpt
     init = None
@@ -104,7 +109,7 @@ def build_model(args):
             window_channels=cfg.get("window_channels", 6),
             window_layers=cfg.get("window_layers", args.window_layers),
             max_windows=cfg.get("max_windows", args.max_windows),
-            style_dims=cfg.get("style_dims", 7),
+            style_dims=args.style_dims,
         )
     model = V5Model(**kwargs)
     if init is not None:
@@ -130,6 +135,8 @@ def main() -> int:
     parser.add_argument("--resume", default=None,
                         help="full v5 checkpoint to resume from; --steps is the total target step")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--log-jsonl", default=None,
+                        help="append one JSON record per step for the loss curve")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -151,6 +158,11 @@ def main() -> int:
     parser.add_argument("--align-stop-step", type=int, default=None)
     parser.add_argument("--style-dim-dropout", type=float, default=0.25)
     parser.add_argument("--style-dropout", type=float, default=0.1)
+    parser.add_argument("--style-dims", type=int, default=7, choices=(7, 8),
+                        help="7 style dims, or 8 to include raw MSD Overall")
+    parser.add_argument("--style-mask-mode", default="independent",
+                        choices=("independent", "structured"),
+                        help="structured samples a kept-dim count first, so 0/1/2 dims are common")
     parser.add_argument("--d-model", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=4)
     parser.add_argument("--layers", type=int, default=6)
@@ -176,7 +188,7 @@ def main() -> int:
             raise SystemExit(f"resume step {start_step} >= target steps {args.steps}")
     model = build_model(args).to(device)
     examples = load_examples(args, device, model.conv_stride, model.max_audio_tokens)
-    styles = load_style_targets(args.style_targets)
+    styles = load_style_targets(args.style_targets, args.style_dims)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     generator = torch.Generator(device="cpu").manual_seed(args.seed)
     config = {key: value for key, value in vars(args).items() if key != "out"}
@@ -191,7 +203,8 @@ def main() -> int:
                 config[key] = init_cfg[key]
         config["max_bars"] = init_ckpt["state_dict"]["bar_pos.weight"].shape[0]
     config["model_version"] = "v5"
-    config["style_dims"] = 7
+    config["style_dims"] = args.style_dims
+    config["style_mask_mode"] = args.style_mask_mode
     config["window_channels"] = 6
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -203,8 +216,18 @@ def main() -> int:
         style = style_mask = None
         if style_values is not None:
             style = torch.tensor([style_values], dtype=torch.float32, device=device)
-            style_mask = torch.ones(1, 7, device=device)
-            keep = (torch.rand(7, generator=generator) >= args.style_dim_dropout).float().to(device)
+            n_dims = args.style_dims
+            style_mask = torch.ones(1, n_dims, device=device)
+            if args.style_mask_mode == "structured":
+                # Cover the user-facing cases (nothing / one dim / two dims) much more often
+                # than independent 25% dropout would.
+                weights = [0.10, 0.20, 0.20, 0.15, 0.10, 0.10, 0.05, 0.05, 0.05]
+                k = random.choices(range(n_dims + 1), weights=weights[:n_dims + 1])[0]
+                chosen = set(random.sample(range(n_dims), k))
+                keep = torch.tensor([1.0 if i in chosen else 0.0 for i in range(n_dims)],
+                                    device=device)
+            else:
+                keep = (torch.rand(n_dims, generator=generator) >= args.style_dim_dropout).float().to(device)
             style_mask = style_mask * keep.unsqueeze(0)
             if torch.rand(1, generator=generator) < args.style_dropout:
                 style_mask.zero_()
@@ -225,6 +248,12 @@ def main() -> int:
             plan_teacher_prob=teacher_prob, plan_dropout=args.plan_dropout,
             align_weight=align, generator=generator,
         )
+        if args.log_jsonl:
+            record = {"step": step, "loss": float(loss.detach()), "align": align,
+                      "teacher_prob": teacher_prob, "lr": optimizer.param_groups[0]["lr"],
+                      "style_kept": int(style_mask.sum()) if style_mask is not None else 0}
+            with open(args.log_jsonl, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
         (loss / args.accum).backward()
         if step % args.accum == 0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
