@@ -28,26 +28,31 @@ from vc4k.train import resolve_device
 from vc4k.v5 import V5Model, alignment_weight, load_v2_backbone, v5_batch_loss
 
 
-def load_style_targets(path: str | None, style_dims: int = 7):
+def load_style_targets(path: str | None, style_dims: int = 8):
     if not path:
         return {}
     data = np.load(path)
     songs = [str(song) for song in data["songs"]]
-    # Prefer the raw MSD table: it keeps one consistent ruler across dimensions.
-    # The old residual-z table remains a fallback for pre-v6 target files.
-    values = np.asarray(data["raw"], dtype=np.float32) if "raw" in data else np.asarray(
-        data["msd"], dtype=np.float32)
+    values = np.asarray(data["msd"], dtype=np.float32)
     if values.ndim != 2 or values.shape[1] not in (7, 8):
-        raise ValueError("style targets must be [N, 7] or [N, 8]")
-    if style_dims == 7 and values.shape[1] == 8:
+        raise ValueError("style targets must be [N, 7] or [N, 8] (Overall is dropped)")
+    if values.shape[1] == 8:
         values = values[:, 1:]
-    elif style_dims == 8 and values.shape[1] != 8:
-        raise ValueError("style_dims=8 requires an eight-column target table")
+    if style_dims == 8:
+        if "hold" not in data:
+            raise ValueError("style_dims=8 requires a hold-ratio column")
+        hold = np.asarray(data["hold"], dtype=np.float32).reshape(-1, 1)
+        hold = hold * float(data["hold_scale"]) if "hold_scale" in data else hold
+        if hold.shape[0] != values.shape[0]:
+            raise ValueError("hold ratio count does not match style targets")
+        values = np.concatenate([values, hold], axis=1)
+    elif style_dims != 7:
+        raise ValueError("style_dims must be 7 or 8")
     return {song: values[index].tolist() for index, song in enumerate(songs)}
 
 
 class LazyExamples:
-    """Build one whole-song example per step instead of keeping 8k mel crops in RAM."""
+    """Load one whole-song example per step; 8k mel crops do not fit in RAM."""
 
     def __init__(self, charts):
         self.charts = charts
@@ -153,8 +158,6 @@ def main() -> int:
     parser.add_argument("--resume", default=None,
                         help="full v5 checkpoint to resume from; --steps is the total target step")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--log-jsonl", default=None,
-                        help="append one JSON record per step for the loss curve")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--lr", type=float, default=1e-4)
@@ -176,11 +179,7 @@ def main() -> int:
     parser.add_argument("--align-stop-step", type=int, default=None)
     parser.add_argument("--style-dim-dropout", type=float, default=0.25)
     parser.add_argument("--style-dropout", type=float, default=0.1)
-    parser.add_argument("--style-dims", type=int, default=7, choices=(7, 8),
-                        help="7 style dims, or 8 to include raw MSD Overall")
-    parser.add_argument("--style-mask-mode", default="independent",
-                        choices=("independent", "structured"),
-                        help="structured samples a kept-dim count first, so 0/1/2 dims are common")
+    parser.add_argument("--style-dims", type=int, default=8, choices=(7, 8))
     parser.add_argument("--d-model", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=4)
     parser.add_argument("--layers", type=int, default=6)
@@ -222,12 +221,10 @@ def main() -> int:
         config["max_bars"] = init_ckpt["state_dict"]["bar_pos.weight"].shape[0]
     config["model_version"] = "v5"
     config["style_dims"] = args.style_dims
-    config["style_mask_mode"] = args.style_mask_mode
     config["window_channels"] = 6
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     optimizer.zero_grad(set_to_none=True)
-    mask_rng = random.Random(args.seed)
     print(f"training from step {start_step} to {args.steps}", flush=True)
     for step in range(start_step + 1, args.steps + 1):
         example, song = examples[(step - 1) % len(examples)]
@@ -235,18 +232,9 @@ def main() -> int:
         style = style_mask = None
         if style_values is not None:
             style = torch.tensor([style_values], dtype=torch.float32, device=device)
-            n_dims = args.style_dims
-            style_mask = torch.ones(1, n_dims, device=device)
-            if args.style_mask_mode == "structured":
-                # Cover the user-facing cases (nothing / one dim / two dims) much more often
-                # than independent 25% dropout would.
-                weights = [0.10, 0.20, 0.20, 0.15, 0.10, 0.10, 0.05, 0.05, 0.05]
-                k = mask_rng.choices(range(n_dims + 1), weights=weights[:n_dims + 1])[0]
-                chosen = set(mask_rng.sample(range(n_dims), k))
-                keep = torch.tensor([1.0 if i in chosen else 0.0 for i in range(n_dims)],
-                                    device=device)
-            else:
-                keep = (torch.rand(n_dims, generator=generator) >= args.style_dim_dropout).float().to(device)
+            style_mask = torch.ones(1, args.style_dims, device=device)
+            keep = (torch.rand(args.style_dims, generator=generator)
+                    >= args.style_dim_dropout).float().to(device)
             style_mask = style_mask * keep.unsqueeze(0)
             if torch.rand(1, generator=generator) < args.style_dropout:
                 style_mask.zero_()
@@ -267,12 +255,6 @@ def main() -> int:
             plan_teacher_prob=teacher_prob, plan_dropout=args.plan_dropout,
             align_weight=align, generator=generator,
         )
-        if args.log_jsonl:
-            record = {"step": step, "loss": float(loss.detach()), "align": align,
-                      "teacher_prob": teacher_prob, "lr": optimizer.param_groups[0]["lr"],
-                      "style_kept": int(style_mask.sum()) if style_mask is not None else 0}
-            with open(args.log_jsonl, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record) + "\n")
         (loss / args.accum).backward()
         if step % args.accum == 0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

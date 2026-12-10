@@ -247,16 +247,6 @@ class V5Model(V2Model):
         style_embed = self._style_embedding(
             style, style_mask, mel.shape[0], device, scale=style_scale,
         )
-        # CFG should remove the *known* style values while keeping the same mask shape:
-        # the unconditional branch is the learned all-unknown embedding, not a zero vector.
-        if style is not None and cfg_scale != 1.0:
-            blank_mask = (torch.zeros_like(style_mask) if style_mask is not None
-                          else torch.zeros_like(style))
-            uncond_style_embed = self._style_embedding(
-                style, blank_mask, mel.shape[0], device, scale=style_scale,
-            )
-        else:
-            uncond_style_embed = None
         bar_spans = list(bar_slots) if bar_slots else None
         prefix = self._slot_prefix(bar_spans, bars, meter)
         cache = V5DecoderKVCache(self.dec, memory)
@@ -289,8 +279,7 @@ class V5Model(V2Model):
             window_cond = plan_tokens[:, window].unsqueeze(1)
             cond = window_cond + style_embed.unsqueeze(1)
             # CFG here guides the style channel only; the window plan stays in both branches.
-            uncond = window_cond if uncond_style_embed is None else (
-                window_cond + uncond_style_embed.unsqueeze(1))
+            uncond = window_cond
             is_bar = previous_head == HEAD_BAR
             center = torch.tensor(
                 [[min(prev_slot // self.conv_stride, max(memory_len - 1, 0))]], device=device)
