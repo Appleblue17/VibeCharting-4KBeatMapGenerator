@@ -227,6 +227,7 @@ def main() -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     optimizer.zero_grad(set_to_none=True)
+    mask_rng = random.Random(args.seed)
     print(f"training from step {start_step} to {args.steps}", flush=True)
     for step in range(start_step + 1, args.steps + 1):
         example, song = examples[(step - 1) % len(examples)]
@@ -240,8 +241,8 @@ def main() -> int:
                 # Cover the user-facing cases (nothing / one dim / two dims) much more often
                 # than independent 25% dropout would.
                 weights = [0.10, 0.20, 0.20, 0.15, 0.10, 0.10, 0.05, 0.05, 0.05]
-                k = random.choices(range(n_dims + 1), weights=weights[:n_dims + 1])[0]
-                chosen = set(random.sample(range(n_dims), k))
+                k = mask_rng.choices(range(n_dims + 1), weights=weights[:n_dims + 1])[0]
+                chosen = set(mask_rng.sample(range(n_dims), k))
                 keep = torch.tensor([1.0 if i in chosen else 0.0 for i in range(n_dims)],
                                     device=device)
             else:
