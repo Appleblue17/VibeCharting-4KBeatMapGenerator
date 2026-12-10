@@ -915,3 +915,41 @@ Jumpstream 基线是 -2.13，请求 -2 时几乎等于基线，请求 +2 则相�
 - 所有维度的 slope 只有 0.2–0.5（Chordjack 的 2.0 由窄范围和离群点造成，
   corr 仅 0.36），corr 仅 0.1–0.5：**模型对 7 维的绝对幅度和排序都弱**，
   不只是极端值被压缩。
+
+## 19. MSD style 标签的归一化
+
+`--style` 的 7 个值不是 raw MSD，也不是把 8 维各自独立标准化。构造分两步，
+统计量全部来自 **1500 首有 MSD 标签的训练曲**（不是 eval15，也不是逐曲）：
+
+1. **Overall**：对 raw Overall 做 z-score，
+   `z_O = (O - 15.1284) / 6.7478`；
+2. **7 个 style 维**：先用训练集拟合 `raw_j ~ a_j * O + b_j`，取残差
+   `r_j = raw_j - (a_j * O + b_j)`，再除以该残差的训练集标准差：
+   `z_j = r_j / sd_j`。
+
+回归系数与残差 sd：
+
+| 维度 | a | b | sd |
+|---|---:|---:|---:|
+| Stream | +0.7970 | +0.7792 | 1.5152 |
+| Jumpstream | +0.8760 | +0.4661 | 1.4363 |
+| Handstream | +0.8492 | -2.5449 | 2.1925 |
+| Stamina | +0.9694 | -0.2435 | 0.6910 |
+| JackSpeed | +0.6473 | -1.6444 | 1.2748 |
+| Chordjack | +0.7650 | -1.4625 | 1.5885 |
+| Technical | +0.9095 | +0.8546 | 1.0925 |
+
+所以 `z_j = 0` 表示“该维正好等于这个 Overall 的预期值”，`z_j = +1` 表示
+“比同等 Overall 的预期高 1 个 residual SD”。不同维的 `+1` 对应不同的 raw MSD
+幅度；例如 Stamina 的 sd 只有 0.69，Technical 是 1.09，不能横跨维度直接比较。
+
+例：`642016_1361219` 的 human raw Jumpstream 是 14.82，Overall 是 19.88。
+预期 `0.8760 × 19.88 + 0.4661 = 17.88`，残差 `14.82 - 17.88 = -3.06`，
+除以 sd 1.4363 得 `-2.13`，即 manifest 里的 `-2.1318`。
+
+两个容易混淆的点：
+
+- 7 维标签**不包含 Overall**；训练时 8 列 `msd` 会丢掉第 0 列（`load_style_targets`）；
+- 模型实际接收的 `--difficulty` 是 **osu star**（`meta.json` 的 `difficultyrating`），
+  不是 MSD Overall，也没有用上面的 MSD 统计量归一化。MSD Overall 只用于
+  residual 构造和评估。
