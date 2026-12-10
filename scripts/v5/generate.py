@@ -25,7 +25,7 @@ from vc4k.train import resolve_device
 from vc4k.v5 import V5Model
 
 
-def parse_style(value: str | None, n_dims: int = 7):
+def parse_style(value: str | None, n_dims: int = 8):
     if not value:
         return None, None
     parts = [part.strip() for part in value.split(",")]
@@ -85,7 +85,7 @@ def main() -> int:
     parser.add_argument("--out", required=True)
     parser.add_argument("--ckpt", required=True)
     parser.add_argument("--style", default=None,
-                        help="seven comma-separated normalized style values; _ leaves a dim blank")
+                        help="eight comma-separated style values; _ leaves a dim blank")
     parser.add_argument("--cfg-scale", type=float, default=1.0,
                         help="style classifier-free guidance scale (1 = conditional, 1.5-3 stronger)")
     parser.add_argument("--style-scale", type=float, default=1.0,
@@ -104,7 +104,7 @@ def main() -> int:
     args = parser.parse_args()
     args.device = resolve_device(args.device)
     model, config = build_model(args.ckpt, args.device)
-    style_values, style_mask = parse_style(args.style, getattr(model, "style_dims", 7))
+    style_values, style_mask = parse_style(args.style, getattr(model, "style_dims", 8))
     style = None if style_values is None else torch.tensor([style_values], device=args.device)
     mask = None if style_mask is None else torch.tensor([style_mask], device=args.device)
     print("loaded", args.ckpt, "({} params, device {})".format(

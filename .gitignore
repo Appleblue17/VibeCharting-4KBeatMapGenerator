@@ -23,3 +23,4 @@ scripts/hpc/*
 !scripts/hpc/selfsp_census250.sbatch
 !scripts/hpc/selfsp_train_next.sbatch
 !scripts/hpc/selfsp_eval_next.sbatch
+v7_targets.npz
