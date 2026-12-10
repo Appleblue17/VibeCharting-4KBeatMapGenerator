@@ -23,6 +23,7 @@ from vc4k.model import load_state
 from vc4k.osu import load
 from vc4k.samples import find_charts, parse_stem_strides, read_difficulty, set_key
 from vc4k.timing import TimingSchedule
+from vc4k.tokenizer import encode_tokens
 from vc4k.train import resolve_device
 from vc4k.v5 import V5Model, alignment_weight, load_v2_backbone, v5_batch_loss
 
@@ -45,6 +46,26 @@ def load_style_targets(path: str | None, style_dims: int = 7):
     return {song: values[index].tolist() for index, song in enumerate(songs)}
 
 
+class LazyExamples:
+    """Build one whole-song example per step instead of keeping 8k mel crops in RAM."""
+
+    def __init__(self, charts):
+        self.charts = charts
+
+    def __len__(self):
+        return len(self.charts)
+
+    def __getitem__(self, index):
+        folder, osu_path, cache_path, difficulty = self.charts[index]
+        beatmap = load(osu_path)
+        schedule = TimingSchedule.from_beatmap(beatmap)
+        mel = np.load(cache_path)
+        example = whole_song_example(
+            beatmap, schedule, mel, difficulty=difficulty, window="audio",
+        )
+        return example, folder.name
+
+
 def load_examples(args, device: str, conv_stride: int, max_audio_tokens: int):
     charts = find_charts(Path(args.data_root), require_audio=False)
     excluded = {part for part in (args.exclude_sets or "").split(",") if part}
@@ -63,21 +84,18 @@ def load_examples(args, device: str, conv_stride: int, max_audio_tokens: int):
         try:
             beatmap = load(osu_path)
             schedule = TimingSchedule.from_beatmap(beatmap)
-            mel = np.load(cache_path)
-            example = whole_song_example(
-                beatmap, schedule, mel, difficulty=read_difficulty(folder), window="audio",
-            )
-            if len(example.mel) // conv_stride > max_audio_tokens:
+            mel_len = int(np.load(cache_path, mmap_mode="r").shape[0])
+            if mel_len // conv_stride > max_audio_tokens:
                 continue
-            if len(example.head_ids) - 1 > args.max_tokens:
+            if len(encode_tokens(beatmap, schedule)) - 1 > args.max_tokens:
                 continue
-            examples.append((example, folder.name))
+            examples.append((folder, osu_path, cache_path, read_difficulty(folder)))
         except Exception as error:
             print("skip", folder.name, str(error)[:120], flush=True)
     if not examples:
         raise SystemExit("no usable examples")
     print("examples", len(examples), "device", device, flush=True)
-    return examples
+    return LazyExamples(examples)
 
 
 def build_model(args):
