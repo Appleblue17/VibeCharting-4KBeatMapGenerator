@@ -60,6 +60,17 @@
 
 启动脚本：`run_v7_stage1.sh`
 
+## Stage 2
+
+- 从 `v7_stage1_8k_step8000.pt` 初始化（8k stage1 中综合最好）
+- 总长 2,000 步，每 200 步保存
+- `lr=2e-5`，`accum=4`
+- plan teacher 1.0 → 0.5，前 1,000 步完成
+- `align_start=0.02`，decay 500
+- style 配置与 stage1 相同：independent mask、`style_dim_dropout=0.25`、`style_dropout=0.2`
+- 启动脚本：`run_v7_stage2.sh`
+- 先评估 step1000 / step2000 的 3 首 base
+
 ## 检查
 
 - 8k 样本与 mel 均为 8000
