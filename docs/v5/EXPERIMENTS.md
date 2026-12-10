@@ -896,6 +896,16 @@ eval15 生成时没有传 `--style`（`style=None`，模型用 learned unknown�
 前四维在所有 72 张里都只作为基线传入，因此它们的 signed 就是纯偏移；
 Jumpstream / JackSpeed / Stamina 只统计 48 张未受控样本。
 
+统计口径：`x` 是 manifest 里的请求值，`y` 是生成谱重打分后的归一化值；
+slope 为 OLS 斜率，corr 为 Pearson 相关。前四维的 72 个点来自 6 首 × 3 种受控
+维度 × ±2 × 2 seeds，每首的 base 重复 12 次，因此**有效独立样本只有 6 首**，
+slope/corr 只作描述，不应当作显著性检验。受控维的 gain 另算：
+`(mean(y|+2) - mean(y|-2)) / 4`。
+
+另需注意：受控维用的是**绝对 ±2**，不是 `base ± 2`。例如 `642016` 的 human
+Jumpstream 基线是 -2.13，请求 -2 时几乎等于基线，请求 +2 则相对基线偏移 4.13。
+这会让基线本身极端的曲目对比区间不对称。
+
 结论：
 
 - **Overall 没有全局偏移**（+0.09 z），这点成立；
