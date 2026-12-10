@@ -9,6 +9,7 @@ __pycache__/
 .tmp/
 data/
 submit/
+exports/
 
 .secret
 
