@@ -3,6 +3,42 @@
 Newest first. Versions follow the milestone tags; `v1.x` is the plan-head research line on top of
 v3. Details of failed v4 experiments are in [ISSUE-V4.md](ISSUE-V4.md).
 
+## 2026-12-10 - v5 / v6 / v7 model line
+
+### Selected
+
+- **`v5_stage2.pt` is the current best generator.** It is a 7D normalized-MSD style model
+  trained on 1.8k charts, with 10k stage-1 steps plus 1k stage-2 plan-authority steps.
+- Full eval15 (15 held-out sets, seed0): star abs 0.43, MSD Overall abs 1.32, hold 0.218,
+  `ident_run` 4.13 mean / 9 max, one-hand 2.67 mean / 6.5 max, rep25 0.064.
+- Second independent held-out set (the other 15 held-out sets): star abs 0.55, MSD abs 1.85,
+  hold 0.181, ident 3.73 / 12, one-hand 2.53 / 5.0, rep25 0.096. The model degrades on harder
+  songs but does not collapse.
+
+### Experiments
+
+- **v6 stage 1 (8k charts, raw 7D MSD style):** architecture identical to v5, but raw style
+  inputs plus the zero-initialised output made the style embedding effectively dead
+  (real-input norm ~0.02 vs v5 ~1.8). Base quality on the 3-song probe was comparable to v6
+  but did not beat v5 stage2. Not promoted.
+- **v7 stage 1 (8k charts, 8D style):** 7 normalized MSD dimensions plus
+  `hold_notes / total_notes * 5`. Stage-1 step8000 was slightly better than v5 stage1 on the
+  3-song probe (star abs 0.23 vs 0.29; MSD abs 1.11 vs 1.42), and broadly tied v6 stage1.
+- **v7 stage 2 (2k steps, checkpoints every 200):** step400 and step2000 were evaluated on the
+  full eval15. Step400: star abs 0.58, MSD abs 2.47, hold 0.162, ident 5.53 / 15, one-hand
+  3.67 / 8.5, rep25 0.129. Step2000: star abs 0.71, MSD abs 2.76, hold 0.114, ident 7.93 / 23,
+  one-hand 4.78 / 27.7, rep25 0.151. Both are worse than v5 stage2.
+- The two songs where v5 failed most (`2170099_4579793`, `434405_936047`) were re-run with
+  v7 stage1 / stage2 400 / 1600. v7 stage2 400 is much better on those two (average dstar
+  +0.16 vs v5 +1.60), but this is a different failure set, not an overall win.
+
+### Decision
+
+- Keep `v5_stage2.pt` as the production generator.
+- Archive `v7_stage2_8k_step400.pt` and its parent `v7_stage1_8k_step8000.pt` as experiment
+  checkpoints. Do not use v7 for base-quality generation.
+- Model checksums and backup paths are in [MODELS.md](MODELS.md).
+
 ## Unreleased - v4a.4 through v4a.21
 
 ### Added
@@ -180,4 +216,3 @@ v3. Details of failed v4 experiments are in [ISSUE-V4.md](ISSUE-V4.md).
 - Stage 0 GOCT reproduction (CPU) as the baseline.
 - Bar-relative tokenizer at R=48, 4 columns, 5 per-key states; `.osu`/`.osz` writers.
 - First encoder-decoder model, overfit-one-song test, corpus filters and timing validation.
-
