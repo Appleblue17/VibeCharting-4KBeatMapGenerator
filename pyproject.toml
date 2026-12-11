@@ -4,6 +4,16 @@ version = "0.0.1"
 description = "VibeCharting 4K osu!mania beatmap generator"
 requires-python = ">=3.11"
 
+[project.scripts]
+vc4k = "vc4k.cli:main"
+
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "python-multipart>=0.0.9",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests", "goct/tests"]

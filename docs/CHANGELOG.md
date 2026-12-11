@@ -3,6 +3,20 @@
 Newest first. Versions follow the milestone tags; `v1.x` is the plan-head research line on top of
 v3. Details of failed v4 experiments are in [ISSUE-V4.md](ISSUE-V4.md).
 
+## 2026-12-11 - product CLI and local web panel
+
+### Added
+
+- `vc4k generate` CLI with two input modes: constant-BPM audio, or a source `.osu`;
+- shared `vc4k.inference.ChartGenerator` pipeline used by CLI and web;
+- FastAPI web panel (`vc4k.web:app`) with upload, job polling and `.osz` download;
+- `.osz` packaging goes through the audio transcode guard, so Opus-mislabeled files become
+  playable MP3;
+- default inference starts at the audio/timing bar 0 rather than the source chart's first note;
+- inference min-gap repair is on by default.
+
+See [PRODUCT.md](PRODUCT.md).
+
 ## 2026-12-10 - v5 / v6 / v7 model line
 
 ### Selected

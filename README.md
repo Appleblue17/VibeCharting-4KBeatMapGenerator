@@ -7,15 +7,13 @@ in [docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
-- **Current model: v3** (`data/vc4k/out/v3.pt`). 13.7M parameters, RoPE, 6+6 layers, 128-token
-  cross-attention, joint 5^4 state head, whole-song decode. It generates full-length charts and is
-  the only checkpoint recommended for generation.
-- **Plan head (research)**: `v4a4_planlevel_events.pt` adds an 8-bar density head trained on
-  frozen v3 features. The head predicts the human profile well, but the decoder conditioning path
-  is not solved; do not treat it as a better generator. See [docs/ISSUE-V4.md](docs/ISSUE-V4.md).
-- **Next**: retrain v3 + the plan head together on the clean base, with one simple conditioning
-  path, and measure causality and level before adding anything else ([docs/PLAN.md](docs/PLAN.md)).
-  No inference-side controller is used.
+- **Current model: v5 stage2** (`v5_stage2.pt`, 18.6M parameters). 7D normalized-MSD style,
+  whole-song decode, plan authority, inference-side min-gap repair. See
+  [docs/VERSIONS.md](docs/VERSIONS.md) and [docs/MODELS.md](docs/MODELS.md).
+- **v7** is an archived experiment (8D style, hold ratio); it did not beat v5 stage2 on the
+  complete held-out evaluation.
+- **Product interface**: `vc4k generate` CLI and a local FastAPI panel; see
+  [docs/PRODUCT.md](docs/PRODUCT.md).
 - Stage 0 (GOCT reproduction) is historical and lives in `goct/`; it is not part of the current
   model.
 
@@ -24,7 +22,9 @@ in [docs/PLAN.md](docs/PLAN.md).
 | Path | What |
 |---|---|
 | `src/vc4k/` | current model: corpus, timing, tokenizer, audio, dataset, model, train, evaluate |
-| `scripts/` | `train_stage1.py`, `generate.py`, `fetch_corpus.py`, diagnostics |
+| `scripts/` | training/generation entry points, diagnostics |
+| `src/vc4k/inference.py` | product pipeline: audio/chart input, generation, repair, packaging |
+| `src/vc4k/web.py` | local FastAPI panel |
 | `configs/` | `v3.toml`, `v4a4_planlevel_events.toml` |
 | `docs/` | model card, architecture, plan, issue records, evaluation, HPC |
 | `archive/` | retired v1/v2 configs and scripts |
@@ -77,4 +77,3 @@ lazer.
 
 Index: [docs/README.md](docs/README.md). Start with the [model card](docs/MODEL-CARD.md) for
 generation, or [PLAN.md](docs/PLAN.md) for the current research state.
-
