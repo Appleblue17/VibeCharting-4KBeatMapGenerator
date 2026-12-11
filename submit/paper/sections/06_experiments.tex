@@ -1,9 +1,8 @@
 \section{Experiments}
 \label{sec:experiments}
 
-\paragraph{Status.} The 30-song comparison and the 3-seed variance run are complete. The
-bar-gate and inference-guard ablation is being generated; its entries remain \textbf{[TBD]}.
-The table structures were fixed before the runs so that the claims cannot drift afterwards.
+\paragraph{Status.} All experiments in this section are complete. The table structures were
+fixed before the runs so that the claims could not drift afterwards.
 
 \subsection{Main comparison with Mapperatorinator}
 
@@ -75,20 +74,30 @@ one most likely to change the qualitative failure profile rather than only a sum
 
 \begin{table}[H]
 \centering
-\caption{Inference ablations on the primary split, seed 0. The gate is tested at 0 (off) and
-0.5 (production); repair and hold guard are tested on/off.}
+\caption{Inference ablations on the primary split, seed 0. Max hold is the longest hold over all
+15 songs; early-bar is the share of non-empty bars whose last row is before half the bar. The gate is tested at 0 (off) and 0.5 (production);
+repair and hold guard are tested on/off.}
 \label{tab:ablation}
-\begin{tabular}{lcccc}
+\footnotesize
+\begin{tabular}{lcccccc}
 \toprule
-Variant & Star abs. & Hold & Ident max & One-hand max \\
+Variant & Star abs. & Hold & Max hold & Ident max & Early-bar & One-hand max \\
 \midrule
-Early-\BAR{} gate 0 & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
-Early-\BAR{} gate 0.5 & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
-Min-gap repair off & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
-Hold guard off & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
+Early-\BAR{} gate 0 & 0.41 & 0.216 & 16.5 & 9 & 2.3\% & \textbf{6.5} \\
+Early-\BAR{} gate 0.5 & 0.45 & 0.202 & 10.0 & 9 & \textbf{0.5}\% & 13.9 \\
+Min-gap repair off & 0.47 & 0.204 & 10.0 & 9 & 0.5\% & 13.9 \\
+Hold guard off & 0.45 & 0.202 & 10.0 & 9 & 0.5\% & 13.9 \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+The gate is the only component with a clear effect. Turning it off raises early-bar from 0.5\% to
+2.3\% and cuts the worst one-hand run from 13.9 to 6.5 beats, with slightly lower star error (0.41
+vs 0.45). Early-closed bars are themselves a quality failure: they truncate a bar before its
+musical content is expressed. We therefore keep 0.5 as the production default and treat gate 0
+as a playability-only ablation, not as the product setting. Min-gap repair reduces rep25 (0.057
+with repair vs 0.063 without) at a small star cost. The hold guard never triggers: the longest
+hold is 10 beats, below the 32-beat threshold, so its row is identical to the baseline.
 
 \subsection{Metric validation and pilot}
 

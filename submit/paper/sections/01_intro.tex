@@ -1,20 +1,17 @@
 \section{Introduction}
 
-Rhythm games ask players to convert music into precisely timed inputs, and the chart is the
+Rhythm games challenge players to interact with music through precisely timed inputs, and the chart is the
 authoring layer that turns a song into a playable sequence. In 4-key (4K) vertically scrolling
 rhythm games, a chart is a sequence of rows on four columns, with taps and holds aligned to the
-song's beat grid. Charting is not a trivial translation of audio: it requires musical judgment
-about which sounds to emphasise and game-mechanical judgment about what hands can play, and it is
-labour-intensive even for experienced mappers. Automating 4K charting can therefore assist human
-charters and reduce authoring cost. We use osu!mania as a data-collection and chart-rendering
-platform; the object of study is the 4K chart itself, not an osu!-specific interface.
+song's beat grid. Charting is not a trivial translation of audio: it requires both musical judgment and game-mechanical judgment, and can be labour-intensive even for experienced charters. Automating 4K charting can therefore assist human
+charters and reduce authoring cost. In this study, we use osu!mania as a data-collection and chart-rendering platform.
 
 Three properties make the problem hard. First, charting is \emph{long-form}: a dense transformer
 is quadratic in song length, while windowed generation introduces seams, overlapping audio, and
 decoder pre-fill. Second, it is \emph{one-to-many}: a single-reference objective rewards imitation
 of one chart, while mirror or hand-swapped alternatives can be equally valid. Third, quality is
-\emph{multi-dimensional}: per-cell F1 measures reconstruction, not playability, and no single
-score captures musical fit, hand mechanics, and difficulty together.
+\emph{multi-dimensional}: per-cell F1 measures reconstruction instead of playability, and no single
+score captures musical fit, hand mechanics, and difficulty alignment together.
 
 Given mono audio, a tempo/offset/meter map, and a target star rating, our model outputs a complete
 4K chart. The first design choice is to make the musical grid the output alphabet. A row is either
@@ -25,14 +22,11 @@ meter changes remain representable. A joint $5^4=625$-way state head makes the f
 decision. This is the representation contribution.
 
 The second design choice is to keep the cost of long-form generation linear in song length. Banded
-self- and cross-attention bound the attention span by musical distance, not by sequence length, so
+self- and cross-attention bound the attention span by musical distance instead of sequence length, so
 a 10-minute song is a constant-factor increase over a 3-minute song rather than a quadratic
 blow-up. The model has only 18.6M parameters and decodes a full song in one pass with a KV cache,
 without sliding windows or decoder pre-fill. This is the efficiency contribution.
 
 The third design choice is evaluation. Rather than optimising a single proxy, we use a diagnostic
 suite in which every metric is tied to a failure observed in a generated chart and to the model
-or training change that followed. We call this the \emph{failure--metric--intervention} loop.
-Controlled corruptions test whether a metric responds to the failure it claims to measure, and a
-blinded single-rater pilot tests whether metric rankings agree with a player. This is the
-evaluation contribution; the pilot is reported as a pilot, not as a population study.
+or training change that followed. We call this the \emph{failure--metric--intervention} loop. We also apply controlled corruptions to test whether a metric responds to the failure it claims to measure, and a blinded single-rater pilot tests whether metric rankings agree with a player. This is the evaluation contribution.

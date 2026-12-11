@@ -19,10 +19,11 @@ may be underrepresented.
 errors, especially on hard songs. Style conditioning is directional for a subset of dimensions and
 is not a validated control; we report it as exploratory rather than claiming a steering interface.
 
-\paragraph{Comparison scope.} The main comparison uses one seed and a 30-song held-out set.
-Mapperatorinator is a strong system with a different training scale and generation interface; a
-single-seed comparison cannot establish a general ranking. We report a controlled snapshot and the
-cost trade-off, not universal superiority.
+\paragraph{Comparison scope and variance.} The main comparison uses one seed and a 30-song
+held-out set. The 3-seed run on 15 songs shows star absolute error from 0.45 to 0.70 and a
+39-row ident-run on one seed, so a single-seed table is not a stable estimate. Mapperatorinator is
+a strong system with a different training scale and generation interface; we report a controlled
+snapshot and the cost trade-off, not a general ranking.
 
 Two broader lessons follow. First, a whole-song musical-grid model is practical at this scale:
 the attention span, not the song length, is the main cost, and the grid removes a frame-quantise-

@@ -1,9 +1,9 @@
 # Remaining experiments
 
-Status: 2026-12-11. Blind-test generation is running on the V100: our 15 charts are complete and
-Mapperatorinator v32 is filling in the remaining charts. The HPC GPU queue is not used. This list
-records the experiments to run after the blind packages are complete. Priorities are about what the report
-needs, not what would be interesting in general.
+Status: 2026-12-11. Blind packages are complete. The 30-song v5/Mapperatorinator comparison,
+the 15-song 3-seed variance run, and the bar-gate/inference-guard ablation are complete. The HPC
+GPU queue is not used. Priorities are about what the report needs, not what would be interesting
+in general.
 
 ## P0 - needed for the main claims
 
@@ -21,21 +21,29 @@ needs, not what would be interesting in general.
 - Automatic: star signed/abs/slope, MSD Overall, hold, ident_run, one-hand, rep25, density.
 - Cost: wall time and peak memory.
 - This is the main system comparison; the 15-song blind set is a subset for human evaluation.
-- Existing 5-song latency bench used v4a21, not v5; rerun with the final checkpoint.
+- Result (30 songs): ours star abs 0.51 / signed +0.16 / slope 0.92, MSD 1.63, hold 0.192,
+  ident 4.00/12, one-hand 4.00/13.9, rep25 0.067. Mapperatorinator: star abs 0.23 / signed +0.13,
+  MSD 1.20, hold 0.191, ident 3.10/6, one-hand 2.62/30.2, rep25 0.051. Ours is ~5x faster on the
+  same 15-song subset (19.4s vs 103.6s). Mapperatorinator remains stronger on chart quality.
 
 ### 3. Bar-gate ablation
 
 - v5 stage2, same seed, gate 0 vs 0.5 on the 15-song eval.
-- Report note count, early-bar rate, star, hold, ident, one-hand.
-- The gate is new; the report needs its own evidence rather than borrowing the two-song probe.
+- Result (15 songs, seed 0): gate 0.5 vs 0 gives star abs 0.45 vs 0.41, one-hand max 13.9 vs 6.5,
+  early-bar 0.5% vs 2.3%, max hold 10.0 vs 16.5. The gate trades a longer worst-case one-hand run
+  for fewer truncated bars. Early-closed bars are themselves a quality failure, so production keeps
+  gate 0.5; gate 0 is a playability-only ablation.
+- Also run repair off (rep25 0.063 vs 0.057, star abs 0.47 vs 0.45) and hold guard off
+  (identical; max hold 10.0 < 32, so the guard never triggers on this split).
 
 ## P1 - strengthens the metric and robustness claims
 
 ### 4. Seed variance
 
 - v5 stage2 on eval15 with seeds 0/1/2.
-- Report mean and spread for star, MSD, hold, ident, one-hand, rep25.
-- Current stage2 numbers are seed 0 only.
+- Result: star abs 0.45 / 0.62 / 0.70 (mean 0.59, s.d. 0.13); MSD 1.35 / 2.36 / 2.55; hold
+  0.202 / 0.217 / 0.188; ident max 9 / 7 / 39; one-hand max 13.9 / 9.9 / 9.8; rep25 0.058 /
+  0.072 / 0.125. Seed 2 has a 39-row ident loop on 1072867_2245375.
 
 ### 5. Inference-component ablations
 
