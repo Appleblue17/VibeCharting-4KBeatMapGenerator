@@ -3,6 +3,24 @@
 Newest first. Versions follow the milestone tags; `v1.x` is the plan-head research line on top of
 v3. Details of failed v4 experiments are in [v4/ISSUE-V4.md](v4/ISSUE-V4.md).
 
+## 2026-12-11 - early-BAR gate
+
+### Added
+
+- Inference-time early-BAR gate: when the decoder tries to close a bar that already has rows but
+  is still before `--bar-gate` of the bar, BAR is masked so the model continues the bar's own
+  rhythm until it passes the gate. Existing early rows are kept; the model is not forced to jump
+  to the midpoint. Empty bars stay empty; the guard can add rows to a quiet rest, so it is
+  configurable and `0` disables it.
+- `GenerateRequest.bar_gate` / `bar_gate_min_rows`, CLI `--bar-gate` / `--bar-gate-min-rows`,
+  a web-panel "Fill early-closed bars" field, and the same flags in `scripts/v5/generate.py`.
+- `scripts/v5/bar_coverage.py` and `scripts/v5/eval_bar_gate.sh` diagnostics.
+
+ On `415886_901049` at the same seed/temperature, bars ending before mid-bar fell from 21.8% to
+ 0.8% (human 3.8%), with notes 1510 -> 1629 (human 1421). On `1128596_2357883` the gate changed
+ 1909 -> 1893 notes and 7.0% -> 1.0% early bars (human 7.9%), so real rests are only lightly
+ affected.
+
 ## 2026-12-11 - documentation aligned to v5
 
 ### Changed

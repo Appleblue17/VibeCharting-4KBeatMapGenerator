@@ -34,6 +34,22 @@ def test_v2_band_centres_follow_the_musical_position():
     assert centers.tolist() == [[0, 0, 1, 2]]
 
 
+def test_v2_pick_gates_a_bar_that_has_rows_but_is_still_early():
+    model = tiny_v2()
+    struct = torch.tensor([[[10.0, 0.0]]])
+    pos = torch.zeros(1, 1, model.max_pos)
+    pos[0, -1, 30] = 10.0
+    state = torch.full((1, 1, 625), -10.0)
+    # Legal joint state: all four columns tap (1 + 5 + 25 + 125).
+    state[0, -1, 1 + 5 + 25 + 125] = 10.0
+    args = ("marginal", struct, pos, state, [192], 1, 4, {0, 24}, 24, {}, 0.0, 0, None,
+            None, None, None)
+    ungated, _ = model._pick(*args)
+    gated, _ = model._pick(*args, bar_gate=0.5)
+    assert ungated == HEAD_BAR
+    assert gated == HEAD_POS_BASE + 30
+
+
 def test_v2_cross_attention_ignores_keys_outside_the_band():
     attention = nn.MultiheadAttention(16, 2, dropout=0.0, batch_first=True)
     query = torch.randn(1, 1, 16)
@@ -220,4 +236,3 @@ def test_v2_banded_cross_attention_dispatches_to_sdpa_for_long_rows(monkeypatch)
     centers = _centers_spanning(length, 120)
     banded_cross_attention(attention, query, memory, memory, centers, 4)
     assert used, "long row counts must use the chunked SDPA path"
-

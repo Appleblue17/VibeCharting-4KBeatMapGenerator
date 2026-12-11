@@ -52,6 +52,8 @@ class GenerateRequest:
     style: str | None = None
     repair_min_gap: bool = True
     min_gap_ms: float | None = None
+    bar_gate: float = 0.5
+    bar_gate_min_rows: int = 1
     max_hold_beats: float = 32.0
     output: Path | None = None
     work_dir: Path | None = None
@@ -67,6 +69,10 @@ class GenerateRequest:
             raise ValueError("star must be between 0.1 and 12.0")
         if self.meter < 1 or self.meter > 16:
             raise ValueError("meter must be between 1 and 16")
+        if not 0.0 <= float(self.bar_gate) < 1.0:
+            raise ValueError("bar_gate must be in [0, 1)")
+        if int(self.bar_gate_min_rows) < 0:
+            raise ValueError("bar_gate_min_rows must be >= 0")
 
 
 @dataclass
@@ -302,6 +308,8 @@ class ChartGenerator:
                 top_k=int(request.top_k), seed=int(request.seed),
                 max_hold_beats=request.max_hold_beats if request.max_hold_beats > 0 else None,
                 style=style, style_mask=mask,
+                bar_gate=float(request.bar_gate),
+                bar_gate_min_rows=int(request.bar_gate_min_rows),
             )
             notes = list(decode_notes(from_ids(heads, states), schedule, first_bar=first))
             gap_report = None

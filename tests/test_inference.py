@@ -40,3 +40,12 @@ def test_generate_request_modes_are_exclusive():
 def test_audio_mode_requires_positive_bpm():
     with pytest.raises(ValueError):
         GenerateRequest(star=4.0, audio=Path("a.mp3"), bpm=0).validate()
+
+
+def test_generate_request_validates_bar_gate():
+    audio = Path("a.mp3")
+    assert GenerateRequest(star=4.0, audio=audio, bpm=180.0).bar_gate == 0.5
+    with pytest.raises(ValueError):
+        GenerateRequest(star=4.0, audio=audio, bpm=180.0, bar_gate=1.0).validate()
+    with pytest.raises(ValueError):
+        GenerateRequest(star=4.0, audio=audio, bpm=180.0, bar_gate_min_rows=-1).validate()

@@ -76,6 +76,10 @@
         <label style="display:flex;gap:8px;align-items:center;color:var(--text)">
           <input id="repair_min_gap" name="repair_min_gap" type="checkbox" checked> Repair same-column minimum gaps
         </label>
+        <div class="field" style="margin-top:12px">
+          <label>Continue early-closed bars (0 = off, 0.5 = continue until mid-bar)</label>
+          <input id="bar_gate" name="bar_gate" type="number" step="0.05" min="0" max="0.95" value="0.5">
+        </div>
       </details>
       <button id="submit" class="primary" type="submit">Generate .osz</button>
     </form>
@@ -153,6 +157,7 @@ form.addEventListener('submit', async (ev) => {
   data.append('creator', document.getElementById('creator').value || 'VC4K');
   data.append('style', document.getElementById('style').value || '');
   data.append('repair_min_gap', document.getElementById('repair_min_gap').checked ? 'true' : 'false');
+  data.append('bar_gate', document.getElementById('bar_gate').value || '0');
   if (mode === 'audio') {
     data.append('bpm', document.getElementById('bpm').value);
     data.append('offset_ms', document.getElementById('offset_ms').value || '0');

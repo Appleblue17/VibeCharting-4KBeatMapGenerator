@@ -34,6 +34,9 @@ PYTHONPATH=src python -m vc4k generate \
 - `--style "_,_,_,_,_,_,_"`（高级）
 - `--no-repair-min-gap`
 - `--min-gap-ms`
+- `--bar-gate 0.5`：非空小节在行位置达到小节长度的这个比例之前不允许 BAR 提前收尾；
+  `0` 关闭。默认 `0.5`（至少补一行到小节后半段）。
+- `--bar-gate-min-rows 1`：小节已有多少行才启用门控。默认 `1`。
 - `--json`
 
 ## Web 面板
@@ -79,6 +82,10 @@ ssh -F /dev/null -i ~/.ssh/id_ed25519 -p 17228 \
 - `.osz` 输出会包含真实 MP3（Opus 等会转码）；
 - 返回 requested star、estimated star 和 gap repair 报告；
 - 默认启用同列最小间距修复。
+- 默认启用“早退 BAR 门控”：如果模型在一个已经有音符的小节前半段就输出 BAR，
+  解码器会屏蔽 BAR，让模型沿用当前小节的节奏继续输出行，直到越过中点；不会清空前半段，
+  也不会直接跳到中点。空小节（真正的休息段）不受影响。真正的安静休息段也可能被补行；
+  如果不想要这个行为，把 `--bar-gate` 设为 `0`。
 
 style 参数目前只有 Jumpstream / JackSpeed 在多曲上有稳定方向；其余维度是实验性的，
 不建议暴露给普通用户。

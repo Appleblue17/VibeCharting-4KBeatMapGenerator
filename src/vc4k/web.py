@@ -164,6 +164,8 @@ async def create_job(
     seed: int = Form(0),
     style: str | None = Form(None),
     repair_min_gap: bool = Form(True),
+    bar_gate: float = Form(0.5),
+    bar_gate_min_rows: int = Form(1),
 ) -> dict:
     if mode not in ("audio", "chart"):
         raise HTTPException(status_code=400, detail="mode must be audio or chart")
@@ -171,6 +173,10 @@ async def create_job(
         raise HTTPException(status_code=400, detail="star must be between 0.1 and 12.0")
     if mode == "audio" and (bpm is None or bpm <= 0):
         raise HTTPException(status_code=400, detail="audio mode requires bpm > 0")
+    if not 0.0 <= bar_gate < 1.0:
+        raise HTTPException(status_code=400, detail="bar_gate must be in [0, 1)")
+    if bar_gate_min_rows < 0:
+        raise HTTPException(status_code=400, detail="bar_gate_min_rows must be >= 0")
     _prune()
     job_id = uuid.uuid4().hex
     work_dir = Path(tempfile.mkdtemp(prefix="vc4k-web-"))
@@ -180,7 +186,8 @@ async def create_job(
         request = GenerateRequest(
             star=star, audio=target, bpm=bpm, offset_ms=offset_ms, meter=meter,
             title=title, artist=artist, creator=creator, seed=seed, style=style,
-            repair_min_gap=repair_min_gap, output=work_dir / "output.osz",
+            repair_min_gap=repair_min_gap, bar_gate=bar_gate,
+            bar_gate_min_rows=bar_gate_min_rows, output=work_dir / "output.osz",
             work_dir=work_dir, device="auto", keep_work_dir=True,
         )
     else:
@@ -209,6 +216,7 @@ async def create_job(
         request = GenerateRequest(
             star=star, chart=target, title=title, artist=artist, creator=creator,
             seed=seed, style=style, repair_min_gap=repair_min_gap,
+            bar_gate=bar_gate, bar_gate_min_rows=bar_gate_min_rows,
             output=work_dir / "output.osz", work_dir=work_dir, device="auto",
             keep_work_dir=True,
         )

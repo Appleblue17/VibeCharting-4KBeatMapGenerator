@@ -35,6 +35,11 @@ def _parser() -> argparse.ArgumentParser:
                      help="comma-separated style values; _ leaves a dimension blank")
     gen.add_argument("--repair-min-gap", action=argparse.BooleanOptionalAction, default=True)
     gen.add_argument("--min-gap-ms", type=float, default=None)
+    gen.add_argument("--bar-gate", type=float, default=0.5,
+                     help="minimum row position in a non-empty bar before BAR may close it; "
+                          "0 disables the early-BAR guard")
+    gen.add_argument("--bar-gate-min-rows", type=int, default=1,
+                     help="only gate bars that already have at least this many rows")
     gen.add_argument("--max-hold-beats", type=float, default=32.0)
     gen.add_argument("--work-dir", type=Path, default=None)
     gen.add_argument("--keep-work-dir", action="store_true")
@@ -64,6 +69,8 @@ def main(argv: list[str] | None = None) -> int:
             style=args.style,
             repair_min_gap=args.repair_min_gap,
             min_gap_ms=args.min_gap_ms,
+            bar_gate=args.bar_gate,
+            bar_gate_min_rows=args.bar_gate_min_rows,
             max_hold_beats=args.max_hold_beats,
             output=args.out,
             work_dir=args.work_dir,

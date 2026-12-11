@@ -270,18 +270,29 @@ class V2Model(VC4KModel):
 
     def _pick(self, role_decode, struct_logits, pos_logits, state_logits, bar_spans, emitted,
               meter, used, last_pos, open_holds, temperature, top_k, generator,
-              struct_log, pos_log, state_log):
+              struct_log, pos_log, state_log, bar_gate=0.0, bar_gate_min_rows=1):
         """Role/state pick, shared by both generate paths."""
         max_pos = self._max_pos_for_bar(bar_spans, emitted, R * meter)
+        gate_pos = 0
+        if bar_gate > 0 and max_pos > 1 and len(used) >= bar_gate_min_rows and last_pos >= 0:
+            # "Early BAR" guard: once a bar has content, require one row at/after a fraction of
+            # the bar before it may close. A bar with no rows is a legitimate break, so it is
+            # never gated; a short/truncated bar clamps to its last slot.
+            target = int(round(max_pos * float(bar_gate)))
+            target = max(1, min(target, max_pos - 1))
+            if target > last_pos:
+                gate_pos = target
         if role_decode == "marginal":
             struct_lp, pos_lp = self.head_factors(struct_logits, pos_logits, struct_log, pos_log)
             return self._pick_next_marginal(
                 struct_lp[0, -1], pos_lp[0, -1], state_logits, max_pos, used,
                 last_pos=last_pos, open_holds=open_holds,
-                temperature=temperature, top_k=top_k, generator=generator, state_log=state_log)
+                temperature=temperature, top_k=top_k, generator=generator, state_log=state_log,
+                bar_gate_pos=gate_pos)
         head_logits = self.head_log_probs(
             struct_logits, pos_logits, struct_log=struct_log, pos_log=pos_log)
         return self._pick_next(
             head_logits, state_logits, max_pos, used,
             last_pos=last_pos, open_holds=open_holds,
-            temperature=temperature, top_k=top_k, generator=generator, state_log=state_log)
+            temperature=temperature, top_k=top_k, generator=generator, state_log=state_log,
+            bar_gate_pos=gate_pos)

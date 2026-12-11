@@ -236,7 +236,8 @@ class V5Model(V2Model):
                          max_hold_beats=None, guard_report=None, window_plan=None,
                          plan_gain=1.0, plan_channel_gain=None, struct_bias=0.0,
                          style=None, style_mask=None, style_scale: float = 1.0,
-                         cfg_scale: float = 1.0, **kwargs):
+                         cfg_scale: float = 1.0, bar_gate: float = 0.0,
+                         bar_gate_min_rows: int = 1, **kwargs):
         self.eval()
         device = mel.device
         band = 10**9 if band is None else band
@@ -297,7 +298,8 @@ class V5Model(V2Model):
             nxt, best = self._pick(
                 role_decode, struct_logits, pos_logits, state_logits, bar_spans, emitted, meter,
                 used, last_pos, open_holds, temperature, top_k, generator, struct_log, pos_log,
-                state_log,
+                state_log, bar_gate=bar_gate,
+                bar_gate_min_rows=bar_gate_min_rows,
             )
             if nxt == HEAD_BAR:
                 emitted += 1
@@ -333,7 +335,8 @@ class V5Model(V2Model):
                            role_decode="marginal", max_hold_beats=None, guard_report=None,
                            window_plan=None, plan_gain=1.0, plan_channel_gain=None,
                            struct_bias=0.0, style=None, style_mask=None,
-                           style_scale: float = 1.0, **kwargs):
+                           style_scale: float = 1.0, bar_gate: float = 0.0,
+                           bar_gate_min_rows: int = 1, **kwargs):
         self.eval()
         device = mel.device
         memory = self.encode(mel, difficulty, enc_band, meter, bar_slots)
@@ -362,7 +365,8 @@ class V5Model(V2Model):
             nxt, best = self._pick(
                 role_decode, struct_logits, pos_logits, state_logits, bar_spans, emitted, meter,
                 used, last_pos, open_holds, temperature, top_k, generator, struct_log, pos_log,
-                state_log,
+                state_log, bar_gate=bar_gate,
+                bar_gate_min_rows=bar_gate_min_rows,
             )
             if nxt == HEAD_BAR:
                 emitted += 1
@@ -395,7 +399,8 @@ class V5Model(V2Model):
                  logit_adjust=False, role_decode="marginal", max_hold_beats=None,
                  guard_report=None, window_plan=None, plan_gain=1.0, plan_channel_gain=None,
                  struct_bias=0.0, style=None, style_mask=None, style_scale: float = 1.0,
-                 cfg_scale: float = 1.0, **kwargs):
+                 cfg_scale: float = 1.0, bar_gate: float = 0.0,
+                 bar_gate_min_rows: int = 1, **kwargs):
         if bars < 1:
             raise ValueError("bars must be >= 1")
         if self.rope and (band is None or enc_band is None):
@@ -433,6 +438,7 @@ class V5Model(V2Model):
             style=style, style_mask=style_mask,
             style_scale=style_scale,
             cfg_scale=cfg_scale,
+            bar_gate=bar_gate, bar_gate_min_rows=bar_gate_min_rows,
         )
 
 

@@ -955,6 +955,7 @@ class VC4KModel(nn.Module):
         generator=None,
         head_log=None,
         state_log=None,
+        bar_gate_pos: int = 0,
     ):
         """Next token and its per-key states from the last row's logits.
 
@@ -993,6 +994,28 @@ class VC4KModel(nn.Module):
             if sampling
             else int(torch.argmax(logits))
         )
+        if nxt == HEAD_BAR and bar_gate_pos > 0:
+            # A bar that already has rows but is about to close before the gate is the
+            # inference-time "early BAR" failure: it leaves the rest of the bar empty. Only
+            # intervene when the normal draw actually selected BAR. Mask BAR but keep every
+            # still-legal POS position, so the model continues the bar's own rhythm from the
+            # last row instead of jumping to the midpoint and leaving a hole. The gate stays
+            # active on later steps until the bar passes the gate.
+            tail = torch.arange(logits.numel(), device=logits.device)
+            legal_pos = (tail >= HEAD_POS_BASE) & (tail < HEAD_POS_BASE + max_pos)
+            if used_positions:
+                used_tokens = torch.tensor(
+                    [HEAD_POS_BASE + int(p) for p in used_positions], device=logits.device)
+                legal_pos &= ~torch.isin(tail, used_tokens)
+            if bool(legal_pos.any()):
+                gated = logits.clone()
+                gated[HEAD_BAR] = float("-inf")
+                logits = gated
+                nxt = (
+                    self._sample(logits, temperature, top_k, generator)
+                    if sampling
+                    else int(torch.argmax(logits))
+                )
         if nxt == HEAD_BAR:
             return nxt, [0] * COLUMNS
         return nxt, self._pick_states(
@@ -1063,6 +1086,7 @@ class VC4KModel(nn.Module):
         top_k: int = 0,
         generator=None,
         state_log=None,
+        bar_gate_pos: int = 0,
     ):
         """Role-marginal head decode: choose BAR vs POS by marginalising the position out.
 
@@ -1096,6 +1120,20 @@ class VC4KModel(nn.Module):
             else int(torch.argmax(role_scores))
         )
         if role == 0:
+            if bar_gate_pos > 0:
+                # Same early-BAR guard as _pick_next: only when the normal role draw chose BAR,
+                # force the next row to continue the bar at its natural next position. Keeping
+                # all legal positions (rather than only the tail) avoids a gap between the last
+                # early row and the gate.
+                chosen = (
+                    self._sample(pos_scores, temperature, top_k, generator)
+                    if sampling
+                    else int(torch.argmax(pos_scores))
+                )
+                return HEAD_POS_BASE + chosen, self._pick_states(
+                    state_logits, open_holds, sampling, temperature, top_k, generator,
+                    state_log,
+                )
             return HEAD_BAR, [0] * COLUMNS
         chosen = (
             self._sample(pos_scores, temperature, top_k, generator)

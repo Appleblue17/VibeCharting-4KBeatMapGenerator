@@ -103,6 +103,11 @@ def main() -> int:
                         help="repair same-column minimum gaps; --no-repair-min-gap disables")
     parser.add_argument("--min-gap-ms", type=float, default=None,
                         help="override the star-based same-column gap threshold")
+    parser.add_argument("--bar-gate", type=float, default=0.5,
+                        help="minimum row position in a non-empty bar before BAR may close it; "
+                             "0 disables the early-BAR guard")
+    parser.add_argument("--bar-gate-min-rows", type=int, default=1,
+                        help="only gate bars that already have at least this many rows")
     parser.add_argument("--role-decode", default="marginal", choices=("marginal", "joint"))
     parser.add_argument("--osz-dir", default=None)
     parser.add_argument("--device", default="auto")
@@ -136,7 +141,8 @@ def main() -> int:
         bar_slots=bar_slots, temperature=args.temperature, top_k=args.top_k,
         seed=args.seed, max_hold_beats=max_hold, role_decode=args.role_decode,
         style=style, style_mask=mask, cfg_scale=args.cfg_scale, style_scale=args.style_scale,
-        plan_gain=args.plan_gain,
+        plan_gain=args.plan_gain, bar_gate=args.bar_gate,
+        bar_gate_min_rows=args.bar_gate_min_rows,
     )
     notes = list(decode_notes(from_ids(heads, states), schedule, first_bar=first))
     gap_report = None

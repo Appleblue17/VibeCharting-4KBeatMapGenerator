@@ -430,6 +430,54 @@ def test_pick_next_forbids_illegal_key_states():
     _, best = model._pick_next(head, state, max_pos=192, open_holds={1})
     assert best[1] != HOLD_BODY and best[1] != HOLD_TAIL
 
+
+def test_bar_gate_continues_the_bar_instead_of_closing_it_early():
+    model = tiny_model()
+    head = torch.full((1, 1, model.head_vocab), -10.0)
+    head[0, -1, HEAD_BAR] = 100.0
+    head[0, -1, HEAD_POS_BASE + 5] = 90.0
+    state = torch.full((1, 1, 4, 5), -10.0)
+    state[0, -1, :, TAP] = 10.0
+
+    # Without the gate the model closes the bar; the gate masks only BAR, so the next row
+    # continues the bar's natural rhythm at the best still-legal position (slot 5 here).
+    assert model._pick_next(head, state, max_pos=20, bar_gate_pos=0)[0] == HEAD_BAR
+    nxt, _ = model._pick_next(head, state, max_pos=20, bar_gate_pos=10)
+    assert nxt == HEAD_POS_BASE + 5
+
+    # When every other position is already used the gate cannot continue; BAR must still work.
+    nxt, _ = model._pick_next(head, state, max_pos=20, bar_gate_pos=10,
+                              used_positions=set(range(20)))
+    assert nxt == HEAD_BAR
+
+    # If the normal draw already chose an early POS row, the gate must not interfere: it only
+    # replaces BAR, otherwise a dense bar would jump straight to the gate and lose its middle.
+    open_head = torch.full((1, 1, model.head_vocab), -10.0)
+    open_head[0, -1, HEAD_BAR] = -9.0
+    open_head[0, -1, HEAD_POS_BASE + 5] = 10.0
+    nxt, _ = model._pick_next(open_head, state, max_pos=20, bar_gate_pos=10)
+    assert nxt == HEAD_POS_BASE + 5
+
+
+def test_marginal_bar_gate_forces_pos_over_bar():
+    model = tiny_model()
+    struct = torch.tensor([[[20.0, 0.0]]])
+    pos = torch.zeros(1, 1, 20)
+    pos[0, -1, 5] = 10.0
+    state = torch.full((1, 1, 4, 5), -10.0)
+    state[0, -1, :, TAP] = 10.0
+
+    nxt, _ = model._pick_next_marginal(
+        struct[0, -1], pos[0, -1], state, max_pos=20, bar_gate_pos=10)
+    assert nxt == HEAD_POS_BASE + 5
+
+    # A POS role draw keeps its own early position; the gate only rescues an actual BAR.
+    pos_role = torch.tensor([[[0.0, 10.0]]])
+    nxt, _ = model._pick_next_marginal(
+        pos_role[0, -1], pos[0, -1], state, max_pos=20, bar_gate_pos=10)
+    assert nxt == HEAD_POS_BASE + 5
+
+
 def test_generate_clamps_max_steps_to_the_position_table():
     from vc4k.train import build_model
 
@@ -584,10 +632,6 @@ def test_load_state_allows_a_state_head_swap_only_when_asked():
     with pytest.raises(RuntimeError):
         load_state(joint, independent.state_dict())
     load_state(joint, independent.state_dict(), allow_state_head=True)
-
-
-
-
 
 
 

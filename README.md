@@ -9,7 +9,8 @@ charting on playability and quality, using whatever methods work best. The techn
 
 - **Current model: v5 stage2** (`v5_stage2.pt`, 18.6M parameters). It conditions on osu star,
   a masked 7D normalized-MSD style, and an 8-bar window plan, then decodes the whole song.
-  Inference adds a hold guard and same-column min-gap repair.
+  Inference adds a hold guard, same-column min-gap repair, and an early-BAR gate that stops a
+  non-empty bar from closing before its second half.
 - **Held-out eval15**: star abs 0.43 (signed -0.07, slope 0.95), MSD Overall abs 1.32, hold 0.218,
   `ident_run` 4.13/9, one-hand 2.67/6.5, `rep25` 0.064. A second 15-song split is harder:
   star abs 0.55, MSD abs 1.85. See [docs/v5/EVALUATION.md](docs/v5/EVALUATION.md).
