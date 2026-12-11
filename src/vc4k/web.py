@@ -93,11 +93,10 @@ async def _save_upload(upload: UploadFile, target: Path) -> None:
 
 def _run_job(job: Job, request: GenerateRequest) -> None:
     job.status = "running"
-    job.message = "loading model / reading audio"
+    job.message = "preparing input"
     try:
         generator = _get_generator()
-        job.message = "generating"
-        result = generator.generate(request)
+        result = generator.generate(request, progress=lambda message: setattr(job, "message", message))
         job.status = "done"
         job.message = "done"
         job.result = {
@@ -232,6 +231,7 @@ def get_job(job_id: str) -> dict:
         "mode": job.mode,
         "status": job.status,
         "message": job.message,
+        "elapsed": max(0.0, time.time() - job.created),
         "result": job.result,
         "error": job.error,
     }

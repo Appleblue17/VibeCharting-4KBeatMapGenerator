@@ -75,6 +75,7 @@ ssh -F /dev/null -i ~/.ssh/id_ed25519 -p 17228 \
 
 - 上传上限 50 MB；
 - 单 worker 队列，一次一个生成任务；
+- 长曲会明显更慢：162 秒、145 bars 的谱面约需 2–3 分钟；Web 会显示当前阶段和已用时间；
 - `.osz` 输出会包含真实 MP3（Opus 等会转码）；
 - 返回 requested star、estimated star 和 gap repair 报告；
 - 默认启用同列最小间距修复。

@@ -122,14 +122,14 @@ async function poll(id) {
       stopPoll();
       submit.disabled = false;
       const r = job.result || {};
-      show('完成：' + r.notes + ' notes，requested ' + r.requested_star + '★，estimated ' + (r.estimated_star ?? 'n/a') + '★\n' + (r.repair || ''), 'ok');
+      show('完成（' + Math.round(job.elapsed || 0) + 's）：' + r.notes + ' notes，requested ' + r.requested_star + '★，estimated ' + (r.estimated_star ?? 'n/a') + '★\n' + (r.repair || ''), 'ok');
       resultBox.classList.remove('hidden');
       resultBox.innerHTML = '<a class="download" href="/api/jobs/' + id + '/download">下载 .osz</a>';
     } else if (job.status === 'error') {
       stopPoll(); submit.disabled = false;
       show('失败：' + (job.error || job.message), 'error');
     } else {
-      show('处理中：' + (job.message || job.status));
+      show('处理中：' + (job.message || job.status) + ' · ' + Math.round(job.elapsed || 0) + 's');
     }
   } catch (e) {
     stopPoll(); submit.disabled = false;

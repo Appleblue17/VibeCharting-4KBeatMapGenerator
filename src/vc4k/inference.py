@@ -15,6 +15,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import torch
@@ -252,8 +253,16 @@ class ChartGenerator:
             raise FileNotFoundError("chart file not found: {}".format(chart_path))
         return chart_path, chart_path.parent, "chart"
 
-    def generate(self, request: GenerateRequest) -> GenerateResult:
+    def generate(
+        self,
+        request: GenerateRequest,
+        progress: Callable[[str], None] | None = None,
+    ) -> GenerateResult:
         request.validate()
+        def report(message: str) -> None:
+            if progress is not None:
+                progress(message)
+
         output = Path(request.output) if request.output is not None else None
         if output is None:
             raise ValueError("output is required")
@@ -265,12 +274,14 @@ class ChartGenerator:
         work_dir = Path(request.work_dir or tempfile.mkdtemp(prefix="vc4k-"))
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
+            report("preparing input")
             chart_path, audio_dir, mode = self._prepare_input(request, work_dir)
             beatmap = load(chart_path)
             if not beatmap.is_mania or beatmap.keycount != 4:
                 raise ValueError("only osu!mania 4K charts are supported")
             schedule = TimingSchedule.from_beatmap(beatmap)
             audio = find_audio(audio_dir)
+            report("decoding audio and building mel")
             mel, _ = log_mel_for_song(audio, schedule)
             difficulty = float(request.star)
             first = first_audible_bar(schedule, 0)
@@ -281,6 +292,7 @@ class ChartGenerator:
             style_values, style_mask = _parse_style(request.style, self.model.style_dims)
             style = None if style_values is None else torch.tensor([style_values], device=self.device)
             mask = None if style_mask is None else torch.tensor([style_mask], device=self.device)
+            report("generating {} bars".format(len(bar_slots)))
             heads, states = self.model.generate(
                 torch.tensor(crop[None], dtype=torch.float32, device=self.device),
                 torch.tensor([[difficulty]], dtype=torch.float32, device=self.device),
@@ -294,6 +306,7 @@ class ChartGenerator:
             notes = list(decode_notes(from_ids(heads, states), schedule, first_bar=first))
             gap_report = None
             if request.repair_min_gap:
+                report("repairing same-column gaps")
                 notes, gap_report = repair_min_gaps(
                     notes, schedule, difficulty, threshold_ms=request.min_gap_ms,
                 )
@@ -316,6 +329,7 @@ class ChartGenerator:
                 text = _replace_metadata(text, "Artist", request.artist)
                 text = _replace_metadata(text, "ArtistUnicode", request.artist)
 
+            report("packaging osz")
             osu_out = work_dir / "output.osu"
             osu_out.write_text(text, encoding="utf-8")
             if output.suffix.lower() == ".osu":
