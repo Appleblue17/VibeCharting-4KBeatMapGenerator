@@ -1,8 +1,8 @@
 \section{Training}
 \label{sec:training}
 
-We first pretrain the v4 model on the full 16{,}400-chart corpus. We then obtain v5 by a conditioning
-fine-tune from the best plan-free v4 checkpoint, adding an MSD style vector and plan modules; the
+We first pretrain the v4 model on the full 16{,}400-chart corpus. We then obtain v5 by conditioning
+fine-tuning from the best plan-free v4 checkpoint, adding an MSD style vector and plan modules. For v5, the
 encoder--decoder backbone is warm-started, while the new modules are zero-initialised.
 
 Fine-tuning consists of two stages. Stage 1 adds the style and plan modules and trains on whole-song
