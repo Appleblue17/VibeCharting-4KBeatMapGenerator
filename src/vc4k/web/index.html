@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -37,19 +37,19 @@
 <body>
 <main>
   <h1>VC4K</h1>
-  <div class="sub">4K osu!mania 生成器 · 本地 GPU 服务</div>
+  <div class="sub">4K osu!mania chart generator · local GPU service</div>
   <div class="card">
     <div class="tabs">
-      <button class="tab active" data-mode="audio" type="button">音频 + BPM</button>
-      <button class="tab" data-mode="chart" type="button">源谱面</button>
+      <button class="tab active" data-mode="audio" type="button">Audio + BPM</button>
+      <button class="tab" data-mode="chart" type="button">Source chart</button>
     </div>
     <form id="form">
       <div class="field">
-        <label id="fileLabel">音频文件</label>
+        <label id="fileLabel">Audio file</label>
         <input id="file" name="file" type="file" required>
       </div>
       <div id="chartAudioField" class="field hidden">
-        <label>音频（仅 .osu 输入需要；.osz 自带音频）</label>
+        <label>Audio (needed for .osu; .osz already includes it)</label>
         <input id="chart_audio" name="chart_audio" type="file" accept="audio/*,.mp3,.ogg,.wav,.flac">
       </div>
       <div id="audioFields">
@@ -58,26 +58,26 @@
           <div class="field"><label>Offset (ms)</label><input id="offset_ms" name="offset_ms" type="number" step="1" value="0"></div>
         </div>
         <div class="row">
-          <div class="field"><label>标题（可选）</label><input id="title" name="title" type="text" placeholder="默认用文件名"></div>
-          <div class="field"><label>艺术家（可选）</label><input id="artist" name="artist" type="text" placeholder="Unknown"></div>
+          <div class="field"><label>Title (optional)</label><input id="title" name="title" type="text" placeholder="Defaults to the filename"></div>
+          <div class="field"><label>Artist (optional)</label><input id="artist" name="artist" type="text" placeholder="Unknown"></div>
         </div>
-        <div class="muted" style="margin:-4px 0 12px">恒定 BPM。变 BPM 请用“源谱面”模式。</div>
+        <div class="muted" style="margin:-4px 0 12px">Constant BPM only. For variable BPM, use Source chart mode.</div>
       </div>
       <div class="row">
-        <div class="field"><label>目标 star</label><input id="star" name="star" type="number" step="0.01" min="0.1" max="12" value="4.5" required></div>
+        <div class="field"><label>Target star</label><input id="star" name="star" type="number" step="0.01" min="0.1" max="12" value="4.5" required></div>
         <div class="field"><label>Seed</label><input id="seed" name="seed" type="number" step="1" value="0"></div>
       </div>
       <details>
-        <summary>高级选项</summary>
+        <summary>Advanced options</summary>
         <div class="row" style="margin-top:12px">
           <div class="field"><label>Creator</label><input id="creator" name="creator" type="text" value="VC4K"></div>
-          <div class="field"><label>Style（7 个逗号分隔，高级）</label><input id="style" name="style" type="text" placeholder="_,_,_,_,_,_,_"></div>
+          <div class="field"><label>Style (7 comma-separated values, advanced)</label><input id="style" name="style" type="text" placeholder="_,_,_,_,_,_,_"></div>
         </div>
         <label style="display:flex;gap:8px;align-items:center;color:var(--text)">
-          <input id="repair_min_gap" name="repair_min_gap" type="checkbox" checked> 启用同列最小间距修复
+          <input id="repair_min_gap" name="repair_min_gap" type="checkbox" checked> Repair same-column minimum gaps
         </label>
       </details>
-      <button id="submit" class="primary" type="submit">生成 .osz</button>
+      <button id="submit" class="primary" type="submit">Generate .osz</button>
     </form>
     <div id="status" class="status hidden"></div>
     <div id="result" class="result hidden"></div>
@@ -99,7 +99,7 @@ document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', (
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
   audioFields.classList.toggle('hidden', mode !== 'audio');
   document.getElementById('chartAudioField').classList.toggle('hidden', mode !== 'chart');
-  fileLabel.textContent = mode === 'audio' ? '音频文件' : '源谱面 .osz 或 .osu';
+  fileLabel.textContent = mode === 'audio' ? 'Audio file' : 'Source chart (.osz or .osu)';
   fileInput.accept = mode === 'audio' ? 'audio/*,.mp3,.ogg,.wav,.flac' : '.osz,.osu';
   fileInput.value = '';
   document.getElementById('chart_audio').value = '';
@@ -122,18 +122,18 @@ async function poll(id) {
       stopPoll();
       submit.disabled = false;
       const r = job.result || {};
-      show('完成（' + Math.round(job.elapsed || 0) + 's）：' + r.notes + ' notes，requested ' + r.requested_star + '★，estimated ' + (r.estimated_star ?? 'n/a') + '★\n' + (r.repair || ''), 'ok');
+      show('Done (' + Math.round(job.elapsed || 0) + 's): ' + r.notes + ' notes, requested ' + r.requested_star + '★, estimated ' + (r.estimated_star ?? 'n/a') + '★\n' + (r.repair || ''), 'ok');
       resultBox.classList.remove('hidden');
-      resultBox.innerHTML = '<a class="download" href="/api/jobs/' + id + '/download">下载 .osz</a>';
+      resultBox.innerHTML = '<a class="download" href="/api/jobs/' + id + '/download">Download .osz</a>';
     } else if (job.status === 'error') {
       stopPoll(); submit.disabled = false;
-      show('失败：' + (job.error || job.message), 'error');
+      show('Failed: ' + (job.error || job.message), 'error');
     } else {
-      show('处理中：' + (job.message || job.status) + ' · ' + Math.round(job.elapsed || 0) + 's');
+      show('Working: ' + (job.message || job.status) + ' · ' + Math.round(job.elapsed || 0) + 's');
     }
   } catch (e) {
     stopPoll(); submit.disabled = false;
-    show('查询失败：' + e.message, 'error');
+    show('Status check failed: ' + e.message, 'error');
   }
 }
 
@@ -160,17 +160,17 @@ form.addEventListener('submit', async (ev) => {
     data.append('title', document.getElementById('title').value || '');
     data.append('artist', document.getElementById('artist').value || '');
   }
-  show('提交中…');
+  show('Submitting…');
   try {
     const res = await fetch('/api/jobs', { method: 'POST', body: data });
     const body = await res.json();
     if (!res.ok) throw new Error(body.detail || 'submit failed');
-    show('排队中…');
+    show('Queued…');
     pollTimer = setInterval(() => poll(body.id), 1000);
     poll(body.id);
   } catch (e) {
     submit.disabled = false;
-    show('提交失败：' + e.message, 'error');
+    show('Submit failed: ' + e.message, 'error');
   }
 });
 </script>
