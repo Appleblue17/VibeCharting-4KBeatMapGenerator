@@ -1,10 +1,11 @@
 \section{Training}
 \label{sec:training}
 
-v5 is a conditioning fine-tune of the v4 line rather than training from scratch: the encoder--decoder
-backbone is warm-started from the best plan-free v4 checkpoint, while the new style and plan
-modules are zero-initialised, so step 0 is close to v4. We therefore treat v4 as pretraining and
-v5 as the conditioning fine-tune. Stage 1 adds the style and plan modules and trains on whole-song
+We first pretrain the v4 model on the full 16{,}400-chart corpus. We then obtain v5 by a conditioning
+fine-tune from the best plan-free v4 checkpoint, adding an MSD style vector and plan modules; the
+encoder--decoder backbone is warm-started, while the new modules are zero-initialised.
+
+Fine-tuning consists of two stages. Stage 1 adds the style and plan modules and trains on whole-song
 teacher-forced sequences for 10,000 steps with
 \begin{equation}
   \mathcal{L}=\mathcal{L}_{\mathrm{struct}}+\mathcal{L}_{\mathrm{pos}}

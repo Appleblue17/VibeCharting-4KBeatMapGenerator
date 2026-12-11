@@ -147,10 +147,10 @@ The structural and position terms are cross-entropies with class weighting. The 
 the joint $5^4$ cross-entropy. The plan term is a Huber loss on the six per-window channels. The
 alignment term is a teacher-forced cross-attention loss; its weight starts at 0.1 and decays
 linearly to zero over 2,000 steps. The optimiser is Adam with AMP, learning rate $5\times10^{-5}$,
-and gradient accumulation of 4. Training uses cached mel spectrograms; the corpus is 1,854 charts,
-of which 1,500 have MSD style labels. The full corpus is larger, but the practical mixture is
-limited by cached audio and labels. This is a data-scale limitation, not a claim that 1.8k charts
-are sufficient.
+and gradient accumulation of 4. v4 is pretrained on the full 16{,}400-chart corpus. The v5
+fine-tune uses cached mel spectrograms for 1,854 charts, of which 1,500 have MSD style labels; this
+practical mixture is limited by cached audio and labels. This is a data-scale limitation, not a
+claim that 1.8k charts are sufficient.
 
 \subsection{Stage 2}
 
