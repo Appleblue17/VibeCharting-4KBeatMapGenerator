@@ -25,3 +25,8 @@ scripts/hpc/*
 !scripts/hpc/selfsp_train_next.sbatch
 !scripts/hpc/selfsp_eval_next.sbatch
 v7_targets.npz
+
+# LaTeX build artifacts
+submit/paper/*.aux
+submit/paper/*.log
+submit/paper/*.out
