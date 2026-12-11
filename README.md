@@ -1,34 +1,38 @@
 # VibeCharting 4K
 
 Generate osu!mania **4K** beatmaps from audio. The goal is to match or beat existing automatic
-charting (Mapperatorinator) on playability and quality, using whatever methods work best. The
-technical design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the current research design is
-in [docs/PLAN.md](docs/PLAN.md).
+charting on playability and quality, using whatever methods work best. The technical design is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the current plan and report phase are in
+[docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
-- **Current model: v5 stage2** (`v5_stage2.pt`, 18.6M parameters). 7D normalized-MSD style,
-  whole-song decode, plan authority, inference-side min-gap repair. See
-  [docs/VERSIONS.md](docs/VERSIONS.md) and [docs/MODELS.md](docs/MODELS.md).
-- **v7** is an archived experiment (8D style, hold ratio); it did not beat v5 stage2 on the
-  complete held-out evaluation.
+- **Current model: v5 stage2** (`v5_stage2.pt`, 18.6M parameters). It conditions on osu star,
+  a masked 7D normalized-MSD style, and an 8-bar window plan, then decodes the whole song.
+  Inference adds a hold guard and same-column min-gap repair.
+- **Held-out eval15**: star abs 0.43 (signed -0.07, slope 0.95), MSD Overall abs 1.32, hold 0.218,
+  `ident_run` 4.13/9, one-hand 2.67/6.5, `rep25` 0.064. A second 15-song split is harder:
+  star abs 0.55, MSD abs 1.85. See [docs/v5/EVALUATION.md](docs/v5/EVALUATION.md).
+- **Style** is only partially usable: Jumpstream and JackSpeed work across songs; the other five
+  dimensions are experimental.
+- **v7** (8k charts, 8D style) is archived; it did not beat v5 stage2 on the complete evaluation.
 - **Product interface**: `vc4k generate` CLI and a local FastAPI panel; see
   [docs/PRODUCT.md](docs/PRODUCT.md).
-- Stage 0 (GOCT reproduction) is historical and lives in `goct/`; it is not part of the current
-  model.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/vc4k/` | current model: corpus, timing, tokenizer, audio, dataset, model, train, evaluate |
-| `scripts/` | training/generation entry points, diagnostics |
+| `src/vc4k/v5/` | current model: style/plan conditioning, window features, v5 loss |
+| `src/vc4k/v2/` | shared banded encoder/decoder backbone |
+| `src/vc4k/` | corpus, timing, tokenizer, audio, dataset, training, evaluation |
 | `src/vc4k/inference.py` | product pipeline: audio/chart input, generation, repair, packaging |
-| `src/vc4k/web.py` | local FastAPI panel |
-| `configs/` | `v3.toml`, `v4a4_planlevel_events.toml` |
-| `docs/` | model card, architecture, plan, issue records, evaluation, HPC |
-| `archive/` | retired v1/v2 configs and scripts |
-| `goct/` | old Stage 0 reproduction (separate env) |
+| `src/vc4k/cli.py`, `src/vc4k/web.py` | CLI and local FastAPI panel |
+| `scripts/v5/` | v5 training, generation, plan/style probes |
+| `scripts/hpc/` | cluster jobs, audit and prefix generation |
+| `configs/` | `v3.toml`, `v4a4_planlevel_events.toml` (historical) |
+| `docs/` | model card, architecture, plan, evaluation, HPC, issue records |
+| `archive/`, `goct/` | retired v1/v2 code and the Stage 0 GOCT reproduction |
 
 ## Setup
 
@@ -38,42 +42,56 @@ in [docs/PLAN.md](docs/PLAN.md).
 
 ## Data
 
-The corpus is the HuggingFace WebDataset `project-riz/osu-beatmaps`. If `huggingface.co` is blocked,
-use a mirror:
+The corpus is the HuggingFace WebDataset `project-riz/osu-beatmaps`. If `huggingface.co` is
+blocked, use a mirror:
 
     HF_ENDPOINT=https://hf-mirror.com .venv/bin/python scripts/fetch_corpus.py --count 200
 
-Usable charts are saved under `data/vc4k/samples/` (`.osu`, audio, `meta.json`). Mel is cached under
-`data/vc4k/mel/`; checkpoints go to `data/vc4k/out/`.
+Usable charts are saved under `data/vc4k/samples/` (`.osu`, audio, `meta.json`). Mel is cached
+under `data/vc4k/mel/`; checkpoints go to `data/vc4k/out/`.
+
+The full fetched corpus is about 16,400 charts. v5 used a 1,854-chart subset with 1,500 MSD style
+labels and excluded 30 held-out sets; this is a data-scale limitation, not the corpus size.
 
 ## Train
 
-The v3 run is a config:
+v5 stage 1 and stage 2 are launched by:
 
-    .venv/bin/python scripts/train_stage1.py --config configs/v3.toml --device cuda
+    PYTHONPATH=src .venv/bin/python scripts/v5/train.py \
+      --data-root data/vc4k/samples --cache data/vc4k/mel \
+      --style-targets data/vc4k/out/msd_targets.npz \
+      --init-ckpt data/vc4k/out/v4a21_census400_step450.pt \
+      --out data/vc4k/out/v5_stage1.pt \
+      --steps 10000 --accum 4 --lr 5e-5 --band 16 --enc-band 64 \
+      --plan-weight 1.0 --plan-teacher-prob 1.0 --plan-dropout 0.1 \
+      --align-start 0.1 --align-decay-steps 2000 \
+      --style-dim-dropout 0.25 --style-dropout 0.1 \
+      --save-every 500 --device cuda
 
-It trains whole-song sequences (no windowing), warm-starts from `ft_f5_step001500.pt`, and holds
-out the fixed 30-song evaluation set with `--exclude-sets`. Training is CPU-capable but the real
-run needs one GPU; `--device auto` selects CUDA when available. `--amp` and `--accum N` are in the
-config.
+Stage 2 resumes the stage-1 checkpoint, uses `--lr 2e-5`, 1,000 steps, and
+`--plan-teacher-prob 1.0 --plan-teacher-final 0.5 --plan-teacher-steps 1000` with
+`--align-start 0.02 --align-decay-steps 500`. Exact commands and results are in
+[docs/v5/EXPERIMENTS.md](docs/v5/EXPERIMENTS.md).
 
-Evaluate a checkpoint without retraining:
+## Generate
 
-    .venv/bin/python scripts/train_stage1.py --data data/vc4k/samples \
-        --out data/vc4k/out/v3.pt --eval-only --eval-examples 20
+The supported interface is the product CLI:
 
-## Inference
+    PYTHONPATH=src .venv/bin/python -m vc4k generate \
+      --audio song.mp3 --bpm 155 --offset-ms 3292 --star 3.46 \
+      --out song.osz
 
-    PYTHONPATH=src .venv/bin/python scripts/generate.py \
-        --osu data/vc4k/samples/<setid>_<bid>/<bid>.osu \
-        --ckpt data/vc4k/out/v3.pt --out data/vc4k/out/chart.osu \
-        --temperature 1.0 --seed 0 --max-hold-beats 32 --osz-dir data/vc4k/out
+Chart mode (reuse timing/audio from a source chart):
 
-Sampling at T=1.0 is the default; greedy argmax collapses to a coarse-grid template. The hold guard
-force-closes a hold still open after 32 beats (0 disables). The `.osz` imports into osu! stable or
-lazer.
+    PYTHONPATH=src .venv/bin/python -m vc4k generate \
+      --osu map.osu --star 3.46 --out map.osz
+
+The default checkpoint is `exports/models/v5_stage2.pt`; on the V100 pass
+`--ckpt /root/vc4k/repo/data/vc4k/out/v5_stage2.pt`. The web panel runs on the V100 and is reached
+through an SSH tunnel; see [docs/PRODUCT.md](docs/PRODUCT.md).
 
 ## Docs
 
-Index: [docs/README.md](docs/README.md). Start with the [model card](docs/MODEL-CARD.md) for
-generation, or [PLAN.md](docs/PLAN.md) for the current research state.
+Index: [docs/README.md](docs/README.md). Start with the [model card](docs/MODEL-CARD.md) to
+generate, the [architecture](docs/ARCHITECTURE.md) for the model, or
+[docs/v5/EVALUATION.md](docs/v5/EVALUATION.md) for the numbers.

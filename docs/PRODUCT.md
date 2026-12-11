@@ -1,7 +1,7 @@
-# VC4K 产品接口
+# VC4K 产品接口（v5 stage2）
 
-当前是本地 GPU 形态：FastAPI 服务跑在 V100 上，本地通过 SSH 隧道访问。
-不暴露公网。
+当前是本地 GPU 形态：FastAPI 服务跑在 V100 上，本地通过 SSH 隧道访问，不暴露公网。
+Web 页面文案为英文；服务默认加载 v5 stage2。
 
 ## CLI
 
@@ -47,7 +47,7 @@ pip install -e '.[web]'
 在 V100 上启动：
 
 ```bash
-cd /root/vc4k/repo_v7
+cd /root/vc4k/repo
 source /root/miniconda3/bin/activate base
 export PYTHONPATH="$PWD/src"
 export VC4K_CHECKPOINT=/root/vc4k/repo/data/vc4k/out/v5_stage2.pt
@@ -80,6 +80,9 @@ ssh -F /dev/null -i ~/.ssh/id_ed25519 -p 17228 \
 - 返回 requested star、estimated star 和 gap repair 报告；
 - 默认启用同列最小间距修复。
 
+style 参数目前只有 Jumpstream / JackSpeed 在多曲上有稳定方向；其余维度是实验性的，
+不建议暴露给普通用户。
+
 ## API
 
 ```text
@@ -94,4 +97,6 @@ GET  /api/health
 - 没有鉴权，只适合 SSH 隧道；
 - 单 GPU 单任务；
 - 生成任务异常后不会再自动重试；
-- style 入口是实验性参数，不建议暴露给普通用户。
+- `.osz` 内有多张难度时，当前取排序后的第一张 `.osu`；难度选择器待做；
+- style 入口是实验性参数，不建议暴露给普通用户；
+- 模型训练数据为 1.8k 谱，不是完整 16.4k 语料，极难曲和罕见曲风可能不稳。

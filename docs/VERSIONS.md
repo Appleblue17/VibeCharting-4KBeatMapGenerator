@@ -22,12 +22,13 @@ checkpoint usable?"; the issue record for a failure is linked where one exists.
 |---|---|---|---|---|---|
 | **v5 stage2** | 2026-12-09 | `milestone/2026-12-10-v5-stage2` | **`v5_stage2.pt`** | **Current** | 7D normalized-MSD style, 1.8k charts, stage1 10k + stage2 1k. Full eval15: star abs 0.43, MSD abs 1.32, hold 0.218, ident 4.13/9, one-hand 2.67/6.5, rep25 0.064. Second held-out set: 0.55/1.85/.181/3.73/2.53/.096. **Production generator.** |
 | v5 stage1 10k | 2026-12-09 | commit `6c4c3a4` lineage | `v5_stage1_10k.pt` | Archived | Base for v5 stage2; 15-song star abs 0.45, hold 0.127, ident 6.53/16, one-hand 4.21/10.4. |
+| v5 stage3 | 2026-12-09 | uncommitted | `v5_stage3.pt` | Archived | DAgger + contrastive repetition, 4k steps. Hold collapsed to 0.04-0.06 and ident/one-hand regressed; rejected. Diagnosis: self-generated prefixes already contained pathological jacks. |
 | v6 stage1 8k | 2026-12-10 | tag `v6-stage1` | `v6_stage1_8k.pt` | Archived | Same architecture, raw 7D style. Style embedding dead (~0.02 norm); base quality did not beat v5 stage2. |
 | v7 stage1 8k | 2026-12-10 | tag `v7-8k` | `v7_stage1_8k_step8000.pt` | Evidence only | 8D style (7 normalized MSD + hold ratio), 8k charts. 3-song star abs 0.23, MSD abs 1.11; better than v5 stage1, tied with v6 stage1. |
 | v7 stage2 400 | 2026-12-10 | `milestone/2026-12-10-v5-stage2` | `v7_stage2_8k_step400.pt` | Archived | 2k-step stage2, best v7 full-eval15 checkpoint: star abs 0.58, MSD abs 2.47, hold 0.162, ident 5.53/15, one-hand 3.67/8.5, rep25 0.129. Worse than v5 stage2. |
 | v7 stage2 2k | 2026-12-10 | `milestone/2026-12-10-v5-stage2` | `v7_stage2_8k.pt` | Archived | Full eval15 collapse: star abs 0.71, MSD abs 2.76, hold 0.114, ident 7.93/23, one-hand 4.78/27.7, rep25 0.151. |
 | v1.0 (v3) | 2026-10-23 | `bf971e8` | `v3.pt` | Archived | RoPE, 6+6, cross-band 128, difficulty reweight. Superseded by v5 stage2. |
-| v4a.4 (events) | 2026-10-25 | uncommitted | `v4a4_planlevel_events.pt` | **Head artifact** | 8-bar plan head trained on frozen v3. Current head; not a coupled model. |
+| v4a.4 (events) | 2026-10-25 | uncommitted | `v4a4_planlevel_events.pt` | **Head artifact** | 8-bar plan head trained on frozen v3. Historical head artifact; v5 does not use it. |
 | v4a.7-dbg | 2026-10-26 | uncommitted | `v4a5_dbg.pt` | **Evidence only** | 40-step/6-song self-prefix smoke: plan path causal and holds fixed, level unresolved; not a generator (ISS-V4-07). |
 | v4a.8-dbg | 2026-10-26 | uncommitted | `v4a6*_match*.pt` | **Evidence only** | Plan-match debug arms: expected-density matching alone did not solve level; head drift and sampling gap; not a generator (ISS-V4-07). |
 | v4a.9-dbg | 2026-10-26 | uncommitted | `v4a7_match_long.pt` | **Evidence only** | 300-step/20-song self-prefix + match + slow head LR: beats v3 on stars/loops, under-generates rows/notes; not a generator (ISS-V4-07). |
@@ -56,12 +57,12 @@ checkpoint usable?"; the issue record for a failure is linked where one exists.
 - **Generation:** **`v5_stage2.pt`**.
 - **Experiments only:** `v7_stage2_8k_step400.pt` / `v7_stage1_8k_step8000.pt`; do not use for
   base-quality production.
-- **Plan head initialisation:** `v4a4_planlevel_events.pt`. It is a head, not a generator; the
-  decoder in that checkpoint was frozen.
+- **Historical v4 artifacts:** `v4a4_planlevel_events.pt` is a head, not a generator; the
+  decoder in that checkpoint was frozen. It is not used by v5.
 - **Closest formal candidate:** `v4a15_embed_formal_rep.pt` (v4a.15). It fixes the
   pattern-loop gate (0/30 warnings), improves star abs/slope to 0.69/1.05, and only misses the
   signed <= +0.3 gate. Still not the final generator.
-- **Best plan-free candidate:** `v4a21_census400_step450.pt` (v4a.21 step 450).
+- **v5 initialisation:** `v4a21_census400_step450.pt` (v4a.21 step 450) seeded v5.
   15-song/3-seed star -0.06/0.46, slope 1.04, `ident_run` max 6.3, hold 0.088. It is the first
   checkpoint to pass the repetition and difficulty gates; hold is still low. Step 600 is not
   preferred (seed-2 50-row loop on 1677199).

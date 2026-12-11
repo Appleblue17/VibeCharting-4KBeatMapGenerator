@@ -13,7 +13,7 @@
 | **Open** | Diagnosed with evidence; fix designed but not landed. |
 | **Retracted** | An earlier conclusion was wrong; record what actually happened. |
 
-Version status lives in [VERSIONS.md](VERSIONS.md); this file records the issues themselves.
+Version status lives in [VERSIONS.md](../VERSIONS.md); this file records the issues themselves.
 
 ## Index
 

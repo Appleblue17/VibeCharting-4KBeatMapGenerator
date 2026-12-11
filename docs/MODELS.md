@@ -28,8 +28,9 @@ b9bbeb25d201b8478a13857a1be1fe856639858d1aaeb496bdeb5513344b16b3  v7_stage1_8k_s
 ## 恢复
 
 ```bash
-# 本地
-python scripts/v5/generate.py --ckpt exports/models/v5_stage2.pt ...
+# 本地产品 CLI
+PYTHONPATH=src python -m vc4k generate --ckpt exports/models/v5_stage2.pt \
+  --audio song.mp3 --bpm 155 --offset-ms 0 --star 4.0 --out song.osz
 
 # HPC 备份（在 HPC 上）
 ls vc4k/backups/2026-12-10/models/

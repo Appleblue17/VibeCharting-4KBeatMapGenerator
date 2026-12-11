@@ -33,9 +33,8 @@ Each POS row carries one state per column:
 | `hold-tail` | the release that ends a hold |
 
 Holds are authoritative at head and tail; `hold-body` is a tokenizer placeholder emitted at each
-later bar while the hold is open, not a separate object in the chart. For this reason the plan
-counts **events** = tap + hold-head + hold-tail, and a hold contributes one event at its head and
-one at its tail.
+later bar while the hold is open, not a separate object in the chart. The renderer ignores
+`hold-body` and pairs head with tail.
 
 ## Decode
 
@@ -43,13 +42,18 @@ one at its tail.
 notes (head/tail pairing, micro-hold demotion below 50 ms, abandoned-hold repair). `from_ids` /
 `to_ids` are the raw id conversion used by the model and the probes.
 
-## Plan profile
+## Window plan (v5)
 
-The plan head regresses, per 8-bar window:
+The v5 plan head regresses six chart-derived channels per **non-overlapping 8-bar window**:
 
-1. `log1p(rows/bar) / 3`,
-2. `log1p(events/row)`,
-3. hold fraction = (hold-head + hold-tail) / events.
+1. `log1p(rows/bar) / log1p(32)`;
+2. `log1p(cells/row) / log1p(4)`;
+3. hold fraction = (hold-head + hold-tail states) / cells;
+4. jack rate = share of same-column gaps `<= 12` positions;
+5. minimum same-column gap in the window, in beats, clipped to 1;
+6. abrupt max = max per-bar jack rate minus the window median jack rate.
 
-Rows are counted as POS rows (a chord is one row).
-
+Rows are POS rows (a chord is one row); cells are individual column events. The hold channel is a
+local texture target and is not the same definition as the evaluation "hold fraction" (which is
+hold objects / notes). The seven style dimensions are separate from the plan: style is a global
+condition, the plan is a local density/texture condition.

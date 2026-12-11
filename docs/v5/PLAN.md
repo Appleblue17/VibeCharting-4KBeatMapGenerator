@@ -1,10 +1,19 @@
 # v5 plan: style-conditioned, window-plan chart generator
 
-Status: **implementation started (2026-12-09).** This document defines the v5 architecture,
-training stages, gates, and evaluation. The isolated code lives in `src/vc4k/v5`; the first
-stage-1 teacher-forced trainer, v5 generation CLI, and CPU smoke test are in `scripts/v5`.
-Style CFG is implemented for cached decoding; not yet wired: full corpus/stage orchestration
-and the v5 evaluation pipeline.
+Status: **implemented; v5 stage2 is the production model (2026-12-11).** This document is the
+design proposal and is kept as history. The authoritative implementation summary is
+[../ARCHITECTURE.md](../ARCHITECTURE.md); results are in [`EXPERIMENTS.md`](EXPERIMENTS.md) and
+[`EVALUATION.md`](EVALUATION.md).
+
+Deviations from this proposal, decided by the experiments:
+
+- the actual plan has **6 channels** (rows, cells, hold, jack, min gap, abrupt max), computed on
+  **non-overlapping** 8-bar windows, not the 7-channel / 4-bar-overlap draft below;
+- training used **1,854 charts** (1,500 with MSD labels), not the full 16k corpus;
+- stage 3 (DAgger + contrastive repetition) was run and **rejected** because it collapsed hold;
+  the production checkpoint is stage 2;
+- style control is only partially usable: Jumpstream and JackSpeed work across songs; the other
+  five dimensions do not meet the controllability gate.
 
 Experimental results and reproduction commands: [`EXPERIMENTS.md`](EXPERIMENTS.md).
 

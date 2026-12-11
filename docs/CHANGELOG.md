@@ -1,7 +1,19 @@
 # Changelog
 
 Newest first. Versions follow the milestone tags; `v1.x` is the plan-head research line on top of
-v3. Details of failed v4 experiments are in [ISSUE-V4.md](ISSUE-V4.md).
+v3. Details of failed v4 experiments are in [v4/ISSUE-V4.md](v4/ISSUE-V4.md).
+
+## 2026-12-11 - documentation aligned to v5
+
+### Changed
+
+- `ARCHITECTURE.md` and `MODEL-CARD.md` now describe v5 stage2 (style + window plan, 18.6M
+  parameters, 1,854 training charts), not v3/v4a.
+- `PLAN.md` now records the closed v5 line and the report phase; the old v4 plan is preserved at
+  `v4/PLAN.md`.
+- `README.md`, `docs/README.md`, `TOKENIZER.md`, `PRODUCT.md` and `VERSIONS.md` point at the v5
+  model, CLI, evaluation and historical archive.
+- Added `v5/EVALUATION.md`: consolidated held-out, MSD, style and repair numbers.
 
 ## 2026-12-11 - product CLI and local web panel
 
@@ -74,11 +86,11 @@ See [PRODUCT.md](PRODUCT.md).
 - Diagnostics: struct-margin probe, plan gain/follow probes, plan rate check.
 - Debug run (2026-10-26): current v3 + v4a.4 path on 6 training / 2 held-out songs, 40 self-prefix
   steps. The plan path is causal after training, but the level is not solved; see
-  [EVALUATION.md](EVALUATION.md).
+  [EVALUATION.md](v4/EVALUATION.md).
 - `plan_match_loss` wired into the self-prefix and teacher-forced halves; `--match-weight`,
   `--plan-level-weight`, optional `--slow-lr` for encoder/head, and opt-in freeze flags in the
   DAgger script. A 40-step debug found the term alone insufficient; see the arm table in
-  [EVALUATION.md](EVALUATION.md).
+  [EVALUATION.md](v4/EVALUATION.md).
 - 300-step/20-song self-prefix + match + plan-head chart-level run with encoder/head lr 1e-5:
   star error -0.57/0.68 vs v3 +0.72/0.80, loops fixed, but under-generates rows/notes. Evidence
   only, `v4a7_match_long.pt`.
@@ -91,7 +103,7 @@ See [PRODUCT.md](PRODUCT.md).
 - Teacher-forced count probe on the embedding checkpoint: E[rows] ratio 1.002 (2170099 1.039), but
   generated notes were 0.848 of human (the old 0.746 used `gold_cells` as the denominator, which
   includes hold tails). The level failure is exposure bias on the model's own prefix, not the plan
-  head/embedding. See [EVALUATION.md](EVALUATION.md).
+  head/embedding. See [EVALUATION.md](v4/EVALUATION.md).
 - 3000-step iterative DAgger with prefixes from the current v4a8 policy (`13339369`): star
   +0.08/0.53 vs v3 +0.72/0.80, 2170099 1.95 vs 2.14, rows 9.70/cells 1.58; 1677199 and low holds
   remain. The run is data-limited (20 songs, train loss 0.0018).
