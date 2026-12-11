@@ -1,0 +1,31 @@
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+The model is a step toward whole-song chart generation, not a solved system. Four limitations are
+central.
+
+\paragraph{Metrics are not quality.} Our suite covers known failure modes and is useful for model
+iteration, but a chart can pass every metric and still be uninteresting or unfun. Conversely, a
+deliberate long jack or an unusual pattern can violate a soft heuristic. The blinded pilot is the
+only direct evidence about human preference in this report, and it is a single-rater pilot. A full
+study with multiple participants and a balanced design is future work.
+
+\paragraph{Data scale.} The final model is trained on 1,854 charts, while the available corpus is
+much larger. The v7 experiment with 8k charts did not improve the complete evaluation, which
+suggests that data scale alone is not the bottleneck. Still, rare styles or extreme difficulties
+may be underrepresented.
+
+\paragraph{Control is partial.} Difficulty conditioning works on average but still has per-song
+errors, especially on hard songs. Style conditioning is directional for a subset of dimensions and
+is not a validated control; we report it as exploratory rather than claiming a steering interface.
+
+\paragraph{Comparison scope.} The main comparison uses one seed and a 30-song held-out set.
+Mapperatorinator is a strong system with a different training scale and generation interface; a
+single-seed comparison cannot establish a general ranking. We report a controlled snapshot and the
+cost trade-off, not universal superiority.
+
+Two broader lessons follow. First, a whole-song musical-grid model is practical at this scale:
+the attention span, not the song length, is the main cost, and the grid removes a frame-quantise-
+then-snap step from the output representation. Second, evaluation must be designed with the model:
+the failure that matters is often invisible to the metric currently being optimised. The
+failure--metric--intervention loop is our attempt to make that process explicit.

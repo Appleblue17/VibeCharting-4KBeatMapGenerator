@@ -1,0 +1,299 @@
+\section{Extended Related Work}
+\label{app:related}
+
+\paragraph{Chart generation.} Frame classification predicts an event independently at every audio
+frame; DDC~\cite{ddc}, AutoOsu~\cite{autoosu}, and GeneLive! are representatives. This is simple
+and parallel, but the labels are extremely sparse and the model has no explicit timing prior,
+which leads to density drift and missed fine notes. Sequence generation predicts a token sequence
+of musical events. GOCT~\cite{goct} uses a beat-aligned spectrogram and a short audio context,
+while Mapperatorinator~\cite{mapperatorinator} uses a Whisper-style encoder--decoder over
+overlapping windows and pre-fills the decoder. These models produce coherent local rhythm but do
+not see the whole song without windows or pre-fill. Bipartite methods separate placement from
+selection: DDC and DDCL first place events, and ITGPT~\cite{itgpt} predicts a one-shot placement
+grid before autoregressively selecting columns. This decomposes the easy ``where'' from the
+style-dependent ``which'', but introduces two models and caps selection by placement errors.
+Diffusion and dense non-autoregressive models denoise a piano-roll directly; they support
+inpainting and editing, but are slow and weaker on long-form coherence.
+
+\paragraph{Musical representation.} MIDI-like time-shift tokenisation drifts because time is
+relative. REMI~\cite{remi} introduced a bar-and-position representation that removes cumulative
+drift, but its coarse position grid cannot represent triplets exactly. GOCT uses a hop of 1/48
+beat, and ITGPT independently uses 48 slots per beat for placement. We adopt the same 1/48-beat
+resolution, but keep a bar-relative, meter-aware grid and decode one row per step rather than a
+dense slot sequence. This makes triplets and 32nd notes representable without a raw 10\,ms
+quantisation. The output alphabet is the grid itself, so a frame-quantised pipeline's extra
+snapping step is absent; the remaining residual is half a grid cell.
+
+\paragraph{Long-form generation.} Windowed generation trades coherence for cost. Mapperatorinator
+overlaps windows and pre-fills the decoder, which creates seams and recomputes audio.
+Transformer-XL and Longformer-style attention instead bound the attention span; a local band plus
+a small number of global tokens keeps cost linear in sequence length~\cite{longformer}. We use a
+band around each query's musical coordinate for both self-attention and audio cross-attention,
+and a chunked-union kernel to avoid materialising a dense score matrix.
+
+\paragraph{Conditioning.} Difficulty is usually a scalar: an integer level in DDR/ITG or an osu!
+star rating. Mapperatorinator conditions on mapper identity and descriptors with classifier-free
+guidance, and FIGARO-style models use fine-grained control tokens~\cite{figaro}. Explicit
+skillset control for 4K charts is much less developed. We condition on the osu! star rating and a
+local 8-bar plan; style is trained as an auxiliary signal, but our experiments do not establish
+reliable style control.
+
+\paragraph{Evaluation.} Each system tends to report its own proxy: GOCT uses
+subdivision-stratified micro-F1; ITGPT reports placement F1 and PR-AUC; Mapperatorinator uses an
+FID and a trained classifier; TCP reports onset precision and local pattern
+coherence~\cite{tcp}. These measures answer different questions, and none is a playability score.
+ChartGenEval~\cite{chartgeneval} makes this separation explicit: it evaluates timing, note
+sequence, repetition and form, response to music, distance from human charts, and difficulty
+limits as separate questions, and tests each output with controlled corruptions. We share the
+view that a single score is the wrong target. Our suite is lighter and is used during model
+development; we add playability constraints such as one-hand runs and same-column gaps, and we
+report a blinded pilot rather than claiming a validated total score.
+
+\section{Model Details}
+\label{app:model}
+
+\subsection{Audio front-end and grid edge cases}
+
+Audio is resampled to 44.1\,kHz mono. The log-Mel front-end uses 80 bins with a 1/48-beat hop,
+and each frame is aligned to the timing map rather than to a fixed millisecond grid. A
+ConvNeXt-style stem applies \code{Conv}--\code{GroupNorm}--\code{GELU} blocks with strides
+$1,2,2,2$; the total stride is 8, so the transformer sees roughly four to six audio tokens per
+beat. Per-sample group normalisation makes the features insensitive to audio level. The encoder
+uses RoPE positions, so it is not tied to a maximum song length.
+
+The tokenizer uses $R=48$ positions per beat. For a bar with meter $B_b$, valid in-bar positions
+are $0,\dots,48B_b-1$. A note exactly on a grid point is represented without rounding; a note
+between grid points is rounded to the nearest position, with residual at most $1/(2\cdot48)$ of a
+beat. The decoder emits one \POS{} row per occupied grid position, not one row per grid slot.
+This sparse-row encoding is why the output length is proportional to chart density rather than
+to song duration. A \BAR{} marker closes the current bar. The bar count is derived from the audio
+and timing map, so the decoder has no end-of-sequence token and never learns a stopping decision.
+Hold bodies are emitted only at bar boundaries; they are informational and are excluded from the
+rendered hit objects. A hold whose tail never arrives is closed by the inference guard described
+below.
+
+\subsection{Joint state head}
+
+For each \POS{} row the model predicts a categorical distribution over $5^4=625$ joint column
+states. The loss is a class-weighted cross-entropy on this joint label. A factorised alternative
+predicts four independent 5-way marginals and samples each column separately. In early audits the
+factorised head produced chords whose marginals were plausible but whose joint shape was rare, and
+sampling from the product increased random chord shapes and spurious same-column jacks. The joint
+head removes this failure mode by making the chord a single decision. The structural head
+(\BAR{} versus \POS{}) and the position head are separate cross-entropy terms; the state head is
+applied only to \POS{} rows.
+
+\subsection{Plan and style conditioning}
+
+For each non-overlapping 8-bar window we compute six chart-derived channels: rows per bar, cells
+per row, hold fraction, jack rate, minimum same-column gap, and an abrupt-jack score. A small head
+mean-pools encoder memory over the same windows and predicts the six channels; a two-layer window
+transformer with local attention turns the per-window values into plan tokens. At each decoder
+step, the token for the current window is added to the style embedding and injected through FiLM
+at the decoder input and after every decoder layer. The plan is a conditioning path, not a pooled
+auxiliary prediction: the decoder sees it at every step.
+
+A masked seven-dimensional MSD residual vector is available as an auxiliary condition. Each
+present dimension is projected separately; a blank dimension uses a learned unknown embedding. A
+small MLP produces a style embedding that is injected with FiLM. Style is trained with dimension
+and vector dropout. In the production configuration style is not supplied, so the model uses the
+unconditional prior; the style sweep is reported only as an exploratory analysis.
+
+\subsection{Inference guards and post-processing}
+
+Generation is a single pass with an incremental KV cache. The decoder samples at temperature 1.0;
+greedy decoding collapses to a low-entropy template. A hold guard force-closes a hold that remains
+open after 32 beats. An early-\BAR{} gate prevents a non-empty bar from closing before a
+configurable fraction (default 0.5) of its span; the gate masks \BAR{} but keeps the rows already
+emitted, and empty bars remain empty. The gate is disabled for bars with fewer than one emitted
+row.
+
+After decoding, a same-column min-gap repair moves or removes taps that violate a star-dependent
+threshold,
+\begin{equation}
+  g(d)=\operatorname{clamp}(105-9d,\,30,\,100)\;\text{ms},
+\end{equation}
+and removes holds that violate it. The threshold is estimated from human charts. Repair is a
+post-processing step, not a learned behaviour: it fixes pathological same-column jacks but can
+change the difficulty of a chart, and it does not remove long loops. We therefore report it as an
+inference ablation rather than as part of the model.
+
+\subsection{Chunked-union attention kernel}
+
+A naive banded cross-attention implementation gathers a separate key window for every query,
+which materialises a large tensor and repeats key blocks. The chunked-union kernel groups queries
+whose bands overlap, unions their key ranges into a small number of contiguous blocks, and runs
+scaled dot-product attention on each block with an additive mask. This keeps memory proportional
+to the number of blocks times the block width rather than to the number of queries times the band
+width. On an A40, a long-song cross-attention step went from 59.5\,ms and 833\,MiB to 25\,ms and
+143\,MiB in profiling, and the change removed an out-of-memory failure on long songs. The kernel
+is an implementation detail of the banded attention described in Section~\ref{sec:banded}.
+
+\section{Training Details and Negative Results}
+\label{app:training}
+
+\subsection{Stage 1}
+
+Stage 1 starts from a plan-free checkpoint and trains for 10,000 steps on whole-song
+teacher-forced sequences. The loss is
+\begin{equation}
+  \mathcal{L}=\mathcal{L}_{\mathrm{struct}}+\mathcal{L}_{\mathrm{pos}}
+  +\mathcal{L}_{\mathrm{state}}+\lambda_p\mathcal{L}_{\mathrm{plan}}
+  +\lambda_a(t)\,\mathcal{L}_{\mathrm{align}}.
+\end{equation}
+The structural and position terms are cross-entropies with class weighting. The state term is
+the joint $5^4$ cross-entropy. The plan term is a Huber loss on the six per-window channels. The
+alignment term is a teacher-forced cross-attention loss; its weight starts at 0.1 and decays
+linearly to zero over 2,000 steps. The optimiser is Adam with AMP, learning rate $5\times10^{-5}$,
+and gradient accumulation of 4. Training uses cached mel spectrograms; the corpus is 1,854 charts,
+of which 1,500 have MSD style labels. The full corpus is larger, but the practical mixture is
+limited by cached audio and labels. This is a data-scale limitation, not a claim that 1.8k charts
+are sufficient.
+
+\subsection{Stage 2}
+
+Stage 2 resumes the stage-1 checkpoint and trains for 1,000 steps at $2\times10^{-5}$. The decoder
+sees the teacher plan for a scheduled fraction of steps and the detached predicted plan otherwise;
+the teacher probability falls linearly from 1.0 to 0.5 over the 1,000 steps. Plan dropout is 0.1.
+The alignment term is restarted at 0.02 and decays over 500 steps. This stage is a small
+adaptation: it changes how the decoder uses the local plan while keeping the backbone and the
+global style path. In our audits it improves hold fraction and repetition relative to stage 1
+while keeping star error low. We treat the plan as a conditioning mechanism, not as a separately
+validated controller.
+
+\subsection{Negative results}
+
+\paragraph{Plan-head conditioning.} An earlier 8-bar plan head was accurate on human profiles but
+did not control the decoder. A hidden projection stayed at its zero initialisation, and an
+additive logit bias was causally active but one-sided and too weak; supplying an oracle human plan
+still did not reliably realise the target cells or star rating. The lesson is that a plan head can
+be accurate without being used; the conditioning path, not the prediction loss, is the bottleneck.
+
+\paragraph{DAgger can hurt.} The v4 line showed that loop-aware DAgger with a contrastive
+repetition term can remove a visible alternating loop (top-16 n-gram count 65 to 1 on one song,
+and a second loop from 66 to 9). On v5 stage 2 the same recipe collapsed hold fraction from 0.218
+to 0.04--0.06 and regressed one-hand runs. The cause was not the contrastive term alone: the
+stage-2 policy's own prefixes already contained long same-column runs (prefix ident-run maximum 52
+versus human 21), and DAgger amplified them. Filtering prefixes by legality and by run length is
+necessary before this stage is safe. The production checkpoint remains stage 2.
+
+\paragraph{More data and more steps are not monotone.} A v7 model trained on 8k charts with an 8D
+style looked competitive on a three-song probe but was worse than v5 on the complete 15-song
+evaluation. Extending v5 stage 2 from 1k to 2k steps also degraded star, hold, and ident metrics.
+The recipe and checkpoint selection matter more than raw data or step count.
+
+\paragraph{Style is only directional.} Across six held-out songs and two seeds, Jumpstream and
+JackSpeed move in the requested direction, but a requested $\pm2$ residual is realised at roughly
+30--33\% of the requested amplitude. Stamina is confounded with overall difficulty, and the
+remaining dimensions are not reliable. We therefore do not present style control as a
+contribution.
+
+\section{Evaluation Protocol and Pilot}
+\label{app:eval}
+
+\subsection{Splits and scoring}
+
+We evaluate on held-out beatmap sets excluded from training. The primary split contains 15 songs;
+a second independent split contains another 15 songs and is used as a harder generalisation check.
+For each song, the target difficulty is the human chart's osu! star rating, and the model is run
+with a fixed seed and no style input. Stars are computed with \code{rosu-pp}; Etterna MSD is
+computed with Etterna 0.72.3. Texture metrics are computed from the rendered chart. The human
+chart is a reference for difficulty and a distributional anchor, not a note-level target. A
+generated chart is not expected to match the human notes; it is expected to be a valid alternative
+with similar difficulty and playability.
+
+\subsection{Failure-to-intervention trace}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Full failure-to-intervention trace. Each row is a concrete development step, not a
+post-hoc metric definition.}
+\label{tab:trace}
+\begin{tabular}{p{0.25\linewidth}p{0.25\linewidth}p{0.36\linewidth}}
+\toprule
+Observed failure & Diagnostic & Intervention \\
+\midrule
+Random chord shapes and spurious jacks & chord-shape entropy, jack rate & joint $5^4$ state head \\
+Long identical-row loops & ident-run, rep25/50 & loop-aware training \\
+Alternating-chord loop invisible to ident-run & top-16 n-gram count/coverage & loop cuts plus contrastive repetition \\
+Long same-column jacks & same-column gap distribution & inference min-gap repair \\
+Hold and one-hand collapse & hold fraction, one-hand run & reject unstable stage-3 checkpoint; hold guard \\
+Difficulty drift & star error, MSD & stage-2 checkpoint selection \\
+Early-closed bars & bar coverage & early-\BAR{} gate \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Single-rater blinded pilot}
+
+A full multi-participant study is future work. For the present report we run a single-rater blinded
+pilot. Fifteen held-out songs are packaged with three charts each: the human chart,
+Mapperatorinator, and our model. The three charts are labelled A/B/C with randomised order;
+creator names, beatmap IDs, tags, and version strings are stripped. The rater does not know the
+mapping. Each package contains the same audio and timing map so that the comparison is not
+confounded by song selection.
+
+The rater answers a closed-form questionnaire. For each song, the rater ranks the three charts and
+rates each chart on playability, pattern quality, repetition, jack/hand strain, hold handling, and
+sync, and indicates whether they would play it again. Difficulty match is not rated by the human;
+it is computed offline from osu! star and MSD, because star is visible in the game and a human
+rating would be circular. The pilot is reported descriptively. It is not powered for a
+population-level claim, and we do not treat its rankings as a significance test.
+
+\subsection{Relation to ChartGenEval}
+
+ChartGenEval~\cite{chartgeneval} evaluates timing, note sequence, repetition and form, response to
+music, distance from human charts, and difficulty limits as separate questions, and tests each
+output against controlled corruptions. We share its two principles: separate the questions, and
+stress-test a metric against the failure it claims to measure. Our suite differs in scope and use.
+It is smaller, it includes playability constraints motivated by 4K hand mechanics, and it is used
+during model development to select interventions. We do not claim that it replaces a validated
+evaluation framework; we use it as a diagnostic instrument and validate it against a human pilot.
+
+\section{Metric Definitions and Corruption Tests}
+\label{app:metrics}
+
+\subsection{Definitions and edge cases}
+
+Let $C_i\subseteq\{0,1,2,3\}$ be the set of columns with a tap or hold head in row $i$, and let
+$t_i$ be its time in beats. The ident-run is
+\begin{equation}
+  I=\max\{\ell:\;C_i=C_{i+1}=\cdots=C_{i+\ell-1}\text{ for some }i\}.
+\end{equation}
+Only consecutive emitted rows are compared; empty grid slots are not rows. A chart with fewer
+than two rows has $I=1$. The rep scores are
+\begin{equation}
+  \operatorname{rep}_{\tau}=\frac{1}{|P_{\tau}|}\sum_{i\in P_{\tau}}
+  \mathbf{1}\bigl[C_i\cap C_{i+1}\neq\varnothing\bigr],
+  \qquad P_{\tau}=\{i:\;t_{i+1}-t_i\le\tau\}.
+\end{equation}
+If $P_{\tau}$ is empty, the score is reported as undefined rather than zero. The top-16 n-gram
+counter uses rhythm-aware row tokens (column set plus quantised duration), counts the most frequent
+16-row pattern $g$, and reports its count and coverage,
+\begin{equation}
+  G_{16}=\max_{g}\;\#\{i:\;(y_i,\dots,y_{i+15})=g\}.
+\end{equation}
+The one-hand run is the longest span, in beats, in which every row is playable by columns 0--1 or
+every row by columns 2--3. The same-column gap is the minimum time between consecutive notes on a
+single column; a hold occupies its column until its tail. Hold fraction is holds divided by notes.
+MSD Overall is the Etterna 0.72.3 score on the rendered chart. Star metrics are computed by
+\code{rosu-pp} with the standard 4K difficulty calculator.
+
+\subsection{Corruption tests}
+
+Corruptions are applied to human charts so that the target failure is known exactly. For loop
+collapse, a four-bar segment is duplicated until the chart is at least twice its original length;
+ident-run, top-16 n-gram count, and rep scores should rise, while star and density may also move.
+For a min-gap violation, successive notes on one column are compressed below $g(d)$; the same-column
+gap and rep25 should rise. For hold removal, all holds are replaced by taps; hold fraction should
+fall to zero and the hold-related warning should fire. For a timing shift, every note is moved by
+a fixed 50\,ms without changing the grid; alignment and onset F1 should fall, while star may change
+only slightly. For a legitimate transformation, columns are mirrored ($0\leftrightarrow3$,
+$1\leftrightarrow2$); all metrics should be invariant. A metric that fails its target corruption,
+or moves under mirroring, is reported as a limitation rather than silently kept in the suite.
+
+These tests are construct-validity checks in the spirit of ChartGenEval, not a proof that the
+metrics capture human quality. The blinded pilot is the complementary check: it asks whether a
+metric ranking is at least directionally consistent with a player. With one rater, disagreement is
+informative but not conclusive.

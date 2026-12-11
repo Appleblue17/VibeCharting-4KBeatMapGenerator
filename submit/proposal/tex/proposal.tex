@@ -1,0 +1,237 @@
+% !TEX program = pdflatex
+% VibeCharting project proposal -- NeurIPS 2025 style.
+% Formatting options: [main, final] gives the non-anonymous camera-ready layout.
+% Use [main] alone for the double-blind submission format (anonymous, line numbers).
+\documentclass{article}
+
+\PassOptionsToPackage{numbers, compress}{natbib}
+\usepackage[main, final]{neurips_2025}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsmath}        % math environments and \text{}
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols
+\usepackage{microtype}      % microtypography
+\usepackage{graphicx}       % figures
+\usepackage{float}          % [H] exact placement
+\usepackage{xcolor}         % colors
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{VibeCharting: Whole-Song Generation of High-Quality 4K Beatmaps with a Banded-Attention Transformer}
+
+\author{%
+  Hao Luo \\
+  Hong Kong University of Science and Technology (Guangzhou) \\
+  \texttt{hluo262@connect.hkust-gz.edu.cn}
+}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+Rhythm games challenge players to interact with music through precisely timed input, and there is
+growing interest in using generative AI models to automatically generate the note sequences known as
+\emph{beatmaps} or \emph{charts}. In this project we focus on 4K vertically scrolling rhythm games,
+which involve only four tracks and two note types (tap and hold). Figure~\ref{fig:4k} shows an example of a 4K beatmap.
+
+We ask: \textbf{can a single model
+generate 4K charts that are playable, consistent, expressive, and controllable in difficulty and
+style, at a computational cost that scales to full-length songs?} We argue that progress needs both a
+better model and better metrics, and we address both.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.24\textwidth]{image.png}
+  \caption{Example 4K osu!mania chart, \emph{Saikoro -- far in the blue sky...}: four columns scroll
+  from top to bottom, and each note is a tap or a hold. Source:
+  \url{https://www.bilibili.com/video/BV1tF411A7LQ}.}
+  \label{fig:4k}
+\end{figure}
+
+\section{Challenges}
+
+Automating charting is difficult for four reasons.
+
+\textbf{First, there is no validated metric.} A single-reference score penalizes legitimate alternatives and is a poor proxy for quality. Some proxies like per-cell F1 are model-specific, and some also disagree with each other and with players (\S3), so a generated chart can be hardly compared with
+human or differnt models on any shared scale.
+
+Generally and subjectively, a good beatmap should be \emph{playable} (its onsets
+align with the beat, with no impossible patterns), \emph{consistent} (it reflects the structure of
+the music and maintains its difficulty), and \emph{expressive} (it captures the mood, emotion, and
+style of the song); designing metrics that predict these qualities is itself part of this project.
+
+\textbf{Second, charting is one-to-many and multimodal.} A song admits many good charts, so the
+solution space has many local optima, and a single-reference objective rewards imitation of one chart
+rather than quality. A good beatmap must combine musical judgment with knowledge of game mechanics,
+and both are hard to state as a loss.
+
+\textbf{Third, charting is long-form.} Songs vary widely in length and can exceed ten minutes, so the
+model must stay coherent across the whole song while keeping cost manageable, ideally linear in song
+length. Window-based generation trades coherence for cost by introducing seams and recomputing
+overlapping audio, whereas one-shot generation is cheap but suffers quality loss and style collapse.
+
+\textbf{Fourth, charting is controllable.} To assist human creators, the model must provide tunable controls to specify difficulty and style for users without degrading quality. Difficulty is
+a complex function of density, note spacing, and pattern choice, while style spans multiple axes such
+as density, jacks, streams, and technicality. Prior work offers a single scalar difficulty control
+and little support for style.
+
+\section{Related Work and Gap}
+
+Work on automatic charting takes two broad viewpoints: \textbf{image generation}, which treats a
+chart as a 2D piano-roll to be denoised, and \textbf{sequence generation}, which treats it as a token
+sequence to be produced, much like machine translation. Prior systems fall into four families, each
+with a distinct trade-off.
+
+\textbf{Frame classification.} DDC~\cite{ddc}, AutoOsu~\cite{autoosu} and GenéLive! predict an event
+independently at every audio frame. The approach is simple, parallel and naturally whole-song, but
+the label is very sparse, so the models suffer from class imbalance; lacking a timing prior, they
+drift in density and miss fine notes.
+
+\textbf{Sequence generation.} GOCT~\cite{goct} and Mapperatorinator~\cite{mapperatorinator} predict
+musical-grid tokens autoregressively. This is coherent, drift-free and easy to condition, but context
+is limited: GOCT sees about 1.5~s of audio and cannot model phrases, while Mapperatorinator overlaps
+windows and pre-fills the decoder, which creates seams, recomputes audio, and trains on its own
+outputs.
+
+\textbf{Bipartite (two-stage) methods.} DDC$\rightarrow$DDCL$\rightarrow$ITGPT~\cite{itgpt} first
+place events on the grid and then select the columns. Decoupling the easy, high-recall \emph{where}
+from the style-dependent \emph{which} is appealing and allows one-shot placement, but it needs two
+models, and selection is capped by placement errors and a fixed step vocabulary.
+
+\textbf{Diffusion and dense non-autoregressive models.} osu-diffusion and Mittal et al.~denoise a
+piano-roll directly. This is whole-song, parallel, and supports inpainting and editing, but it is
+slow, weaker on long-form coherence, and a poor fit for the one-to-many, pattern-choice nature of
+charting.
+
+Evaluation is fragmented and lack of standardized benchmarks. Each system reports its own objective proxy: GOCT stratified micro-F1,
+ITGPT placement F1 and PR-AUC, DDC precision-recall AUC, Mapperatorinator an FID plus a trained
+classifier, and TCP~\cite{tcp} onset precision and pattern coherence. There is no standardized
+benchmark and a 2025 systematic review~\cite{slr} explicitly calls for one. Human evaluation is rare: a
+13-participant Turing-test-style study rates AI against human charts~\cite{turingtest}, and
+TCP~\cite{tcp} names the absence of human evaluation as a limitation. Automated difficulty estimation
+has been addressed~\cite{diffmetric}, but difficulty is only one axis of quality.
+
+Four gaps remain.
+
+(i) \emph{Efficiency does not scale.} Diffusion is slow, dense attention is quadratic in song length,
+and windowed generation trades coherence for cost; no charting model both sees the whole song and
+avoids seams and decoder pre-fill.
+
+(ii) \emph{Fine subdivisions and meter changes are weak.} Prior work is largely limited to 4/4 with
+no off-beat tempo changes. Mapperatorinator quantizes note positions to 10~ms and re-snaps them in
+post-processing, a lossy approximation of the musical grid that risks misalignment.
+
+(iii) \emph{Control is missing.} Difficulty is edited only through a single scalar and degrades at
+low star ratings, and style or skillset knobs are absent.
+
+(iv) \emph{Quality is measured by proxies, not by a validated metric.} Crucially, the proxies do not
+agree with players: on 30 held-out charts our model beats Mapperatorinator on audio-energy
+correlation (paired $+0.063$, $t=2.32$, 22/30), yet a blind playtest preferred Mapperatorinator. A
+compact, validated metric battery is therefore a contribution in its own right.
+
+\section{Research Questions and Hypotheses}
+
+\begin{itemize}
+  \item \textbf{RQ1 (quality)} Can a single whole-song model generate charts that are playable,
+  consistent, expressive, and controllable?
+  \item \textbf{RQ2 (scalability)} Can banded attention provide whole-song context at a cost that
+  grows linearly with song length, without losing quality?
+  \item \textbf{RQ3 (control)} Can difficulty and style be controlled without degrading quality?
+  \item \textbf{RQ4 (metrics)} Can we design metrics that predict human playability preferences
+  better than per-cell F1 or audio-energy correlation?
+  \item \textbf{H1} Restricting encoder and decoder attention to a band around each query's own
+  musical coordinate matches dense cross-attention in quality while reducing cost from quadratic to
+  linear, and it replaces the supervised alignment loss.
+  \item \textbf{H2} Predicting the four-key state jointly (a $5^4$-way chord state) rather than as
+  four independent marginals removes random chord shapes and spurious jacks.
+  \item \textbf{H3} A bar-relative 1/48 grid with per-key state heads represents triplets and mixed
+  subdivisions, raising fine-subdivision F1 without hurting quarter/8th F1.
+  \item \textbf{H4} Difficulty conditioning yields monotonically increasing density and a matching
+  regressor score across the requested range.
+  \item \textbf{H5} Style knobs (density / jack / stream / tech) are steerable while preserving
+  playability.
+  \item \textbf{H6} A metric battery combining alignment, chord-shape entropy, jack rate,
+  subdivision mix and hold validity correlates with blinded human preference better than per-cell F1.
+\end{itemize}
+
+\section{Plan and Analysis}
+
+\paragraph{Model.} We cast charting as translation from audio to a musical-grid sequence. One decoder
+step writes one row on a bar-relative \textbf{1/48-beat grid} --- a finer REMI-style position
+tokenization~\cite{remi} that represents triplets, which $Q=16$ cannot --- with a \code{BAR}/\code{POS}
+structure head and a \textbf{joint $5^4$-way state head}. There is no EOS; the bar count is known, so
+decoding is fixed-length. A multi-rate conv stem compresses beat-aligned log-Mel to a few tokens per
+beat, the whole song is encoded once, and a single causal decoder emits every row, with no windows
+and no pre-fill.
+
+\paragraph{Efficiency and scalability.} Self-attention is causal and banded~\cite{longformer}, and cross-attention
+reads only a $\pm 32$-token window of encoder memory around each query's musical coordinate, so the
+attention span, not the sequence length, is bounded. A \textbf{chunked-union SDPA} kernel evaluates
+the window without materializing a per-query window or a dense score matrix, at cost
+$O(\text{chunk}\cdot\text{memory} + \text{rows}\cdot\text{band})$. On an A40 it runs in 25~ms and
+143~MiB where the previous kernel used 59.5~ms and 833~MiB (and ran out of memory on long songs).
+The band makes whole-song training on long songs affordable and allows a 16{,}000-token encoder
+limit.
+
+\paragraph{Training and metrics.} We train on the filtered \code{project-riz/osu-beatmaps} corpus
+(top 10{,}000 charts by playcount) with per-head cross-entropy, a density term,
+difficulty-reweighted sampling, mirror augmentation, and sampling (not greedy) at inference; we also plan a Mel-versus-MERT
+comparison~\cite{mert}. Since
+per-paper proxies do not track playability, we are building a compact metric battery --- alignment,
+style and pattern, burst and legality, difficulty fidelity, and blinded human preference --- and will
+validate it against human A/B.
+
+\paragraph{Current results.} The joint state head removes the random chord shapes and jacks of the
+independent head (chord-shape entropy 0.946 to 0.736, jack rate 0.151 to 0.036, near human 0.81 and
+0.032), and the v2 banded model matches human energy correlation ($+0.49$ against $+0.45$). On 30
+held-out charts our best checkpoint reaches $+0.550$, above human $+0.540$ and Mapperatorinator
+$+0.487$, yet a blind playtest preferred Mapperatorinator --- the metric gap in one line.
+
+\paragraph{Plan.} We work in phases, and we defer style control until the base model is good enough
+to style.
+\begin{itemize}
+  \item \textbf{Done, baseline.} Reproduce \emph{GOCT} and \emph{Mapperatorinator}; fix the task interface (timing and difficulty as
+  input).
+  \item \textbf{Done, whole-song model.} A bar-relative 1/48 tokenizer and one whole-song decoder with
+  banded self-attention, without windows or pre-fill.
+  \item \textbf{Done, v2 and evaluation.} A joint $5^4$-way state head and banded cross-attention with
+  the chunked-union SDPA kernel; a 30-chart head-to-head against Mapperatorinator; a first version of
+  the metric battery.
+  \item \textbf{Now, base-model quality.} Localize and fix the v2 pair-chord regression, improve fine
+  rhythm and hold handling, and validate the metric battery against blinded preference.
+  \item \textbf{Next, difficulty then style.} Once the base charts are playable, add difficulty
+  conditioning and then style control~\cite{figaro}, followed by a human study and an open tool.
+\end{itemize}
+
+\begin{thebibliography}{9}
+  \bibitem{goct} Yi et al. \emph{Beat-Aligned Spectrogram-to-Sequence Generation of Rhythm-Game
+  Charts.} ISMIR 2023.
+  \bibitem{mapperatorinator} OliBomby et al. \emph{Mapperatorinator.}
+  \url{https://github.com/OliBomby/Mapperatorinator}.
+  \bibitem{autoosu} Lee, Jeong. \emph{AutoOsu.} ISMIR 2023.
+  \bibitem{ddc} Donahue, Lipton, McAuley. \emph{Dance Dance Convolution.} ICML 2017.
+  \bibitem{itgpt} O'Malley. \emph{ITGPT.} arXiv:2607.14148, 2026.
+  \bibitem{remi} Huang, Yang. \emph{Pop Music Transformer (REMI).} ACM MM 2020.
+  \bibitem{figaro} von R\"utte et al. \emph{FIGARO: Fine-Grained Artistic Control (REMI+).} ICLR
+  2022.
+  \bibitem{longformer} Beltagy, Peters, Cohan. \emph{Longformer: The Long-Document Transformer.}
+  arXiv:2004.05150, 2020.
+  \bibitem{mert} Li et al. \emph{MERT: Acoustic Music Understanding Model with Large-Scale
+  Self-Supervised Training.} ICLR 2024.
+  \bibitem{tcp} Hanzen, Halina, Guzdial. \emph{Time-based Chart Partitioning.} AIIDE 2025.
+  \bibitem{turingtest} Mourning, Lounsbury. \emph{A Turing Test for Beatmap-Generation.} IEEE CoG
+  2024.
+  \bibitem{diffmetric} Gil, Kang. \emph{A Rapid and Automated Difficulty Evaluation Framework for
+  Rhythm Games via Persona-Driven Multi-Task Behavioral Cloning.} IEEE Access 2026.
+  \bibitem{slr} Wafi, Falih, Pinastawa. \emph{Automatic Beatmap Generation in Web-Based Rhythm Games:
+  A Systematic Literature Review.} ICIMCIS 2025.
+\end{thebibliography}
+
+\end{document}

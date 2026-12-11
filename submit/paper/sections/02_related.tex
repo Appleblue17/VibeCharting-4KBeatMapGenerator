@@ -1,0 +1,28 @@
+\section{Related Work}
+\label{sec:related}
+
+Chart generation has moved through three families. Frame classifiers predict an event at every
+audio frame~\cite{ddc,autoosu}; they are parallel but sparse and have no explicit timing prior.
+Sequence models predict a token sequence: GOCT~\cite{goct} uses a beat-aligned spectrogram, and
+Mapperatorinator~\cite{mapperatorinator} uses a Whisper-style encoder--decoder over overlapping
+windows with decoder pre-fill. These produce coherent local rhythm but do not see the whole song
+without windows or pre-fill. Bipartite and dense methods separate placement from
+selection~\cite{itgpt} or denoise a piano-roll directly; they support editing but are slower or
+weaker on long-form coherence. Our model differs on two axes: the output alphabet is a
+meter-aware musical grid, and attention is banded by musical coordinate so one pass covers the
+whole song.
+
+Timing representations also differ. MIDI-like time-shift tokenisation drifts because time is
+relative; REMI~\cite{remi} removed cumulative drift with bar-and-position tokens, but a coarse
+grid cannot represent triplets exactly. We keep the bar-relative idea, use 48 positions per beat,
+and decode one row per step. Long-form transformers bound the attention span instead of windowing
+the input~\cite{longformer}; we apply the same principle to chart self-attention and audio
+cross-attention. Difficulty and style are usually scalars or learned
+descriptors~\cite{figaro,mapperatorinator}; we condition on the osu! star rating and a local
+8-bar plan, and treat style as exploratory.
+
+Evaluation is fragmented: GOCT reports subdivision-stratified F1, ITGPT placement F1, and
+Mapperatorinator FID-style and classifier-based measures. ChartGenEval~\cite{chartgeneval} makes
+the separation explicit and tests dimensions with controlled corruptions. We share its two
+principles, but use a lighter suite during development and add playability constraints motivated
+by 4K hand mechanics. Appendix~\ref{app:related} gives the full comparison.

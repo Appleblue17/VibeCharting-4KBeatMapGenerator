@@ -1,0 +1,108 @@
+\section{Experiments}
+\label{sec:experiments}
+
+\paragraph{Status.} The 30-song comparison and the 3-seed variance run are complete. The
+bar-gate and inference-guard ablation is being generated; its entries remain \textbf{[TBD]}.
+The table structures were fixed before the runs so that the claims cannot drift afterwards.
+
+\subsection{Main comparison with Mapperatorinator}
+
+We compare the final v5 stage-2 checkpoint with Mapperatorinator v32 on 30 held-out songs. Both
+systems receive the same audio and timing map and the same target star rating; both use seed 0.
+Table~\ref{tab:main} reports star signed/absolute error and slope, MSD Overall, hold fraction,
+ident-run, one-hand runs, rep25, and wall-clock time. The comparison is a controlled snapshot,
+not a claim that every metric must favour our model.
+
+\begin{table}[H]
+\centering
+\caption{Main comparison on 30 held-out songs. Stars are osu! star; MSD is Etterna 0.72.3.
+Generation time includes model load. $^\dagger$Wall time is measured on the 15 eval15b songs
+(same songs for both systems), not on all 30.}
+\label{tab:main}
+\begin{tabular}{lccc}
+\toprule
+Metric & Human & Mapperatorinator & Ours \\
+\midrule
+Star signed error & -- & +0.13 & +0.16 \\
+Star absolute error & -- & \textbf{0.23} & 0.51 \\
+Star slope & -- & 1.00 & 0.92 \\
+MSD Overall absolute error & -- & \textbf{1.20} & 1.63 \\
+Hold fraction & 0.216 & 0.191 & 0.192 \\
+Ident-run mean / max & 3.70 / 17 & \textbf{3.10 / 6} & 4.00 / 12 \\
+One-hand mean / max & 2.78 / 7.2 & \textbf{2.62} / 30.2 & 4.00 / \textbf{13.9} \\
+Rep25 & 0.064 & \textbf{0.051} & 0.067 \\
+Wall time (s)$^\dagger$ & -- & 103.6 & \textbf{19.4} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Mapperatorinator is stronger on chart quality: it has lower star absolute error (0.23 vs 0.51),
+lower MSD error (1.20 vs 1.63), shorter ident-runs (3.10 vs 4.00), and less jack texture
+(rep25 0.051 vs 0.067). Our model is about $5\times$ faster (19.4 vs 103.6\,s per chart on the
+same 15 songs) and has a lower worst-case one-hand run (13.9 vs 30.2 beats), but a higher mean
+one-hand run (4.00 vs 2.62). The comparison therefore supports the efficiency and long-form
+claims, not a claim of better chart quality.
+
+\subsection{Seed variance and ablations}
+
+Table~\ref{tab:seed} reports three sampling seeds on the 15-song primary split, with the
+production guards fixed. This separates model variance from the single-seed comparison. The
+variance is large: star absolute error ranges from 0.45 to 0.70, MSD from 1.35 to 2.55, and
+seed 2 produces a 39-row ident-run on one song. A single-seed table would hide that failure.
+
+\begin{table}[H]
+\centering
+\caption{Sampling-seed variance on the 15-song split. The last column is mean $\pm$ sample s.d.
+across seeds 0, 1, and 2.}
+\label{tab:seed}
+\begin{tabular}{lcccc}
+\toprule
+Metric & Seed 0 & Seed 1 & Seed 2 & Mean $\pm$ s.d. \\
+\midrule
+Star absolute error & 0.45 & 0.62 & 0.70 & 0.59 $\pm$ 0.13 \\
+MSD absolute error & 1.35 & 2.36 & 2.55 & 2.09 $\pm$ 0.65 \\
+Hold fraction & 0.202 & 0.217 & 0.188 & 0.203 $\pm$ 0.014 \\
+Ident-run max & 9 & 7 & 39 & 18.3 $\pm$ 17.9 \\
+One-hand max & 13.9 & 9.9 & 9.8 & 11.2 $\pm$ 2.3 \\
+Rep25 & 0.058 & 0.072 & 0.125 & 0.085 $\pm$ 0.035 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We also run three inference ablations: the early-\BAR{} gate at 0 versus 0.5, min-gap repair
+on versus off, and the hold guard on versus off. The gate is the newest component, so it is the
+one most likely to change the qualitative failure profile rather than only a summary number.
+
+\begin{table}[H]
+\centering
+\caption{Inference ablations on the primary split, seed 0. The gate is tested at 0 (off) and
+0.5 (production); repair and hold guard are tested on/off.}
+\label{tab:ablation}
+\begin{tabular}{lcccc}
+\toprule
+Variant & Star abs. & Hold & Ident max & One-hand max \\
+\midrule
+Early-\BAR{} gate 0 & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
+Early-\BAR{} gate 0.5 & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
+Min-gap repair off & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
+Hold guard off & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} & \textbf{[TBD]} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Metric validation and pilot}
+
+The corruption tests are run on human charts from both splits. For each injected failure we
+report whether the target metric moves in the expected direction and whether control metrics stay
+stable. The blinded pilot produces one ranking per song and one rating per chart; we report
+rank distributions, mean playability and pattern scores, and the rate of reported repetition,
+jack, and hold problems. With one rater these are descriptive. Appendix~\ref{app:metrics} gives
+the corruption design; Appendix~\ref{app:eval} gives the pilot forms.
+
+\subsection{Qualitative analysis}
+
+We analyse two or three songs that represent different failure modes: a long loop, a long
+same-column run, and a song where the requested difficulty is missed. For each we show the human,
+Mapperatorinator, and generated chart statistics and the corresponding diagnostic warnings. The
+seed-2 ident-run of 39 on \code{1072867\_2245375} is a concrete case. The goal is to show what the
+metrics mean in practice, not to cherry-pick a winning example.

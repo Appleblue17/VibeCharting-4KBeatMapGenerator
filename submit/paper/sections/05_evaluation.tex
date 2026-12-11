@@ -1,0 +1,66 @@
+\section{Evaluation and Diagnostic Feedback}
+\label{sec:evaluation}
+
+Our evaluation is organised around a \emph{failure--metric--intervention} loop rather than a
+single score. Each diagnostic exists because a generated chart failed in a way that the metric
+then made measurable; the intervention is the model or training change that followed. Table~\ref{tab:metrics}
+summarises the suite. It is deliberately small, and no single row is treated as a definition of
+quality. Most definitions are self-explanatory; Appendix~\ref{app:metrics} gives exact formulas,
+edge cases, and corruption tests.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Diagnostic suite. Each metric answers a separate question and is tied to a failure
+observed in generated charts and to the intervention it motivated.}
+\label{tab:metrics}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}p{0.30\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.22\linewidth}@{}}
+\toprule
+Diagnostic & Definition & Failure that motivated it & Intervention \\
+\midrule
+Rhythm/density & subdivision F1; notes/bar & missed onsets; density drift & grid; 8-bar plan \\
+Ident-run $I$ & longest identical column-set run & identical-row loops & loop-aware training \\
+Top-16 n-gram & most frequent 16-row pattern & alternating loop & loop cuts + contrast \\
+One-hand run & longest span on one hand & hand collapse & stage-2 selection \\
+Same-column gap & min gap; rep$_{25}$ & long jacks & min-gap repair \\
+Hold fraction & holds / notes & hold collapse & reject stage 3 \\
+Star / MSD & signed/abs error, slope & difficulty drift & checkpoint selection \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two definitions deserve emphasis because they explain the loop. The ident-run is
+\begin{equation}
+  I=\max\{\ell:\; C_i=C_{i+1}=\cdots=C_{i+\ell-1}\},
+\end{equation}
+where $C_i$ is the set of columns with a tap or hold head in row $i$. It catches a row repeated
+verbatim, but it is blind to an alternating-chord loop: the rows are not identical, and adjacent
+rows may not share a column. We therefore also track the most frequent 16-row n-gram and its
+coverage. The second definition is a jack-texture measure,
+\begin{equation}
+  \operatorname{rep}_{\tau}=\frac{1}{|P_{\tau}|}\sum_{i\in P_{\tau}}
+  \mathbf{1}\bigl[C_i\cap C_{i+1}\neq\varnothing\bigr],
+  \qquad P_{\tau}=\{i:\;t_{i+1}-t_i\le\tau\},
+\end{equation}
+with $\tau\in\{0.25,0.5\}$ beat. It is not a loop count; it measures how often close consecutive
+rows share a column. The one-hand run and same-column gap complement it by capturing
+playability failures that density and per-cell F1 do not.
+
+The clearest trace is the alternating loop. A two-chord hand alternation ran for dozens of bars
+while density and per-cell loss were normal. The ident-run and rep scores called it clean, because
+neither adjacent rows nor exact repeats were involved. The top-16 n-gram counter made the loop
+visible, and the intervention was a loop-aware cut plus a contrastive repetition term. A second
+trace is difficulty drift: signed star error exposed a systematic bias that correlation alone
+hid, and stage-2 checkpoint selection reduced it. Appendix~\ref{app:eval} records the full trace,
+including the cases where the intervention failed.
+
+
+The suite is validated in two ways. First, we inject controlled failures into human charts:
+loop collapse, a same-column min-gap violation, hold removal, and a chart-wide timing shift. A
+useful metric should respond to its target failure and remain stable under a legitimate
+transformation such as mirroring. Second, a blinded single-rater pilot on 15 held-out songs
+packages the human chart, Mapperatorinator, and our model as A/B/C and asks the rater to rank
+them and rate playability, pattern quality, repetition, jack/hand strain, hold handling, and
+sync. The pilot is descriptive only: one rater cannot support a population-level claim, and we
+do not report significance tests. Protocol and questionnaire are in Appendix~\ref{app:eval}.

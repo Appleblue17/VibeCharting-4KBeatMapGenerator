@@ -8,9 +8,9 @@ __pycache__/
 .venv-goct/
 .tmp/
 data/
-submit/
 exports/
 SKILLS/
+submit/paper/.preview
 
 .secret
 

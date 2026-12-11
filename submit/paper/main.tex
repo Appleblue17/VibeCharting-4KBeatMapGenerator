@@ -1,0 +1,99 @@
+\documentclass{article}
+
+\PassOptionsToPackage{numbers, compress}{natbib}
+\usepackage[main, final]{neurips_2025}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{amssymb}
+\usepackage{array}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\BAR}{\textsc{bar}}
+\newcommand{\POS}{\textsc{pos}}
+
+\title{VibeCharting: Whole-Song 4K Chart Generation with Musical-Grid Tokenization and Diagnostic Feedback}
+
+\author{%
+  Hao Luo \\
+  Hong Kong University of Science and Technology (Guangzhou) \\
+  \texttt{hluo262@connect.hkust-gz.edu.cn}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Automatic charting for 4K rhythm games is a long-form, one-to-many generation problem. We
+present a whole-song autoregressive generator whose output alphabet is a bar-relative
+1/48-beat musical grid: onsets are represented on the grid where they occur, rather than
+being frame-quantised and snapped afterwards. The model has 18.6M parameters, emits one chart
+row at a time with a joint 625-way four-key state, and uses banded self- and cross-attention,
+so attention cost grows linearly with song length and a full song is decoded in one pass
+without sliding windows or decoder pre-fill. We pair the generator with a failure-driven
+diagnostic suite in which each metric is tied to an observed failure and to the intervention
+it triggered. The suite is stress-tested with controlled corruptions and a blinded
+single-rater pilot. On 30 held-out songs the 18.6M-parameter model is about five times faster
+than Mapperatorinator and tracks the requested star rating on average, but Mapperatorinator
+remains stronger on difficulty and repetition metrics; we report both directions.
+\end{abstract}
+
+\input{sections/01_intro}
+\input{sections/02_related}
+\input{sections/03_model}
+\input{sections/04_training}
+\input{sections/05_evaluation}
+\input{sections/06_experiments}
+\input{sections/07_discussion}
+\input{sections/08_conclusion}
+
+\begin{thebibliography}{20}
+
+\bibitem{goct} Yi, Lee, Lee. Beat-Aligned Spectrogram-to-Sequence Generation of Rhythm-Game Charts. ISMIR 2023.
+
+\bibitem{mapperatorinator} OliBomby et al. Mapperatorinator. \url{https://github.com/OliBomby/Mapperatorinator}.
+
+\bibitem{autoosu} Lee, Jeong. AutoOsu. ISMIR 2023.
+
+\bibitem{ddc} Donahue, Lipton, McAuley. Dance Dance Convolution. ICML 2017.
+
+\bibitem{itgpt} O'Malley. ITGPT. arXiv:2607.14148, 2026.
+
+\bibitem{remi} Huang, Yang. Pop Music Transformer (REMI). ACM MM 2020.
+
+\bibitem{figaro} von R\"utte et al. FIGARO: Fine-Grained Artistic Control (REMI+). ICLR 2022.
+
+\bibitem{longformer} Beltagy, Peters, Cohan. Longformer: The Long-Document Transformer. arXiv:2004.05150, 2020.
+
+\bibitem{mert} Li et al. MERT: Acoustic Music Understanding Model with Large-Scale Self-Supervised Training. ICLR 2024.
+
+\bibitem{tcp} Hanzen, Halina, Guzdial. Time-based Chart Partitioning. AIIDE 2025.
+
+\bibitem{turingtest} Mourning, Lounsbury. A Turing Test for Beatmap-Generation. IEEE CoG 2024.
+
+\bibitem{diffmetric} Gil, Kang. A Rapid and Automated Difficulty Evaluation Framework for Rhythm Games via Persona-Driven Multi-Task Behavioral Cloning. IEEE Access 2026.
+
+\bibitem{slr} Wafi, Falih, Pinastawa. Automatic Beatmap Generation in Web-Based Rhythm Games: A Systematic Literature Review. ICIMCIS 2025.
+
+\bibitem{chartgeneval} Lin. ChartGenEval: Corruption-Tested Multi-Dimensional Feedback for Rhythm-Game Chart Generation. arXiv:2607.12857, 2026.
+
+\end{thebibliography}
+
+\clearpage
+\appendix
+\input{sections/09_appendix}
+
+\end{document}

@@ -1,0 +1,10 @@
+\section{Conclusion}
+
+We presented a whole-song 4K chart generator that uses a bar-relative 1/48-beat musical grid as
+its output alphabet, emits one row at a time with a joint four-key state, and uses banded
+self/cross-attention to decode a full song in one pass. The model has 18.6M parameters, keeps
+attention cost linear in song length, and is about five times faster than Mapperatorinator on the
+same 15 songs. On 30 held-out songs, however, Mapperatorinator remains stronger on star error,
+MSD, and repetition; the efficiency and representation claims are supported, not a claim of
+better chart quality. The main open work is a full multi-participant study, variance reduction,
+and a more careful treatment of style control.

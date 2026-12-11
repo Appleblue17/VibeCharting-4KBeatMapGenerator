@@ -1,0 +1,127 @@
+\section{Model}
+\label{sec:model}
+
+\subsection{Task and musical-grid representation}
+
+The model receives audio $a$, a timing map $\mathcal{T}=\{(b,\tau_b,\beta_b,B_b)\}$ (bar start,
+seconds per beat, meter), a target star rating $d$, and outputs rows $y=(y_1,\dots,y_N)$. A row
+is either a \BAR{} marker or a \POS{} event,
+\begin{equation}
+  y_i \in \{\text{\BAR}\}\;\cup\;\bigl(\{\text{\POS}\}\times\{0,\dots,48B_{b(i)}-1\}\times\mathcal{S}^4\bigr),
+  \qquad \mathcal{S}=\{\varnothing,\mathsf{T},\mathsf{H},\mathsf{B},\mathsf{L}\},
+\end{equation}
+where $\varnothing$ is empty, $\mathsf{T}$ a tap, $\mathsf{H}/\mathsf{L}$ a hold head/tail, and
+$\mathsf{B}$ a hold-body token emitted at later bar boundaries. A hold is rendered from head and
+tail, so the decoder never infers occupancy from a distant head.
+
+The position is bar-relative, so an onset at in-bar grid position $p$ has time
+\begin{equation}
+  t(p)=\tau_{b}+\frac{p\,\beta_b}{48}\quad\text{seconds},
+\end{equation}
+and an onset quantised to the nearest grid point has residual at most $1/(2\cdot48)$ of a beat.
+Because the grid is the output alphabet, this is the only quantisation error: a frame-quantised
+pipeline adds a frame-hop term before it snaps to a grid. The representation therefore keeps
+triplets, 32nd notes, and meter changes exact on the grid, without a raw 10\,ms alphabet.
+
+Each \POS{} row predicts all four columns jointly with a $5^4=625$-way softmax. A factorised
+head that predicts four independent marginals can produce chord shapes that are individually
+plausible but jointly rare, and sampling from the product increases random chord shapes and
+spurious jacks. We therefore treat the chord as one decision. The structural head predicts
+\BAR{} versus \POS{}; a position head predicts $p$ on \POS{} rows. The decoder has no
+end-of-sequence token: the number of bars is known from the audio and timing map, so decoding is
+fixed-length and stops after the requested bar count.
+
+\subsection{Architecture}
+
+Audio is converted to a beat-aligned 80-bin log-Mel spectrogram at one frame per 1/48-beat slot.
+A ConvNeXt-style stem (strides $1,2,2,2$) gives four to six audio tokens per beat. The encoder is
+six banded self-attention layers with RoPE; the decoder is six causal layers with banded
+self-attention and banded cross-attention to the encoder memory. An 8-bar plan and a difficulty
+embedding condition both stacks (Figure~\ref{fig:arch}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,>=Latex,
+  box/.style={draw,rounded corners=1.5pt,align=center,minimum height=8mm,inner sep=3pt,fill=white},
+  arr/.style={->,thick,draw=black!70}]
+\node[box] (audio) at (0,0.9) {audio $a$};
+\node[box] (timing) at (0,-0.9) {timing $\mathcal{T}$};
+\node[box,fill=blue!5] (grid) at (2.6,0) {musical grid\\$R=48$ per beat};
+\node[box,fill=orange!8] (enc) at (5.0,0) {6$\times$ banded\\self-attention};
+\node[box,fill=orange!8] (dec) at (7.7,0) {6$\times$ causal banded\\self + cross};
+\node[box,fill=green!7] (rows) at (10.2,0.9) {row $i$: \BAR{} or \POS\\$5^4$ column states};
+\node[box,fill=green!7] (chart) at (10.2,-0.9) {4K chart\\one pass, KV cache};
+\node[box,fill=gray!8,minimum width=5.2cm] (plan) at (6.35,-1.9) {8-bar plan + difficulty $d$};
+\draw[arr] (audio) -- (grid);
+\draw[arr] (timing) -- (grid);
+\draw[arr] (grid) -- (enc);
+\draw[arr] (enc) -- (dec);
+\draw[arr] (dec) -- (rows);
+\draw[arr] (rows) -- (chart);
+\draw[arr] (5.0,-1.5) -- (enc.south);
+\draw[arr] (7.7,-1.5) -- (dec.south);
+\end{tikzpicture}
+\caption{Whole-song pipeline. The grid is the output alphabet; the decoder emits one row at a
+time and attends to a local musical band plus preceding \BAR{} rows. The plan and difficulty
+embedding condition both stacks.}
+\label{fig:arch}
+\end{figure}
+
+Because each row has an absolute musical coordinate, the model never needs a window boundary, a
+prefix from a previous window, or overlapping audio. The same coordinate defines the self- and
+cross-attention bands, so the span is a property of the music, not of the flat index. A
+chunked-union SDPA kernel unions per-query bands into contiguous key blocks and avoids a dense
+score matrix. Appendix~\ref{app:model} gives front-end and kernel details.
+
+\subsection{Banded attention by musical coordinate}
+\label{sec:banded}
+
+For a decoder query at row $i$ with musical time $t_i$, self-attention is masked by
+\begin{equation}
+  M_{ij}=\begin{cases}
+    0, & j<i \;\text{and}\; \bigl(|t_i-t_j|\le w \;\text{or}\; y_j=\text{\BAR}\bigr),\\
+    -\infty, & \text{otherwise},
+  \end{cases}
+\end{equation}
+so a row sees a local band of recent events and all preceding bar markers. The latter carries
+the chart's global state without attending to every earlier event. Cross-attention uses a
+separate band $|t_i-\tau_j|\le w_c$ over encoder tokens $\tau_j$; with $w_c=128$ tokens a row
+sees several seconds of audio. The resulting cost per layer is
+\begin{equation}
+  \mathcal{O}\!\left(N\,(w+\bar n_{\mathrm{bar}})\,d\right),
+\end{equation}
+where $N$ is the number of rows, $\bar n_{\mathrm{bar}}$ the average number of preceding bar
+markers, and $d$ the model width. This is linear in song length. A 10-minute song has roughly
+three times the rows of a 3-minute song, not nine times the attention cost of a dense model.
+(The number of encoder tokens also grows linearly.)
+
+\subsection{Conditioning}
+
+The star rating $d$ is normalised and added to encoder tokens and decoder queries through a
+difficulty embedding. An internal 8-bar plan supplies local density and texture targets: six
+chart-derived channels (rows per bar, cells per row, hold fraction, jack rate, minimum same-column
+gap, abrupt-jack score) are predicted from pooled encoder memory and turned into plan tokens by a
+two-layer window transformer. At each decoder step the current plan token is added to the style
+embedding and injected through FiLM,
+\begin{equation}
+  \operatorname{FiLM}(h;\,c)=\gamma(c)\odot h+\beta(c),
+\end{equation}
+where $c$ combines the difficulty, the current plan token, and an optional 7D MSD style vector.
+A masked style vector is projected per dimension; a blank dimension uses a learned unknown
+embedding. Style is trained with dimension and vector dropout, but we do not claim validated
+style control: the experiments show only directional effects for some dimensions.
+Appendix~\ref{app:model} gives the plan and style details.
+
+\subsection{Inference and implementation}
+
+Generation is a single pass with an incremental KV cache at temperature 1.0; greedy decoding
+collapses to a low-entropy template. Three guards run during or after decoding: a hold guard
+closes a hold open after 32 beats, an early-\BAR{} gate prevents a non-empty bar from closing
+before a fraction (default 0.5) of its span, and a same-column min-gap repair moves or removes
+taps that violate a star-dependent threshold estimated from human charts. These are
+post-processing, not learned behaviour; Appendix~\ref{app:model} gives exact rules and failure
+modes.
+
+The production model has 18,629,754 parameters. It is trained on 1,854 charts with cached mel
+spectrograms, of which 1,500 have MSD style labels; 30 held-out beatmap sets are excluded from
+training.
