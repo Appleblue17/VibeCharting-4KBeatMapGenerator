@@ -10,6 +10,8 @@ the numbers. The v5 design/experiment log and the v4/v7 archive are linked below
 | [MODEL-CARD.md](MODEL-CARD.md) | recommended checkpoint, generation commands, benchmark, limitations |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | v5 model, style/plan conditioning, training, inference |
 | [PLAN.md](PLAN.md) | project state, open work, report/paper plan |
+| [REPORT-OUTLINE.md](REPORT-OUTLINE.md) | current report outline: RQ, story, contributions, experiments |
+| [BLIND-TEST-QUESTIONNAIRE.md](BLIND-TEST-QUESTIONNAIRE.md) | single-rater pilot questionnaire template |
 | [VERSIONS.md](VERSIONS.md) | every version, status, checkpoint, why |
 | [MODELS.md](MODELS.md) | checkpoint backup manifest and checksums |
 | [TOKENIZER.md](TOKENIZER.md) | grid, rows, key states, v5 window-plan channels |
