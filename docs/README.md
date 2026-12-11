@@ -12,6 +12,8 @@ the numbers. The v5 design/experiment log and the v4/v7 archive are linked below
 | [PLAN.md](PLAN.md) | project state, open work, report/paper plan |
 | [REPORT-OUTLINE.md](REPORT-OUTLINE.md) | current report outline: RQ, story, contributions, experiments |
 | [BLIND-TEST-QUESTIONNAIRE.md](BLIND-TEST-QUESTIONNAIRE.md) | single-rater pilot questionnaire template |
+| [BLIND-TEST-PACKAGE.md](BLIND-TEST-PACKAGE.md) | package layout and pilot instructions |
+| [REMAINING-EXPERIMENTS.md](REMAINING-EXPERIMENTS.md) | post-blind-test experiment queue and priorities |
 | [VERSIONS.md](VERSIONS.md) | every version, status, checkpoint, why |
 | [MODELS.md](MODELS.md) | checkpoint backup manifest and checksums |
 | [TOKENIZER.md](TOKENIZER.md) | grid, rows, key states, v5 window-plan channels |
