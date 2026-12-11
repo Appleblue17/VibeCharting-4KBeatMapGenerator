@@ -141,6 +141,9 @@ and zero-initialises the new style/plan modules.
 - Whole-song single pass with an incremental KV cache; the decoder emits the known number of bars.
 - Sampling at `temperature=1.0`, `top_k=0`; greedy decoding collapses to a coarse template.
 - Hold guard: force-close a hold still open after `max_hold_beats=32`.
+- Early-BAR gate (on by default at 0.5): once a non-empty bar reaches `bar_gate` of its span,
+  `BAR` may close it; before that the decoder is masked to continue the bar's own rhythm.
+  Empty bars stay empty, and `--bar-gate 0` disables the guard.
 - Same-column min-gap repair (on by default): `threshold_ms = clamp(105 - 9*star, 30, 100)`.
   Taps that violate the gap are moved to a free column at the same beat, otherwise removed; holds
   are never moved and are removed if they violate.

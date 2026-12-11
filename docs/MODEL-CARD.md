@@ -14,7 +14,7 @@ difficulty-conditioned, with 7D style and 8-bar window-plan conditioning.
 | tokenizer | `R=48` positions/beat, 4 columns, joint `5^4` state head |
 | conditioning | osu star + masked 7D normalized-MSD style + 6-channel 8-bar window plan |
 | training | 1,854 charts (1,500 with MSD labels), stage 1 10k + stage 2 1k steps |
-| inference | whole-song KV-cache decode, T=1.0, hold guard 32 beats, min-gap repair |
+| inference | whole-song KV-cache decode, T=1.0, hold guard 32 beats, early-BAR gate 0.5, min-gap repair |
 
 ## Generate
 

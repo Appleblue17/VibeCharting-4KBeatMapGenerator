@@ -64,6 +64,8 @@ by role:
   contribution.
 - **Min-gap inference repair** derived from human same-column gap statistics.
 - Hold guard and fixed-length decoding.
+- **Early-BAR gate** that prevents a non-empty bar from closing before a configurable fraction
+  of its span; improves bar coverage without forcing empty bars to fill.
 - Style conditioning as an auxiliary signal; no validated style-control claim.
 
 ### C3: Controlled comparison with Mapperatorinator
@@ -112,7 +114,7 @@ by role:
 - 3.3 Backbone: banded encoder/decoder, RoPE, per-bar anchors, chunked-union SDPA, complexity.
 - 3.4 Joint 5^4 state head: motivation and difference from independent marginals.
 - 3.5 Conditioning: difficulty; 8-bar window plan; style FiLM as auxiliary.
-- 3.6 Inference: whole-song KV cache, hold guard, min-gap repair.
+- 3.6 Inference: whole-song KV cache, hold guard, early-BAR gate, min-gap repair.
 
 ### 4. Training
 
