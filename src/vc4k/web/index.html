@@ -48,6 +48,10 @@
         <label id="fileLabel">音频文件</label>
         <input id="file" name="file" type="file" required>
       </div>
+      <div id="chartAudioField" class="field hidden">
+        <label>音频（仅 .osu 输入需要；.osz 自带音频）</label>
+        <input id="chart_audio" name="chart_audio" type="file" accept="audio/*,.mp3,.ogg,.wav,.flac">
+      </div>
       <div id="audioFields">
         <div class="row">
           <div class="field"><label>BPM</label><input id="bpm" name="bpm" type="number" step="0.001" min="1" value="180"></div>
@@ -94,9 +98,11 @@ document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', (
   mode = btn.dataset.mode;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
   audioFields.classList.toggle('hidden', mode !== 'audio');
-  fileLabel.textContent = mode === 'audio' ? '音频文件' : '源谱面 .osu';
-  fileInput.accept = mode === 'audio' ? 'audio/*,.mp3,.ogg,.wav,.flac' : '.osu';
+  document.getElementById('chartAudioField').classList.toggle('hidden', mode !== 'chart');
+  fileLabel.textContent = mode === 'audio' ? '音频文件' : '源谱面 .osz 或 .osu';
+  fileInput.accept = mode === 'audio' ? 'audio/*,.mp3,.ogg,.wav,.flac' : '.osz,.osu';
   fileInput.value = '';
+  document.getElementById('chart_audio').value = '';
 }));
 
 function show(text, cls='') {
@@ -140,6 +146,8 @@ form.addEventListener('submit', async (ev) => {
   const data = new FormData();
   data.append('mode', mode);
   data.append('file', fileInput.files[0]);
+  const chartAudio = document.getElementById('chart_audio');
+  if (mode === 'chart' && chartAudio.files[0]) data.append('chart_audio', chartAudio.files[0]);
   data.append('star', document.getElementById('star').value);
   data.append('seed', document.getElementById('seed').value);
   data.append('creator', document.getElementById('creator').value || 'VC4K');

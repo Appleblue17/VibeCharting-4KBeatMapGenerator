@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
 from .inference import ChartGenerator, GenerateRequest
+from .osz import set_audio_filename
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 JOB_TTL_SECONDS = 60 * 60
@@ -107,10 +109,35 @@ def _run_job(job: Job, request: GenerateRequest) -> None:
             "repair": None if result.gap_report is None else result.gap_report.summary(),
             "mode": result.mode,
         }
-    except Exception as error:
+    except BaseException as error:
         job.status = "error"
         job.error = str(error)
         job.message = "failed"
+
+
+def _extract_osz(path: Path, target: Path) -> Path:
+    target.mkdir(parents=True, exist_ok=True)
+    total = 0
+    with zipfile.ZipFile(path) as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            total += info.file_size
+            if total > 200 * 1024 * 1024:
+                raise ValueError("osz expands to more than 200 MB")
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                raise ValueError("unsafe path in osz")
+            dest = (target / name).resolve()
+            if target.resolve() not in dest.parents and dest != target.resolve():
+                raise ValueError("unsafe path in osz")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as source, dest.open("wb") as out:
+                shutil.copyfileobj(source, out)
+    charts = sorted(target.rglob("*.osu"))
+    if not charts:
+        raise ValueError("osz contains no .osu chart")
+    return charts[0]
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -127,6 +154,7 @@ def health() -> dict:
 async def create_job(
     mode: str = Form(...),
     file: UploadFile = File(...),
+    chart_audio: UploadFile | None = File(None),
     star: float = Form(...),
     bpm: float | None = Form(None),
     offset_ms: float = Form(0.0),
@@ -157,16 +185,36 @@ async def create_job(
             work_dir=work_dir, device="auto", keep_work_dir=True,
         )
     else:
-        if suffix not in (".osu",):
-            raise HTTPException(status_code=400, detail="chart mode expects a .osu file")
-        target = work_dir / "input.osu"
+        if suffix not in (".osu", ".osz"):
+            raise HTTPException(status_code=400, detail="chart mode expects a .osz or .osu file")
+        beatmap_dir = work_dir / "beatmap"
+        beatmap_dir.mkdir(parents=True, exist_ok=True)
+        upload = work_dir / ("input" + suffix)
+        await _save_upload(file, upload)
+        if suffix == ".osz":
+            target = _extract_osz(upload, beatmap_dir)
+        else:
+            target = beatmap_dir / "input.osu"
+            shutil.copy2(upload, target)
+            if chart_audio is not None and chart_audio.filename:
+                audio_name = Path(chart_audio.filename).name or "audio.mp3"
+                audio_path = beatmap_dir / audio_name
+                await _save_upload(chart_audio, audio_path)
+                text = target.read_text(encoding="utf-8-sig")
+                target.write_text(set_audio_filename(text, audio_name), encoding="utf-8")
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="chart .osu mode needs the matching audio file, or upload an .osz",
+                )
         request = GenerateRequest(
             star=star, chart=target, title=title, artist=artist, creator=creator,
             seed=seed, style=style, repair_min_gap=repair_min_gap,
             output=work_dir / "output.osz", work_dir=work_dir, device="auto",
             keep_work_dir=True,
         )
-    await _save_upload(file, target)
+    if mode == "audio":
+        await _save_upload(file, target)
     job = Job(id=job_id, mode=mode, work_dir=work_dir)
     with _lock:
         _jobs[job_id] = job

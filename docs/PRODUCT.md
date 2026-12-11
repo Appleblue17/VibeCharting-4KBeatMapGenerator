@@ -66,7 +66,8 @@ ssh -F /dev/null -i ~/.ssh/id_ed25519 -p 17228 \
 ## 两种输入
 
 - 音频模式：恒定 BPM + offset；从音频开头（timing 的 bar 0）开始生成；
-- 源谱模式：复用源谱 timing/audio，从音频开头开始生成，只覆盖 star/metadata。
+- 源谱模式：上传 .osz，或同时上传 .osu 和对应音频；复用源谱 timing/audio，
+  从音频开头开始生成，只覆盖 star/metadata。
 
 变 BPM 请使用源谱模式。
 
