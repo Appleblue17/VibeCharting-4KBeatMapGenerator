@@ -4,9 +4,9 @@ Status: generated for the single-rater pilot (15 held-out songs).
 
 ## What is in the package
 
-Each song is one \`.osz\` with three difficulties:
+Each song is one `.osz` with three difficulties:
 
-- \`A.odifficulty\`, \`B.odifficulty\`, \`C.odifficulty\`;
+- `A.odifficulty`, `B.odifficulty`, `C.odifficulty`;
 - the labels are randomly permuted per song;
 - the audio, title, and artist are identical across the three charts;
 - creator names, beatmap IDs, tags, and version strings are stripped.
@@ -16,8 +16,8 @@ and min-gap repair. The A/B/C mapping is stored separately and is not included i
 
 ## How to run the pilot
 
-1. Install the 15 \`.osz\` files in osu! and open them in osu!mania.
-2. Do not inspect the \`.osu\` files or the package metadata.
+1. Install the 15 `.osz` files in osu! and open them in osu!mania.
+2. Do not inspect the `.osu` files or the package metadata.
 3. Split the songs into three sessions of five to reduce fatigue.
 4. For each song, play A, B, and C in the given order and fill one row per chart in
    [BLIND-TEST-QUESTIONNAIRE.md](BLIND-TEST-QUESTIONNAIRE.md).

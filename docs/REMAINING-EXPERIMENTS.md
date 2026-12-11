@@ -1,7 +1,8 @@
 # Remaining experiments
 
-Status: 2026-12-11. Blind-test generation is running as HPC job 14452711. This list records the
-experiments to run after the blind packages are complete. Priorities are about what the report
+Status: 2026-12-11. Blind-test generation is running on the V100: our 15 charts are complete and
+Mapperatorinator v32 is filling in the remaining charts. The HPC GPU queue is not used. This list
+records the experiments to run after the blind packages are complete. Priorities are about what the report
 needs, not what would be interesting in general.
 
 ## P0 - needed for the main claims
