@@ -134,8 +134,10 @@ is an implementation detail of the banded attention described in Section~\ref{se
 
 \subsection{Stage 1}
 
-Stage 1 starts from a plan-free checkpoint and trains for 10,000 steps on whole-song
-teacher-forced sequences. The loss is
+v5 is warm-started from the plan-free v4a21 checkpoint rather than from blank weights. The
+encoder--decoder backbone is loaded from v4a21; the new style and plan modules are zero-initialised,
+so step 0 is close to the v4 model. We treat v4 as pretraining and v5 as a conditioning fine-tune.
+Stage 1 trains for 10,000 steps on whole-song teacher-forced sequences. The loss is
 \begin{equation}
   \mathcal{L}=\mathcal{L}_{\mathrm{struct}}+\mathcal{L}_{\mathrm{pos}}
   +\mathcal{L}_{\mathrm{state}}+\lambda_p\mathcal{L}_{\mathrm{plan}}
